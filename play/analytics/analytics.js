@@ -7,7 +7,7 @@
   "use strict";
   var C = window.PFCrypto, $ = function (id) { return document.getElementById(id); };
   var REFRESH_FAST = 30000, REFRESH_SLOW = 300000, RET_DAYS = [1, 2, 3, 7, 14, 30, 60, 90, 120];
-  var API = null, READ = null, timer = 0, lastOk = 0, cache = {}, loading = false;
+  var API = null, READ = null, timer = 0, lastOk = 0, cache = {}, charts = {}, SPECS = [], loading = false;
   function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function lsSet(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { } }
   var UI = (function () { try { return JSON.parse(lsGet("pla_ui") || "{}"); } catch (e) { return {}; } })();
@@ -88,7 +88,7 @@
   function show(tab) {
     UI.tab = tab; saveUI();
     Array.prototype.forEach.call(document.querySelectorAll(".tabs button"), function (b) { b.setAttribute("aria-selected", b.dataset.tab === tab ? "true" : "false"); });
-    $("view").innerHTML = cache[key()] ? cache[key()] : '<div class="empty">Loading...</div>';
+    $("view").innerHTML = cache[key()] ? cache[key()] : '<div class="empty">Loading...</div>'; if (cache[key()]) drawCharts(charts[key()]);
     refresh();
   }
   function key() { return [UI.tab, UI.game, UI.src, UI.days, UI.country, UI.test ? 1 : 0, UI.by].join("|"); }
@@ -98,13 +98,13 @@
     var k = key(), tab = UI.tab;
     try {
       loading = true;
-      var html = await RENDER[tab]();
+      SPECS = []; var html = await RENDER[tab](), specs = SPECS;
       if (k !== key()) return;   // the viewer switched tab / filter meanwhile
-      cache[k] = html; $("view").innerHTML = html; bindView(tab);
+      cache[k] = html; charts[k] = specs; $("view").innerHTML = html; drawCharts(specs); bindView(tab);
       lastOk = Date.now(); $("stale").hidden = true; $("upd").textContent = "Updated " + hhmm(lastOk);
     } catch (e) {
       $("stale").hidden = false; $("stale").textContent = lastOk ? "Cannot reach the analytics server - showing numbers from " + hhmm(lastOk) + " (stale since then)." : "Cannot reach the analytics server: " + e.message;
-      if (cache[k]) { $("view").innerHTML = cache[k]; bindView(tab); }
+      if (cache[k]) { $("view").innerHTML = cache[k]; drawCharts(charts[k]); bindView(tab); }
     } finally {
       loading = false;
       timer = setTimeout(refresh, tab === "realtime" ? REFRESH_FAST : REFRESH_SLOW);
@@ -114,10 +114,19 @@
   // ---------- charts (inline SVG, single axis, thin marks, hover tooltip on every mark) ----------
   // axis: 4 steps of a 1-2-5 step, so tick labels are distinct integers (a max of 2 once printed "2, 2, 1, 1, 0")
   function niceMax(m) { var raw = Math.max(1, m) / 4, p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p, st = Math.max(1, (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p); return st * 4; }
-  // charts are drawn at the container's real pixel width (no viewBox scaling): 11 px axis text stays 11 px on a phone and on a 1440 screen
-  function chartW() { var vw = $("view").clientWidth || 640; return Math.max(260, Math.min(1140, vw - 30)); }
-  function barChart(items, opt) {   // items: [{label, value, tip}]
-    var W = chartW(), H = opt && opt.h || 180, L = 36, B = 22, T = 8, max = niceMax(Math.max.apply(null, items.map(function (i) { return i.value; }).concat([0])));
+  // Charts are drawn AFTER the html is on the page, at their own box's pixel width (no viewBox scaling): 11 px axis text stays 11 px.
+  // (2026-11-29: sizing from the whole view drew a 1110 px chart into a one-third card on desktop and cut off the newest bars.)
+  function placeholder(draw) { SPECS.push(draw); return '<div class="chartbox" data-c="' + (SPECS.length - 1) + '"></div>'; }
+  function drawCharts(specs) {
+    Array.prototype.forEach.call(document.querySelectorAll("#view .chartbox"), function (box) {
+      var f = specs && specs[+box.dataset.c]; if (!f) return;
+      box.innerHTML = f(Math.max(200, box.clientWidth || 300));
+    });
+  }
+  function barChart(items, opt) { return placeholder(function (W) { return drawBar(items, opt, W); }); }
+  function lineChart(xs, series, opt) { return placeholder(function (W) { return drawLine(xs, series, opt, W); }); }
+  function drawBar(items, opt, W) {   // items: [{label, value, tip}]
+    var H = opt && opt.h || 180, L = 36, B = 22, T = 8, max = niceMax(Math.max.apply(null, items.map(function (i) { return i.value; }).concat([0])));
     var bw = (W - L) / Math.max(1, items.length), s = '<svg class="chart" width="' + W + '" height="' + H + '" role="img" aria-label="' + esc(opt && opt.aria || "bar chart") + '">';
     for (var g = 0; g <= 4; g++) { var y = T + (H - T - B) * (1 - g / 4); s += '<line class="gridl" x1="' + L + '" x2="' + W + '" y1="' + y + '" y2="' + y + '"/><text class="axis" x="' + (L - 6) + '" y="' + (y + 4) + '" text-anchor="end">' + n(Math.round(max * g / 4)) + "</text>"; }
     var every = Math.ceil(items.length / 12);
@@ -129,8 +138,8 @@
     });
     return s + "</svg>";
   }
-  function lineChart(xs, series, opt) {   // series: [{name, color, values}]
-    var W = chartW(), H = 200, L = 40, B = 22, T = 10, all = [0];
+  function drawLine(xs, series, opt, W) {   // series: [{name, color, values}]
+    var H = 200, L = 40, B = 22, T = 10, all = [0];
     series.forEach(function (s) { all = all.concat(s.values); });
     var max = niceMax(Math.max.apply(null, all)), step = (W - L) / Math.max(1, xs.length - 1), X = function (i) { return xs.length === 1 ? L + (W - L) / 2 : L + i * step; }, Y = function (val) { return T + (H - T - B) * (1 - val / max); };
     var s = '<svg class="chart" width="' + W + '" height="' + H + '" role="img" aria-label="' + esc(opt.aria) + '">';
@@ -243,5 +252,5 @@
   });
   document.addEventListener("touchstart", function (e) { var t = e.target && e.target.getAttribute && e.target.getAttribute("data-tip"); if (!t) tip.hidden = true; }, { passive: true });
   document.addEventListener("visibilitychange", function () { if (!document.hidden && API) refresh(); });
-  var rz = 0, lastW = 0; addEventListener("resize", function () { clearTimeout(rz); rz = setTimeout(function () { var w = $("view").clientWidth; if (API && Math.abs(w - lastW) > 40) { lastW = w; cache = {}; refresh(); } }, 300); });
+  var rz = 0, lastW = 0; addEventListener("resize", function () { clearTimeout(rz); rz = setTimeout(function () { var w = $("view").clientWidth; if (API && Math.abs(w - lastW) > 40) { lastW = w; drawCharts(charts[key()]); } }, 300); });
 })();
