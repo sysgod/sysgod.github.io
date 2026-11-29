@@ -267,6 +267,41 @@
         table([{ t: "Level" }, { t: "Fail % " + c.a, num: 1 }, { t: "Fail % " + c.b, num: 1 }, { t: "Starts " + c.a, num: 1 }, { t: "Starts " + c.b, num: 1 }], c.levels.filter(function (l) { return l.startsA || l.startsB; }).map(function (l) { var worse = c.flags.some(function (f) { return f.level === l.level; }); return "<tr><td>" + (worse ? '<span class="flag">worse</span> ' : "") + "L" + esc(l.level) + '</td><td class="num">' + pct(l.failA) + '</td><td class="num">' + pct(l.failB) + '</td><td class="num">' + n(l.startsA) + '</td><td class="num">' + n(l.startsB) + "</td></tr>"; }), "versions_levels") : '<p class="muted">One build only: nothing to compare yet.</p>';
       return card("Builds (D1 / D7 over installs old enough)", table([{ t: "Build" }, { t: "First seen" }, { t: "Players", num: 1 }, { t: "Installs", num: 1 }, { t: "D1", num: 1 }, { t: "D7", num: 1 }, { t: "In front / session", num: 1 }, { t: "Fail %", num: 1 }, { t: "Quit %", num: 1 }, { t: "Error sessions", num: 1 }], rows, "versions"), true) + card("What changed between builds", cmp, true);
     },
+    benchmarks: async function () {   // PL-03: our KPIs vs the genre + publisher bars (live/benchmarks.json: source, date, confidence per number)
+      var b = await q("benchmarks", params({ from: range(Math.max(28, +UI.days)).from }));
+      var gsel = '<div class="filters"><label>Genre <select id="bGenre"><option value="">(pick the game\'s genre)</option>' + Object.keys(b.genres).map(function (k) { return "<option value='" + esc(k) + "'" + (k === b.genre ? " selected" : "") + ">" + esc(b.genres[k]) + "</option>"; }).join("") + "</select></label></div>";
+      var CONF = { A: "A: primary / our own test", B: "B: publisher interview / own post", C: "C: secondary blog (directional)" };
+      var scale = function (r) {   // our value on the genre scale: median and top 25 % marks, one hue, the text carries the meaning
+        if (r.ours == null || r.median == null) return "";
+        var lo = r.kpi === "cpi" ? 0 : 0, hi = Math.max(r.ours, r.top25 || r.median) * 1.25 || 1, X = function (v) { return Math.max(0, Math.min(100, 100 * (v - lo) / (hi - lo))); };
+        return '<div class="bscale" aria-hidden="true"><span class="bmark med" style="left:' + X(r.median) + '%"></span>' + (r.top25 != null ? '<span class="bmark top" style="left:' + X(r.top25) + '%"></span>' : "") + '<span class="bours" style="left:' + X(r.ours) + '%"></span></div>';
+      };
+      var rows = b.rows.map(function (r) { var bad = r.position === "below median"; return "<tr><td>" + esc(r.label) + '</td><td class="num">' + v("bench." + r.kpi, r.ours == null ? "-" : String(r.ours)) + '</td><td class="num">' + (r.median == null ? "-" : r.median) + '</td><td class="num">' + (r.top25 == null ? "-" : r.top25) +
+        '</td><td style="min-width:120px">' + scale(r) + "</td><td>" + (r.position ? (bad ? '<span class="flag">' + esc(r.position) + "</span>" : esc(r.position)) : '<span class="muted">' + (r.median == null ? "no benchmark" : "needs data") + "</span>") + '</td><td class="muted" title="' + esc(r.src || "") + '">' + esc(r.conf ? CONF[r.conf] : "") + (r.date ? ", " + esc(r.date) : "") + "</td></tr>"; });
+      var VER = { fits: "fits", close: "close", "not yet": "not yet", "no data": "no data" };
+      var fit = b.fit.map(function (f) {
+        var bars = f.bars.map(function (x) { return '<div class="fitbar st-' + x.status.replace(/\s/g, "") + '">' + esc(x.label) + ": " + (x.ours == null ? "-" : esc(String(x.ours))) + " " + esc(x.op) + " " + esc(String(x.bar)) + " - <b>" + esc(x.status) + "</b>" + (x.note ? ' <span class="muted">(' + esc(x.note) + ")</span>" : "") + "</div>"; }).join("") || '<span class="muted">' + esc(f.note || "no published bars") + "</span>";
+        return "<tr><td><b>" + esc(f.publisher) + "</b></td><td>" + v("fit." + f.publisher, '<span class="verdict v-' + f.verdict.replace(/\s/g, "") + '">' + esc(VER[f.verdict] || f.verdict) + "</span>") + "</td><td>" + bars + "</td></tr>"; });
+      return card("Benchmarks: " + esc(UI.game) + " vs its genre (" + b.from + " .. " + b.to + ")", gsel + (b.genre ? "" : '<p class="stale">Pick the genre to compare with (also in Telegram: /genre ' + esc(UI.game) + " &lt;genre&gt;).</p>") +
+        table([{ t: "KPI" }, { t: "Ours", num: 1 }, { t: "Genre median", num: 1 }, { t: "Top 25 %", num: 1 }, { t: "Scale" }, { t: "Position" }, { t: "Benchmark source" }], rows, "benchmarks") + '<p class="muted">' + esc(b.note) + " Benchmarks updated " + esc(b.updated) + ".</p>", true, true) +
+        card("Publisher fit (their published bars, sources in live/benchmarks.json)", table([{ t: "Publisher" }, { t: "Verdict" }, { t: "Bars" }], fit, "publisher_fit"), true);
+    },
+    revenue: async function () {   // PL-03: only what the ad network / store reports (no estimates); LTV + calculators
+      var r = await q("revenue", params()), l = await q("ltv", params({ from: range(90).from }));
+      var tiles = '<div class="tiles">' + tile("Revenue", "rev.total", "$" + n(r.totalUsd)) + tile("Ads", "rev.ad", "$" + n(r.adUsd)) + tile("IAP (gross)", "rev.iap", "$" + n(r.iapUsd)) +
+        tile("ARPDAU", "rev.arpdau", r.arpdau == null ? "-" : "$" + r.arpdau) + tile("Payers", "rev.payers", n(r.payers) + " (" + pct(r.payerPct) + ")") + tile("ARPPU", "rev.arppu", r.arppu == null ? "-" : "$" + r.arppu) + "</div>";
+      var bars = r.days.map(function (d) { return { label: d.day.slice(5), value: Math.round((d.adUsd + d.iapUsd) * 100) / 100, tip: d.day + "\nAds $" + d.adUsd + "\nIAP $" + d.iapUsd + "\nDAU " + d.dau }; });
+      var ltvRows = l.curve.map(function (x) { return "<tr><td>D" + x.d + '</td><td class="num">' + v("ltv.D" + x.d, x.ltv == null ? "-" : "$" + x.ltv.toFixed(4)) + "</td><td>" + (x.ltv == null ? "-" : x.measured ? "measured (" + n(x.base) + " installs)" : "projected") + '</td><td class="num">' + (x.roasPct == null ? "-" : x.roasPct + "%") + "</td></tr>"; });
+      UI._curve = l.curve;
+      var calc = '<div class="calc"><label>CPI $ <input id="cCpi" type="number" min="0" step="0.01" value="' + (l.cpi != null ? l.cpi : "") + '"></label><label>Target ROAS % <input id="cRoas" type="number" min="1" step="1" value="100"></label>' +
+        '<label>IAP net share % <input id="cNet" type="number" min="0" max="100" step="1" value="100" title="100 = gross; 70 after a 30 % store fee"></label></div><div id="cOut" class="tiles"></div>' +
+        '<p class="muted">' + esc(l.cpiSource ? "CPI from " + l.cpiSource : "No spend recorded: type a CPI, or add spend below / in Telegram (/spend).") + " LTV: " + esc(l.note) + ".</p>";
+      var spend = '<form id="spendForm" class="calc"><label>Day <input name="day" type="date" value="' + utcDay(Date.now()) + '"></label><label>Spend $ <input name="usd" type="number" min="0" step="0.01" required></label><label>Installs <input name="installs" type="number" min="0" step="1" required></label><label>Country <input name="country" maxlength="2" placeholder="BR"></label><label>Network <input name="network" placeholder="unity"></label><button type="submit" class="primary">Save spend</button><span id="spendMsg" class="muted"></span></form>';
+      return tiles + card("Revenue per day (" + r.from + " .. " + r.to + ")", barChart(bars, { aria: "Revenue per day" }) + '<p class="muted">' + esc(r.note) + "</p>", true) +
+        '<div class="grid">' + card("LTV per install, ROAS", table([{ t: "Day" }, { t: "LTV", num: 1 }, { t: "" }, { t: "ROAS", num: 1 }], ltvRows, "ltv")) +
+        card("Revenue by format / product", r.formats.length ? table([{ t: "Kind" }, { t: "Format / product" }, { t: "Count", num: 1 }, { t: "USD", num: 1 }], r.formats.map(function (x) { return "<tr><td>" + esc(x.kind) + "</td><td>" + esc(x.format) + '</td><td class="num">' + n(x.n) + '</td><td class="num">$' + n(x.usd) + "</td></tr>"; }), "revenue_formats") : empty("No revenue events yet.")) + "</div>" +
+        card("Calculators: CPI, ARPU, LTV, ROAS, payback, max CPI", calc, true) + card("Add UA spend (from the publisher / network dashboard)", spend, true);
+    },
     events: async function () {
       var e = await q("events", params());
       if (!e.rows.length) return card("Events", empty("No events in this period."), true);
@@ -345,7 +380,7 @@
     download([UI.game, b.dataset.name, range().from, range().to].join("_") + ".csv", csv);
   });
   $("report").onclick = async function () {
-    var rv = $("reportView"), r = range(), tabs = ["overview", "retention", "levels", "behaviour", "versions", "events", "audience", "errors"];
+    var rv = $("reportView"), r = range(), tabs = ["overview", "retention", "levels", "behaviour", "versions", "benchmarks", "revenue", "events", "audience", "errors"];
     rv.hidden = false; $("app").hidden = true;
     rv.innerHTML = '<div class="rp-head"><h1>' + esc(UI.game) + " - analytics report</h1><p>" + r.from + " .. " + r.to + " | platform: " + esc(UI.group || "all players") + (UI.src !== "all" ? " / " + esc(UI.src) : "") + (UI.build ? " | build " + esc(UI.build) : "") + (UI.country !== "all" ? " | " + esc(UI.country) : "") +
       ' | generated ' + new Date().toISOString().slice(0, 16).replace("T", " ") + ' UTC</p><div class="noprint"><button type="button" class="primary" id="rpPrint">Print / Save as PDF</button> <button type="button" class="ghost" id="rpClose">Back</button></div></div><div id="rpBody">' + empty("Building the report...") + "</div>";
@@ -359,7 +394,33 @@
     $("rpBody").innerHTML = html; drawCharts(specs, $("rpBody")); rv.dataset.ready = "1";
   };
 
+  async function post(path, p) {
+    var r = await fetch(API + path + "?" + new URLSearchParams(p), { method: "POST", headers: { "X-PL-Read": READ } });
+    return r.json();
+  }
+  // calculators: everything from the measured LTV curve + typed inputs (math also checked by page_gate)
+  function calcRun() {
+    var c = UI._curve || [], cpi = parseFloat($("cCpi").value), roas = parseFloat($("cRoas").value) || 100, net = (parseFloat($("cNet").value) || 100) / 100;
+    var at = function (d) { var x = c.filter(function (k) { return k.ltv != null && k.d <= d; }).pop(); return x ? x.ltv * net : null; };
+    var out = [["ARPU D7 (LTV D7)", at(7)], ["ARPU D30", at(30)], ["LTV D90", at(90)]].map(function (x) { return tile(x[0], "calc." + x[0].split(" ")[1], x[1] == null ? "-" : "$" + x[1].toFixed(4)); }).join("");
+    if (cpi > 0) {
+      var pay = c.find(function (k) { return k.ltv != null && k.ltv * net >= cpi; });
+      out += tile("ROAS D7", "calc.roasD7", at(7) == null ? "-" : (100 * at(7) / cpi).toFixed(1) + "%") + tile("ROAS D30", "calc.roasD30", at(30) == null ? "-" : (100 * at(30) / cpi).toFixed(1) + "%") +
+        tile("Payback", "calc.payback", pay ? "day " + pay.d : "not by D90");
+    }
+    out += tile("Max CPI for " + roas + "% ROAS D30", "calc.maxCpi", at(30) == null ? "-" : "$" + (at(30) / (roas / 100)).toFixed(4));
+    $("cOut").innerHTML = out;
+  }
+
   function bindView(tab) {
+    if (tab === "benchmarks" && $("bGenre")) $("bGenre").onchange = async function () { if (!this.value) return; await post("/v1/team/genre", { game: UI.game, genre: this.value }); refresh(); };
+    if (tab === "revenue" && $("cCpi")) {
+      ["cCpi", "cRoas", "cNet"].forEach(function (id) { $(id).oninput = calcRun; }); calcRun();
+      $("spendForm").onsubmit = async function (e) {
+        e.preventDefault(); var f = new FormData(this), p = { game: UI.game, by: "team page" }; f.forEach(function (val, k) { if (val) p[k] = val; });
+        try { var r = await post("/v1/team/spend", p); $("spendMsg").textContent = r.ok ? "Saved: CPI $" + r.cpi : "Not saved: " + (r.error || "?"); if (r.ok) setTimeout(refresh, 600); } catch (er) { $("spendMsg").textContent = "Not saved: " + er.message; }
+      };
+    }
     if (tab === "retention") Array.prototype.forEach.call(document.querySelectorAll("[data-by]"), function (b) { b.onclick = function () { UI.by = b.dataset.by; saveUI(); refresh(); }; });
     if (tab === "sessions") {
       Array.prototype.forEach.call(document.querySelectorAll("[data-sesf]"), function (b) { b.onclick = function () { UI.sesf = b.dataset.sesf; saveUI(); refresh(); }; });
