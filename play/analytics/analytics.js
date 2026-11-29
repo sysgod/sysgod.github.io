@@ -1,17 +1,21 @@
-/* Studio Analytics - PlayerLens Live team page (spec Tools/PlayerLens/Docs/Specs/PL-01 §6).
+/* Studio Analytics v2 - PlayerLens Live team page (specs Tools/PlayerLens/Docs/Specs/PL-01 §6, PL-02 §6).
  * Unlock: the team space key (localStorage pf_key, same as the team page, or the team password + ../meta.json) decrypts key.bin =
- * {api, readKey}; then every report is a GET <api>/v1/q/<report> with header X-PL-Read. The Worker allows this origin only.
- * Refresh: Realtime every 30 s, other tabs every 300 s (= live/config.json ui.refreshSec / refreshSlowSec). On an API error the last
- * numbers stay on screen under a "stale since" line. Shown numbers carry data-v="<report>.<field>" so the page gate compares them to the API. */
+ * {api, readKey}; every report is a GET <api>/v1/q/<report> with header X-PL-Read (the Worker allows this origin only).
+ * Filters: game, platform group (Editor + test hidden unless picked), source, build, country, period; KPI tiles compare with the previous
+ * period. Every table has a CSV button; "Report" renders every section for the period in a print view (Print / Save as PDF).
+ * Sessions: list -> replay player (the timeline of screens, levels, events and per-screen interaction style, played back over time).
+ * Charts are drawn after insertion at their own box width (desktop once cut the newest bars). Shown numbers carry data-v="<report>.<field>"
+ * so the page gate compares them to the API. Refresh: Realtime every 30 s, others 300 s; on an API error the last numbers stay ("stale"). */
 (function () {
   "use strict";
   var C = window.PFCrypto, $ = function (id) { return document.getElementById(id); };
   var REFRESH_FAST = 30000, REFRESH_SLOW = 300000, RET_DAYS = [1, 2, 3, 7, 14, 30, 60, 90, 120];
-  var API = null, READ = null, timer = 0, lastOk = 0, cache = {}, charts = {}, SPECS = [], loading = false;
+  var API = null, READ = null, timer = 0, lastOk = 0, cache = {}, charts = {}, SPECS = [], replayTimer = 0;
   function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function lsSet(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { } }
   var UI = (function () { try { return JSON.parse(lsGet("pla_ui") || "{}"); } catch (e) { return {}; } })();
   UI.tab = UI.tab || "realtime"; UI.days = UI.days || "7"; UI.src = UI.src || "all"; UI.country = UI.country || "all"; UI.by = UI.by || "day";
+  UI.group = UI.group || ""; UI.build = UI.build || ""; UI.sesf = UI.sesf || "";
   function saveUI() { lsSet("pla_ui", JSON.stringify(UI)); }
   var qs = new URLSearchParams(location.search);
   if (qs.get("theme") === "light" || qs.get("theme") === "dark") document.documentElement.dataset.theme = qs.get("theme");
@@ -24,15 +28,21 @@
   function dur(ms) { if (ms == null) return "-"; var s = Math.round(ms / 1000); return s < 60 ? s + " s" : Math.floor(s / 60) + " m " + String(s % 60).padStart(2, "0") + " s"; }
   function secs(s) { return s == null ? "-" : s < 60 ? s + " s" : s < 3600 ? Math.floor(s / 60) + " m " + (s % 60) + " s" : Math.floor(s / 3600) + " h " + Math.floor(s % 3600 / 60) + " m"; }
   function hhmm(t) { var d = new Date(t); return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); }
+  function mmss(ms) { var s = Math.max(0, Math.round(ms / 1000)); return String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0"); }
   function utcDay(ms) { return new Date(ms).toISOString().slice(0, 10); }
-  function v(key, text) { return '<span data-v="' + key + '">' + text + "</span>"; }
+  function v(key, text) { return '<span data-v="' + esc(key) + '">' + text + "</span>"; }
+  function delta(cur, prev, goodUp) {
+    if (cur == null || prev == null || prev === 0) return '<span class="delta muted">no earlier data</span>';
+    var d = (cur - prev) / Math.abs(prev) * 100, up = d >= 0, good = goodUp ? up : !up;
+    return '<span class="delta ' + (Math.abs(d) < 0.5 ? "muted" : good ? "good" : "badd") + '">' + (up ? "+" : "") + d.toFixed(1) + "% vs previous period</span>";
+  }
 
   // ---------- unlock ----------
   async function unlockWith(key) {
     var buf = await (await fetch("key.bin?t=" + Date.now(), { cache: "no-store" })).arrayBuffer();
     var j = JSON.parse(new TextDecoder().decode(await C.decrypt(key, buf)));   // throws on a wrong key: nothing is sent anywhere
     API = String(j.api).replace(/\/$/, ""); READ = j.readKey;
-    $("gate").hidden = true; $("app").hidden = false; $("lock").hidden = false;
+    $("gate").hidden = true; $("app").hidden = false; $("lock").hidden = false; $("report").hidden = false;
     await loadGames(); show(UI.tab);
   }
   $("gateForm").addEventListener("submit", async function (e) {
@@ -47,12 +57,13 @@
   if (saved) C.importKey(saved).then(unlockWith).catch(function () { $("gate").hidden = false; });
   else $("gate").hidden = false;
 
-  // ---------- API ----------
-  function range() { var to = Date.now(), days = +UI.days; return { from: utcDay(to - (days - 1) * 86400000), to: utcDay(to) }; }
+  // ---------- API + filters ----------
+  function range(days, shift) { var to = Date.now() - (shift || 0) * 86400000; days = days || +UI.days; return { from: utcDay(to - (days - 1) * 86400000), to: utcDay(to) }; }
   function params(extra) {
     var r = range(), p = { game: UI.game, from: r.from, to: r.to };
-    if (UI.src !== "all") p.src = UI.src; if (UI.country !== "all") p.country = UI.country; if (UI.test) p.showTest = 1;
-    for (var k in extra) if (extra[k] != null) p[k] = extra[k];
+    if (UI.src !== "all") p.src = UI.src; else if (UI.group) p.group = UI.group;
+    if (UI.build) p.build = UI.build; if (UI.country !== "all") p.country = UI.country;
+    for (var k in extra) { if (extra[k] == null) delete p[k]; else p[k] = extra[k]; }
     return p;
   }
   async function q(report, p) {
@@ -64,81 +75,82 @@
     var g = (await q("games", {})).games || [];
     var sel = $("fGame"); sel.innerHTML = g.map(function (x) { return "<option>" + esc(x.game) + "</option>"; }).join("") || "<option value=''>(no games yet)</option>";
     if (!g.some(function (x) { return x.game === UI.game; })) UI.game = g.length ? g[0].game : "";
-    sel.value = UI.game;
-    $("fSrc").value = UI.src; $("fDays").value = UI.days; $("fTest").checked = !!UI.test;
-    await loadCountries();
+    sel.value = UI.game; $("fGroup").value = UI.group; $("fDays").value = UI.days;
+    await loadDims();
   }
-  async function loadCountries() {
+  async function loadDims() {   // sources, builds and countries of this game
     if (!UI.game) return;
     try {
-      var a = await q("audience", params({ country: null }));
+      var s = await q("sources", { game: UI.game }), b = await q("builds", { game: UI.game, showTest: 1 }), a = await q("audience", params({ country: null }));
+      var GN = s.groups || {};
+      $("fSrc").innerHTML = "<option value='all'>All sources</option>" + s.sources.map(function (x) { return "<option value='" + esc(x.src) + "'>" + esc(x.src) + " (" + esc(GN[x.group] || x.group) + ", " + n(x.players) + ")</option>"; }).join("");
+      if (UI.src !== "all" && !s.sources.some(function (x) { return x.src === UI.src; })) UI.src = "all";
+      $("fSrc").value = UI.src;
+      $("fBuild").innerHTML = "<option value=''>All builds</option>" + b.builds.slice().reverse().map(function (x) { return "<option value='" + esc(x.build) + "'>" + esc(x.build || "(none)") + " (" + n(x.players) + ")</option>"; }).join("");
+      if (UI.build && !b.builds.some(function (x) { return x.build === UI.build; })) UI.build = "";
+      $("fBuild").value = UI.build;
       var list = (a.country || []).map(function (c) { return c.k; });
       if (UI.country !== "all" && list.indexOf(UI.country) < 0) list.push(UI.country);
       $("fCountry").innerHTML = "<option value='all'>All countries</option>" + list.map(function (c) { return "<option>" + esc(c) + "</option>"; }).join("");
       $("fCountry").value = UI.country;
     } catch (e) { }
   }
-  ["fGame", "fSrc", "fDays", "fCountry"].forEach(function (id) {
-    $(id).addEventListener("change", function () { var k = { fGame: "game", fSrc: "src", fDays: "days", fCountry: "country" }[id]; UI[k] = this.value; saveUI(); if (id === "fGame") { UI.country = "all"; loadCountries(); } refresh(); });
+  var FMAP = { fGame: "game", fGroup: "group", fSrc: "src", fBuild: "build", fDays: "days", fCountry: "country" };
+  Object.keys(FMAP).forEach(function (id) {
+    $(id).addEventListener("change", function () { UI[FMAP[id]] = this.value; if (id === "fGame") { UI.country = "all"; UI.src = "all"; UI.build = ""; } if (id === "fGroup") UI.src = "all"; saveUI(); if (id === "fGame" || id === "fGroup") loadDims(); refresh(); });
   });
-  $("fTest").addEventListener("change", function () { UI.test = this.checked; saveUI(); refresh(); });
   $("refresh").onclick = function () { refresh(); };
   Array.prototype.forEach.call(document.querySelectorAll(".tabs button"), function (b) { b.onclick = function () { show(b.dataset.tab); }; });
 
   function show(tab) {
-    UI.tab = tab; saveUI();
+    UI.tab = tab; saveUI(); clearInterval(replayTimer);
     Array.prototype.forEach.call(document.querySelectorAll(".tabs button"), function (b) { b.setAttribute("aria-selected", b.dataset.tab === tab ? "true" : "false"); });
     $("view").innerHTML = cache[key()] ? cache[key()] : '<div class="empty">Loading...</div>'; if (cache[key()]) drawCharts(charts[key()]);
     refresh();
   }
-  function key() { return [UI.tab, UI.game, UI.src, UI.days, UI.country, UI.test ? 1 : 0, UI.by].join("|"); }
+  function key() { return [UI.tab, UI.game, UI.group, UI.src, UI.build, UI.days, UI.country, UI.by, UI.sesf].join("|"); }
   async function refresh() {
     clearTimeout(timer);
-    if (!UI.game) { $("view").innerHTML = '<div class="empty">No game sends live data yet. Register one with <code>node Tools/PlayerLens/live/admin.mjs add-game &lt;Name&gt;</code>.</div>'; return; }
+    if (!UI.game) { $("view").innerHTML = '<div class="empty">No game sends live data yet. Register one in Telegram: /register &lt;Game&gt;.</div>'; return; }
     var k = key(), tab = UI.tab;
     try {
-      loading = true;
       SPECS = []; var html = await RENDER[tab](), specs = SPECS;
-      if (k !== key()) return;   // the viewer switched tab / filter meanwhile
+      if (k !== key()) return;
       cache[k] = html; charts[k] = specs; $("view").innerHTML = html; drawCharts(specs); bindView(tab);
       lastOk = Date.now(); $("stale").hidden = true; $("upd").textContent = "Updated " + hhmm(lastOk);
     } catch (e) {
       $("stale").hidden = false; $("stale").textContent = lastOk ? "Cannot reach the analytics server - showing numbers from " + hhmm(lastOk) + " (stale since then)." : "Cannot reach the analytics server: " + e.message;
       if (cache[k]) { $("view").innerHTML = cache[k]; drawCharts(charts[k]); bindView(tab); }
     } finally {
-      loading = false;
       timer = setTimeout(refresh, tab === "realtime" ? REFRESH_FAST : REFRESH_SLOW);
     }
   }
 
   // ---------- charts (inline SVG, single axis, thin marks, hover tooltip on every mark) ----------
-  // axis: 4 steps of a 1-2-5 step, so tick labels are distinct integers (a max of 2 once printed "2, 2, 1, 1, 0")
   function niceMax(m) { var raw = Math.max(1, m) / 4, p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p, st = Math.max(1, (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p); return st * 4; }
-  // Charts are drawn AFTER the html is on the page, at their own box's pixel width (no viewBox scaling): 11 px axis text stays 11 px.
-  // (2026-11-29: sizing from the whole view drew a 1110 px chart into a one-third card on desktop and cut off the newest bars.)
   function placeholder(draw) { SPECS.push(draw); return '<div class="chartbox" data-c="' + (SPECS.length - 1) + '"></div>'; }
-  function drawCharts(specs) {
-    Array.prototype.forEach.call(document.querySelectorAll("#view .chartbox"), function (box) {
+  function drawCharts(specs, root) {
+    Array.prototype.forEach.call((root || document).querySelectorAll(".chartbox"), function (box) {
       var f = specs && specs[+box.dataset.c]; if (!f) return;
       box.innerHTML = f(Math.max(200, box.clientWidth || 300));
     });
   }
   function barChart(items, opt) { return placeholder(function (W) { return drawBar(items, opt, W); }); }
   function lineChart(xs, series, opt) { return placeholder(function (W) { return drawLine(xs, series, opt, W); }); }
-  function drawBar(items, opt, W) {   // items: [{label, value, tip}]
+  function drawBar(items, opt, W) {
     var H = opt && opt.h || 180, L = 36, B = 22, T = 8, max = niceMax(Math.max.apply(null, items.map(function (i) { return i.value; }).concat([0])));
     var bw = (W - L) / Math.max(1, items.length), s = '<svg class="chart" width="' + W + '" height="' + H + '" role="img" aria-label="' + esc(opt && opt.aria || "bar chart") + '">';
     for (var g = 0; g <= 4; g++) { var y = T + (H - T - B) * (1 - g / 4); s += '<line class="gridl" x1="' + L + '" x2="' + W + '" y1="' + y + '" y2="' + y + '"/><text class="axis" x="' + (L - 6) + '" y="' + (y + 4) + '" text-anchor="end">' + n(Math.round(max * g / 4)) + "</text>"; }
-    var every = Math.ceil(items.length / 12);
+    var every = Math.ceil(items.length / Math.max(1, Math.floor((W - L) / 46)));
     items.forEach(function (it, i) {
-      var h = (H - T - B) * it.value / max, w = Math.min(56, Math.max(1, bw - Math.min(4, bw * 0.3))), x = L + i * bw + (bw - w) / 2, y = H - B - h, r = Math.min(4, w / 2, h);   // a bar never wider than 56 px (one level filled the whole chart)
-      if (h > 0) s += '<path fill="var(--series-1)" d="M' + x + "," + (H - B) + "V" + (y + r) + "Q" + x + "," + y + " " + (x + r) + "," + y + "H" + (x + w - r) + "Q" + (x + w) + "," + y + " " + (x + w) + "," + (y + r) + "V" + (H - B) + 'Z"/>';
+      var h = (H - T - B) * it.value / max, w = Math.min(56, Math.max(1, bw - Math.min(4, bw * 0.3))), x = L + i * bw + (bw - w) / 2, y = H - B - h, r = Math.min(4, w / 2, h);
+      if (h > 0) s += '<path fill="' + (it.color || "var(--series-1)") + '" d="M' + x + "," + (H - B) + "V" + (y + r) + "Q" + x + "," + y + " " + (x + r) + "," + y + "H" + (x + w - r) + "Q" + (x + w) + "," + y + " " + (x + w) + "," + (y + r) + "V" + (H - B) + 'Z"/>';
       s += '<rect class="hit" x="' + (L + i * bw) + '" y="' + T + '" width="' + bw + '" height="' + (H - T - B) + '" data-tip="' + esc(it.tip || it.label + ": " + n(it.value)) + '"/>';
       if (i % every === 0) s += '<text class="axis" x="' + (L + i * bw + bw / 2) + '" y="' + (H - 6) + '" text-anchor="middle">' + esc(it.label) + "</text>";
     });
     return s + "</svg>";
   }
-  function drawLine(xs, series, opt, W) {   // series: [{name, color, values}]
+  function drawLine(xs, series, opt, W) {
     var H = 200, L = 40, B = 22, T = 10, all = [0];
     series.forEach(function (s) { all = all.concat(s.values); });
     var max = niceMax(Math.max.apply(null, all)), step = (W - L) / Math.max(1, xs.length - 1), X = function (i) { return xs.length === 1 ? L + (W - L) / 2 : L + i * step; }, Y = function (val) { return T + (H - T - B) * (1 - val / max); };
@@ -148,7 +160,7 @@
       s += '<polyline fill="none" stroke="' + se.color + '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="' + se.values.map(function (val, i) { return X(i) + "," + Y(val); }).join(" ") + '"/>';
       if (xs.length <= 31) se.values.forEach(function (val, i) { s += '<circle cx="' + X(i) + '" cy="' + Y(val) + '" r="3" fill="' + se.color + '" stroke="var(--surface-1)" stroke-width="2"/>'; });
     });
-    var every = Math.ceil(xs.length / 8), hw = xs.length > 1 ? step : W - L;
+    var every = Math.ceil(xs.length / Math.max(1, Math.floor((W - L) / 60))), hw = xs.length > 1 ? step : W - L;
     xs.forEach(function (x, i) {
       var tip = x + series.map(function (se) { return "\n" + se.name + ": " + n(se.values[i]); }).join("");
       s += '<rect class="hit" x="' + (X(i) - hw / 2) + '" y="' + T + '" width="' + hw + '" height="' + (H - T - B) + '" data-tip="' + esc(tip) + '"/>';
@@ -157,29 +169,38 @@
     return s + "</svg>";
   }
   function legend(series) { return '<div class="legend">' + series.map(function (s) { return '<span><i style="background:' + s.color + '"></i>' + esc(s.name) + "</span>"; }).join("") + "</div>"; }
-  function table(head, rows, cls) { return '<div class="scroll"><table class="tbl ' + (cls || "") + '"><thead><tr>' + head.map(function (h) { return "<th" + (h.num ? ' class="num"' : "") + ">" + esc(typeof h === "string" ? h : h.t) + "</th>"; }).join("") + "</tr></thead><tbody>" + rows.join("") + "</tbody></table></div>"; }
+  var tblN = 0;
+  function table(head, rows, name) {
+    var id = "t" + (++tblN);
+    return '<div class="tblhead"><button type="button" class="ghost csv" data-csv="' + id + '" data-name="' + esc(name || "table") + '">CSV</button></div><div class="scroll"><table class="tbl" id="' + id + '"><thead><tr>' +
+      head.map(function (h) { return "<th" + (h.num ? ' class="num"' : "") + ">" + esc(typeof h === "string" ? h : h.t) + "</th>"; }).join("") + "</tr></thead><tbody>" + rows.join("") + "</tbody></table></div>";
+  }
+  function kv(rows, name) { return table([{ t: "Metric" }, { t: "Value", num: 1 }], rows.map(function (r) { return "<tr><td>" + esc(r[0]) + '</td><td class="num">' + r[1] + "</td></tr>"; }), name); }
   function empty(t) { return '<div class="empty">' + esc(t) + "</div>"; }
+  function tile(label, keyv, text, extra) { return '<div class="tile"><div class="k">' + esc(label) + '</div><div class="v">' + v(keyv, text) + "</div>" + (extra || "") + "</div>"; }
+  function card(title, body, wide, titleHtml) { return '<div class="card' + (wide ? " wide" : "") + '"><h3>' + (titleHtml ? title : esc(title)) + "</h3>" + body + "</div>"; }
 
   // ---------- reports ----------
   var RENDER = {
     realtime: async function () {
-      var r = await q("realtime", params({ from: null, to: null }));
+      var r = await q("realtime", params({ from: null, to: null, build: null }));
       var bars = r.bars.map(function (b) { return { label: hhmm(b.t), value: b.users, tip: hhmm(b.t) + "-" + hhmm(b.t + 300000) + "\nPlayers: " + b.users }; });
-      return '<div class="grid"><div class="card"><h3>Players in the last 30 minutes</h3><div class="hero">' + v("realtime.users30", n(r.users30)) + '</div><p class="muted">Last event ' + v("realtime.lastEventAgeS", r.lastEventAgeS == null ? "never" : secs(r.lastEventAgeS)) + ' ago</p>' +
-        barChart(bars, { aria: "Players per 5 minutes", h: 150 }) + '</div><div class="card"><h3>Countries (last 30 min)</h3>' +
-        (r.countries.length ? table([{ t: "Country" }, { t: "Players", num: 1 }], r.countries.map(function (c) { return "<tr><td>" + esc(c.c) + '</td><td class="num">' + v("realtime.country." + c.c, n(c.n)) + "</td></tr>"; })) : empty("Nobody is playing right now.")) +
-        '</div><div class="card"><h3>Top events today (UTC)</h3>' + (r.eventsToday.length ? table([{ t: "Event" }, { t: "Count", num: 1 }], r.eventsToday.map(function (e) { return "<tr><td>" + esc(e.n) + '</td><td class="num">' + n(e.c) + "</td></tr>"; })) : empty("No events today.")) + "</div></div>";
+      return '<div class="grid">' + card("Players in the last 30 minutes", '<div class="hero">' + v("realtime.users30", n(r.users30)) + '</div><p class="muted">Last event ' + v("realtime.lastEventAgeS", r.lastEventAgeS == null ? "never" : secs(r.lastEventAgeS)) + " ago</p>" + barChart(bars, { aria: "Players per 5 minutes", h: 150 })) +
+        card("Countries (last 30 min)", r.countries.length ? table([{ t: "Country" }, { t: "Players", num: 1 }], r.countries.map(function (c) { return "<tr><td>" + esc(c.c) + '</td><td class="num">' + v("realtime.country." + c.c, n(c.n)) + "</td></tr>"; }), "realtime_countries") : empty("Nobody is playing right now.")) +
+        card("Top events today (UTC)", r.eventsToday.length ? table([{ t: "Event" }, { t: "Count", num: 1 }], r.eventsToday.map(function (e) { return "<tr><td>" + esc(e.n) + '</td><td class="num">' + n(e.c) + "</td></tr>"; }), "events_today") : empty("No events today.")) + "</div>";
     },
     overview: async function () {
-      var o = await q("overview", params());
-      var tiles = [["DAU (" + o.to + ")", "overview.dau", n(o.dau)], ["WAU", "overview.wau", n(o.wau)], ["MAU", "overview.mau", n(o.mau)], ["New players", "overview.newPlayers", n(o.newPlayers)], ["Sessions / player / day", "overview.sessionsPerPlayer", o.sessionsPerPlayer], ["Engagement / player / day", "overview.engagedSPerPlayer", secs(o.engagedSPerPlayer)]];
+      var o = await q("overview", params()), pr = range(+UI.days, +UI.days), prev = await q("overview", params({ from: pr.from, to: pr.to }));
+      var tiles = [["DAU (" + o.to + ")", "overview.dau", o.dau, prev.dau, n, true], ["WAU", "overview.wau", o.wau, prev.wau, n, true], ["MAU", "overview.mau", o.mau, prev.mau, n, true],
+        ["New players", "overview.newPlayers", o.newPlayers, prev.newPlayers, n, true], ["Sessions / player / day", "overview.sessionsPerPlayer", o.sessionsPerPlayer, prev.sessionsPerPlayer, String, true],
+        ["Engagement / player / day", "overview.engagedSPerPlayer", o.engagedSPerPlayer, prev.engagedSPerPlayer, secs, true]];
       var xs = o.series.map(function (s) { return s.day; }), S = [{ name: "Daily players", color: "var(--series-1)", values: o.series.map(function (s) { return s.dau; }) }, { name: "New players", color: "var(--series-2)", values: o.series.map(function (s) { return s.new; }) }];
-      return '<div class="tiles">' + tiles.map(function (t) { return '<div class="tile"><div class="k">' + esc(t[0]) + '</div><div class="v">' + v(t[1], t[2]) + "</div></div>"; }).join("") + "</div>" +
-        '<div class="card"><h3>Players per day</h3>' + legend(S) + lineChart(xs, S, { aria: "Daily and new players per day" }) + "</div>" +
-        '<div class="card" style="margin-top:12px"><h3>Per day</h3>' + table([{ t: "Day" }, { t: "Players", num: 1 }, { t: "New", num: 1 }, { t: "Sessions", num: 1 }, { t: "Engaged / player", num: 1 }], o.series.slice().reverse().map(function (s) { return "<tr><td>" + s.day + '</td><td class="num">' + n(s.dau) + '</td><td class="num">' + n(s.new) + '</td><td class="num">' + n(s.sessions) + '</td><td class="num">' + secs(s.dau ? Math.round(s.engagedS / s.dau) : 0) + "</td></tr>"; })) + "</div>";
+      return '<div class="tiles">' + tiles.map(function (t) { return tile(t[0], t[1], t[4](t[2]), delta(t[2], t[3], t[5])); }).join("") + "</div>" +
+        card("Players per day", legend(S) + lineChart(xs, S, { aria: "Daily and new players per day" }), true) +
+        card("Per day", table([{ t: "Day" }, { t: "Players", num: 1 }, { t: "New", num: 1 }, { t: "Sessions", num: 1 }, { t: "Engaged / player", num: 1 }], o.series.slice().reverse().map(function (s) { return "<tr><td>" + s.day + '</td><td class="num">' + n(s.dau) + '</td><td class="num">' + n(s.new) + '</td><td class="num">' + n(s.sessions) + '</td><td class="num">' + secs(s.dau ? Math.round(s.engagedS / s.dau) : 0) + "</td></tr>"; }), "overview_per_day"), true);
     },
     retention: async function () {
-      var p = params({ by: UI.by }), all = await q("retention", params({ by: "all" })), r = await q("retention", p);
+      var all = await q("retention", params({ by: "all" })), r = await q("retention", params({ by: UI.by }));
       var cell = function (c, tag) {
         if (c === null || c === undefined) return '<td class="cell muted" title="Not enough days yet">…</td>';
         if (!c.base) return '<td class="cell muted">-</td>';
@@ -191,50 +212,167 @@
       var top = a0 ? "<tr><td><b>All in range</b></td><td class='num'>" + v("retention.installs", n(a0.installs)) + "</td>" + RET_DAYS.map(function (d) { return cell(a0.d[d], "retention.all.D" + d); }).join("") + "</tr>" : "";
       var rows = r.rows.slice().reverse().map(function (x) { return "<tr><td>" + esc(x.cohort) + "</td><td class='num'>" + n(x.installs) + "</td>" + RET_DAYS.map(function (d) { return cell(x.d[d]); }).join("") + "</tr>"; });
       var seg = '<div class="seg" role="group" aria-label="Cohort size">' + ["day", "week", "all"].map(function (b) { return '<button type="button" data-by="' + b + '" aria-pressed="' + (UI.by === b) + '">' + { day: "By day", week: "By week", all: "Total" }[b] + "</button>"; }).join("") + "</div>";
-      return '<div class="card"><h3>Retention: share of players who came back on day N after install (' + esc(all.from) + " .. " + esc(all.to) + ")</h3>" + seg +
-        (a0 ? table(head, [top].concat(UI.by === "all" ? [] : rows)) : empty("No installs in this period.")) + '<p class="muted">… = the cohort is not old enough for that day yet.</p></div>';
+      return card("Retention: share of players who came back on day N after install (" + all.from + " .. " + all.to + ")", seg + (a0 ? table(head, [top].concat(UI.by === "all" ? [] : rows), "retention") : empty("No installs in this period.")) + '<p class="muted">… = the cohort is not old enough for that day yet.</p>', true);
     },
     levels: async function () {
       var l = await q("levels", params());
-      if (!l.rows.length) return '<div class="card">' + empty("No level events in this period.") + "</div>";
+      if (!l.rows.length) return card("Levels", empty("No level events in this period."), true);
       var bars = l.rows.map(function (r) { return { label: "L" + r.level, value: r.starts, tip: "Level " + r.level + "\nStarts: " + n(r.starts) + "\nWin " + pct(r.winPct) + "  Fail " + pct(r.failPct) + "  Quit " + pct(r.quitPct) }; });
       var head = [{ t: "Level" }, { t: "Starts", num: 1 }, { t: "Wins", num: 1 }, { t: "Fails", num: 1 }, { t: "Quits", num: 1 }, { t: "Win %", num: 1 }, { t: "Fail %", num: 1 }, { t: "Quit %", num: 1 }, { t: "Avg win time", num: 1 }, { t: "" }];
       var rows = l.rows.map(function (r) {
-        var thin = r.starts < l.minStarts;
-        return "<tr" + (thin ? ' class="muted"' : "") + "><td>" + esc(r.level) + '</td><td class="num">' + v("levels." + r.level + ".starts", n(r.starts)) + '</td><td class="num">' + n(r.wins) + '</td><td class="num">' + n(r.fails) + '</td><td class="num">' + n(r.quits) + '</td><td class="num">' + pct(r.winPct) + '</td><td class="num">' + v("levels." + r.level + ".failPct", pct(r.failPct)) + '</td><td class="num">' + pct(r.quitPct) + '</td><td class="num">' + dur(r.avgWinMs) + "</td><td>" + (r.spike ? '<span class="flag">jump vs previous level</span>' : "") + "</td></tr>";
+        return "<tr" + (r.starts < l.minStarts ? ' class="muted"' : "") + "><td>" + esc(r.level) + '</td><td class="num">' + v("levels." + r.level + ".starts", n(r.starts)) + '</td><td class="num">' + n(r.wins) + '</td><td class="num">' + n(r.fails) + '</td><td class="num">' + n(r.quits) + '</td><td class="num">' + pct(r.winPct) + '</td><td class="num">' + v("levels." + r.level + ".failPct", pct(r.failPct)) + '</td><td class="num">' + pct(r.quitPct) + '</td><td class="num">' + dur(r.avgWinMs) + "</td><td>" + (r.spike ? '<span class="flag">jump vs previous level</span>' : "") + "</td></tr>";
       });
-      return '<div class="card"><h3>Starts per level</h3>' + barChart(bars, { aria: "Level starts" }) + '</div><div class="card" style="margin-top:12px"><h3>Level funnel (fail % = fails / (wins + fails); grey rows have fewer than ' + l.minStarts + " starts)</h3>" + table(head, rows) + "</div>";
+      return card("Starts per level", barChart(bars, { aria: "Level starts" }), true) + card("Level funnel (fail % = fails / (wins + fails); grey rows have fewer than " + l.minStarts + " starts)", table(head, rows, "levels"), true);
+    },
+    behaviour: async function () {
+      var b = await q("behaviour", params()), c = await q("churn", params({ from: null, to: null })), ix = await q("interaction", params());
+      var fs = b.firstSession;
+      var tiles = '<div class="tiles">' + tile("Sessions", "behaviour.sessions", n(b.sessions)) + tile("Time in front / session", "behaviour.avgEngagedS", secs(b.avgEngagedS)) + tile("Levels / session", "behaviour.levelsPerSession", b.levelsPerSession == null ? "-" : String(b.levelsPerSession)) +
+        tile("First level after", "behaviour.timeToFirstLevelS", b.timeToFirstLevelS == null ? "-" : b.timeToFirstLevelS + " s") + tile("Quit mid-level", "behaviour.quitMidLevelPct", pct(b.quitMidLevelPct)) + tile("Sessions with no level", "behaviour.noLevelPct", pct(b.noLevelPct)) +
+        tile("Sessions with errors", "behaviour.errorSessionsPct", pct(b.errorSessionsPct)) + tile("Sessions with rage taps", "behaviour.rageSessionsPct", pct(b.rageSessionsPct)) + "</div>";
+      var lenBars = b.lengthBuckets.map(function (x) { return { label: x.k, value: x.n }; });
+      var firstBars = fs.maxLevelReached.map(function (x) { return { label: x.level >= 20 ? "20+" : String(x.level), value: x.n, tip: "Furthest level " + x.level + " in the first session\nPlayers: " + n(x.n) }; });
+      var side = function (s) { return [s.players, secs(s.avgEngagedDay1S), s.avgMaxLevelDay1, s.avgFailsDay1, s.sessionsDay1, pct(s.failStreak2Pct), pct(s.lastQuitMidLevelPct), pct(s.errorPct), pct(s.ragePct)]; };
+      var names = ["Players", "Time in front, day 1", "Furthest level, day 1", "Fails, day 1", "Sessions, day 1", "Ended on 2+ fails in a row", "Last session ended mid-level", "Hit an error", "Rage-tapped"];
+      var ch = side(c.churners), rt = side(c.returners);
+      var churnRows = names.map(function (nm, i) { return "<tr><td>" + nm + '</td><td class="num">' + (i === 0 ? v("churn.churners.players", n(ch[0])) : ch[i] == null ? "-" : ch[i]) + '</td><td class="num">' + (i === 0 ? n(rt[0]) : rt[i] == null ? "-" : rt[i]) + "</td></tr>"; });
+      var lastLvBars = c.churnersLastLevel.map(function (x, i) { return { label: "L" + x.k, value: x.n, color: i === 0 ? "var(--critical)" : null }; });
+      var ixRows = ix.screens.slice(0, 20).map(function (s, i) { return "<tr><td>" + (i < 3 && s.trouble >= 20 ? '<span class="flag">trouble</span> ' : "") + esc(s.screen) + '</td><td class="num">' + n(s.visits) + '</td><td class="num">' + s.tapsPerVisit + '</td><td class="num">' + v("interaction." + s.screen + ".rage", pct(s.ragePct)) + '</td><td class="num">' + pct(s.deadPct) + '</td><td class="num">' + (s.hesitationS == null ? "-" : s.hesitationS + " s") + '</td><td class="num">' + s.dwellS + " s</td><td>" + esc(s.buttons.map(function (b) { return b.btn + " x" + b.n; }).join(", ")) + "</td></tr>"; });
+      return tiles + '<div class="grid">' +
+        card("Session length (time in front)", barChart(lenBars, { aria: "Sessions by length" })) +
+        card("First session of new players (" + n(fs.n) + ")", kv([["Started a level", pct(fs.startedPct)], ["Won a level", pct(fs.wonPct)], ["Failed a level", pct(fs.failedPct)], ["Quit mid-level", pct(fs.quitPct)], ["Furthest level (avg)", fs.avgMaxLevel == null ? "-" : fs.avgMaxLevel], ["Time in front (avg)", secs(fs.avgEngagedS)]], "first_session") + barChart(firstBars, { aria: "Furthest level in the first session", h: 140 })) + "</div>" +
+        card("Why players leave: day-1 churners vs returners (" + c.from + " .. " + c.to + ", churn " + pct(c.churnPct) + ")", '<p class="muted">' + esc(c.note) + "</p>" + table([{ t: "" }, { t: "Did not come back", num: 1 }, { t: "Came back", num: 1 }], churnRows, "churn_vs_return"), true) +
+        '<div class="grid">' + card("Churners: last level they played", lastLvBars.length ? barChart(lastLvBars, { aria: "Last level of churners" }) + table([{ t: "Last level" }, { t: "Players", num: 1 }], c.churnersLastLevel.map(function (x, i) { return "<tr><td>L" + esc(x.k) + '</td><td class="num">' + (i === 0 ? v("churn.lastLevel.0", n(x.n)) : n(x.n)) + "</td></tr>"; }), "churners_last_level") : empty("No churners in mature cohorts yet.")) +
+        card("Churners: how the last session ended", table([{ t: "Last result" }, { t: "Players", num: 1 }], c.churnersLastResult.map(function (x) { return "<tr><td>" + esc(x.k) + '</td><td class="num">' + n(x.n) + "</td></tr>"; }), "churners_last_result") +
+          table([{ t: "Last screen" }, { t: "Players", num: 1 }], c.churnersLastScreen.map(function (x) { return "<tr><td>" + esc(x.k) + '</td><td class="num">' + n(x.n) + "</td></tr>"; }), "churners_last_screen")) + "</div>" +
+        card("Where players struggle: screens by trouble (rage / dead taps, slow first tap)", ix.screens.length ? table([{ t: "Screen" }, { t: "Visits", num: 1 }, { t: "Taps / visit", num: 1 }, { t: "Rage %", num: 1 }, { t: "Dead %", num: 1 }, { t: "First tap", num: 1 }, { t: "Stay", num: 1 }, { t: "Buttons" }], ixRows, "interaction") : empty("No interaction data yet (SDK with PL-02 interaction summaries)."), true) +
+        '<div class="grid">' + card("Session ends: last level result", table([{ t: "Result" }, { t: "Sessions", num: 1 }], b.sessionEnds.map(function (x) { return "<tr><td>" + esc(x.k) + '</td><td class="num">' + n(x.n) + "</td></tr>"; }), "session_ends")) +
+        card("Screens sessions end on", table([{ t: "Screen" }, { t: "Sessions", num: 1 }], b.endScreens.map(function (x) { return "<tr><td>" + esc(x.k) + '</td><td class="num">' + n(x.n) + "</td></tr>"; }), "end_screens")) + "</div>";
+    },
+    sessions: async function () {
+      var f = { churned: UI.sesf === "churned" ? "1" : null, hasErr: UI.sesf === "errors" ? "1" : null, result: UI.sesf === "fail" ? "fail" : null, limit: 200 };
+      var s = (await q("sessions", params(f))).sessions;
+      var seg = '<div class="seg" role="group" aria-label="Session filter">' + [["", "All"], ["churned", "Did not come back"], ["fail", "Ended on a fail"], ["errors", "With errors"]].map(function (o) { return '<button type="button" data-sesf="' + o[0] + '" aria-pressed="' + (UI.sesf === o[0]) + '">' + o[1] + "</button>"; }).join("") + "</div>";
+      var rows = s.map(function (x) { return '<tr class="click" data-sid="' + esc(x.sid) + '"><td>' + new Date(x.t0).toISOString().slice(5, 16).replace("T", " ") + "</td><td>" + esc(x.src) + "</td><td>" + esc(x.build || "-") + "</td><td>" + esc(x.country) + '</td><td class="num">' + secs(x.engaged_s) +
+        '</td><td class="num">' + x.lv_starts + " / " + x.lv_wins + "W " + x.lv_fails + "F " + x.lv_quits + 'Q</td><td class="num">L' + x.max_level + "</td><td>" + esc((x.last_level ? "L" + x.last_level + " " : "") + (x.last_result || "")) + '</td><td class="num">' + (x.rage || "") + "</td><td>" + (x.churned ? '<span class="flag">left</span>' : "") + "</td></tr>"; });
+      return card("Sessions (" + v("sessions.count", n(s.length)) + "), newest first - click one to replay", seg + (s.length ? table([{ t: "Start (UTC)" }, { t: "Source" }, { t: "Build" }, { t: "Country" }, { t: "In front", num: 1 }, { t: "Levels", num: 1 }, { t: "Furthest", num: 1 }, { t: "Ended on" }, { t: "Rage", num: 1 }, { t: "" }], rows, "sessions") : empty("No sessions for these filters.")), true, true) + '<div id="replay"></div>';
+    },
+    versions: async function () {
+      var vv = await q("versions", params({ build: null, from: null, to: null, a: UI.va || null, b: UI.vb || null })), c = vv.compare;
+      if (!vv.builds.length) return card("Versions", empty("No builds yet."), true);
+      var rows = vv.builds.slice().reverse().map(function (b) { return "<tr><td>" + esc(b.build || "(none)") + "</td><td>" + new Date(b.firstSeen).toISOString().slice(0, 10) + '</td><td class="num">' + n(b.players) + '</td><td class="num">' + n(b.installs) + '</td><td class="num">' + v("versions." + b.build + ".d1", pct(b.d1Pct)) + '</td><td class="num">' + pct(b.d7Pct) + '</td><td class="num">' + secs(b.avgEngagedS) + '</td><td class="num">' + pct(b.failPct) + '</td><td class="num">' + pct(b.quitPct) + '</td><td class="num">' + pct(b.errorSessionsPct) + "</td></tr>"; });
+      var opts = function (sel) { return vv.builds.map(function (b) { return "<option" + (b.build === sel ? " selected" : "") + ">" + esc(b.build) + "</option>"; }).join(""); };
+      var cmp = c ? '<div class="filters"><label>Compare <select id="vA">' + opts(c.a) + '</select></label><label>with <select id="vB">' + opts(c.b) + "</select></label></div>" +
+        (c.flags.length ? '<div class="stale">' + c.flags.map(function (f) { return '<div><span class="flag">worse</span> ' + esc(f.text) + (f.z ? " (z " + f.z + ")" : "") + "</div>"; }).join("") + "</div>" : '<p class="muted">' + esc(c.b) + " is not measurably worse than " + esc(c.a) + " (a flag needs a big gap - 3 pts D1, 10 pts level fail, 2 pts error sessions - AND z >= 2.5, so it is not noise).</p>") +
+        table([{ t: "Level" }, { t: "Fail % " + c.a, num: 1 }, { t: "Fail % " + c.b, num: 1 }, { t: "Starts " + c.a, num: 1 }, { t: "Starts " + c.b, num: 1 }], c.levels.filter(function (l) { return l.startsA || l.startsB; }).map(function (l) { var worse = c.flags.some(function (f) { return f.level === l.level; }); return "<tr><td>" + (worse ? '<span class="flag">worse</span> ' : "") + "L" + esc(l.level) + '</td><td class="num">' + pct(l.failA) + '</td><td class="num">' + pct(l.failB) + '</td><td class="num">' + n(l.startsA) + '</td><td class="num">' + n(l.startsB) + "</td></tr>"; }), "versions_levels") : '<p class="muted">One build only: nothing to compare yet.</p>';
+      return card("Builds (D1 / D7 over installs old enough)", table([{ t: "Build" }, { t: "First seen" }, { t: "Players", num: 1 }, { t: "Installs", num: 1 }, { t: "D1", num: 1 }, { t: "D7", num: 1 }, { t: "In front / session", num: 1 }, { t: "Fail %", num: 1 }, { t: "Quit %", num: 1 }, { t: "Error sessions", num: 1 }], rows, "versions"), true) + card("What changed between builds", cmp, true);
     },
     events: async function () {
       var e = await q("events", params());
-      if (!e.rows.length) return '<div class="card">' + empty("No events in this period.") + "</div>";
+      if (!e.rows.length) return card("Events", empty("No events in this period."), true);
       var max = Math.max.apply(null, e.rows.map(function (r) { return r.n; }));
       var rows = e.rows.map(function (r) { return '<tr class="click" data-ev="' + esc(r.name) + '"><td>' + esc(r.name) + '</td><td class="num">' + v("events." + r.name, n(r.n)) + '</td><td style="width:40%"><span class="sharebar" style="width:' + (100 * r.n / max).toFixed(1) + '%"></span></td></tr>'; });
-      return '<div class="grid"><div class="card"><h3>Events (click one for its parameters)</h3>' + table([{ t: "Event" }, { t: "Count", num: 1 }, { t: "" }], rows) + '</div><div class="card" id="evDetail"><h3>Parameters</h3>' + empty("Pick an event.") + "</div></div>";
+      return '<div class="grid">' + card("Events (click one for its parameters)", table([{ t: "Event" }, { t: "Count", num: 1 }, { t: "" }], rows, "events")) + '<div class="card" id="evDetail"><h3>Parameters</h3>' + empty("Pick an event.") + "</div></div>";
     },
     audience: async function () {
       var a = await q("audience", params());
       var block = function (k, title) {
         var rows = (a[k] || []).slice(0, 15).map(function (r) { return "<tr><td>" + esc(r.k) + '</td><td class="num">' + v("audience." + k + "." + r.k, n(r.players)) + '</td><td class="num">' + pct(r.share) + '</td><td style="width:35%"><span class="sharebar" style="width:' + (r.share || 0) + '%"></span></td></tr>'; });
-        return '<div class="card"><h3>' + title + "</h3>" + (rows.length ? table([{ t: title }, { t: "Players", num: 1 }, { t: "Share", num: 1 }, { t: "" }], rows) : empty("No players.")) + "</div>";
+        return card(title, rows.length ? table([{ t: title }, { t: "Players", num: 1 }, { t: "Share", num: 1 }, { t: "" }], rows, "audience_" + k) : empty("No players."));
       };
       return '<div class="grid">' + block("country", "Country") + block("src", "Source") + block("os", "OS") + block("model", "Device / browser") + block("build", "Build (first seen)") + "</div>";
     },
     errors: async function () {
       var e = await q("errors", params());
-      return '<div class="card"><h3>Errors (top 50)</h3>' + (e.rows.length ? table([{ t: "Message" }, { t: "Build" }, { t: "Count", num: 1 }], e.rows.map(function (r, i) { return '<tr><td style="white-space:normal;word-break:break-word">' + esc(r.msg) + "</td><td>" + esc(r.build) + '</td><td class="num">' + v("errors." + i, n(r.n)) + "</td></tr>"; })) : empty("No errors in this period.")) + "</div>";
+      return card("Errors (top 50)", e.rows.length ? table([{ t: "Message" }, { t: "Build" }, { t: "Count", num: 1 }], e.rows.map(function (r, i) { return '<tr><td style="white-space:normal;word-break:break-word">' + esc(r.msg) + "</td><td>" + esc(r.build) + '</td><td class="num">' + v("errors." + i, n(r.n)) + "</td></tr>"; }), "errors") : empty("No errors in this period."), true);
     },
+  };
+
+  // ---------- replay player (PL-02: the session's timeline, played back) ----------
+  function evLine(e) {
+    var p = e.p || {};
+    if (e.t === "start") return { k: "start", t: "Session start" + (e.dev ? " - " + [e.dev.os, e.dev.model].filter(Boolean).join(", ") : "") + (e.sn ? " (session #" + e.sn + ")" : "") };
+    if (e.t === "sc") return { k: "screen", t: "Screen " + e.n };
+    if (e.t === "ts") { var b = e.btn ? Object.keys(e.btn).sort(function (x, y) { return e.btn[y] - e.btn[x]; }).map(function (k) { return k + " x" + e.btn[k]; }).join(", ") : "";
+      return { k: e.rage ? "trouble" : "taps", t: e.sc + ": " + e.n + " tap(s)" + (b ? " [" + b + "]" : "") + (e.hes >= 0 ? ", first tap after " + (e.hes / 1000).toFixed(1) + " s" : "") + ", stayed " + Math.round(e.dwell / 1000) + " s" + (e.rage ? ", RAGE taps " + e.rage : "") + (e.dead ? ", dead taps " + e.dead : "") }; }
+    if (e.t === "ev" && e.n === "_hb") return null;
+    if (e.t === "ev" && e.n === "level_start") return { k: "level", t: "Level " + p.level + " start" };
+    if (e.t === "ev" && /^level_(complete|win)$/.test(e.n)) return { k: "win", t: "Level " + p.level + " WON" + (p.duration ? " in " + Math.round(p.duration) + " s" : "") };
+    if (e.t === "ev" && e.n === "level_fail") return { k: "fail", t: "Level " + p.level + " FAILED" + (p.reason ? " (" + p.reason + ")" : "") + (p.duration ? " after " + Math.round(p.duration) + " s" : "") };
+    if (e.t === "ev" && e.n === "level_quit") return { k: "fail", t: "Level " + p.level + " QUIT" + (p.synthetic ? " - left the game mid-level" : "") };
+    if (e.t === "ev") return { k: "event", t: e.n + (Object.keys(p).length ? " " + JSON.stringify(p) : "") };
+    if (e.t === "err") return { k: "fail", t: "ERROR " + e.m };
+    if (e.t === "end") return { k: "end", t: "Session end" };
+    return null;
+  }
+  async function openReplay(sid) {
+    var box = $("replay"); if (!box) return;
+    box.innerHTML = card("Replay", empty("Loading..."), true);
+    try {
+      var r = await q("session", { game: UI.game, sid: sid }), s = r.session, list = r.events.map(function (e) { var l = evLine(e); return l ? { ms: e.ms || 0, k: l.k, t: l.t } : null; }).filter(Boolean);
+      var total = Math.max(1, list.length ? list[list.length - 1].ms : 1);
+      box.innerHTML = card("Replay - session " + esc(s.sid.slice(0, 12)) + " (" + esc(s.src) + " " + esc(s.build || "-") + ", " + esc(s.country) + ")",
+        '<div class="tiles">' + tile("Length", "replay.dur", secs(s.durS)) + tile("In front", "replay.eng", secs(s.engaged_s)) + tile("Levels", "replay.levels", s.lv_starts + " / " + s.lv_wins + "W " + s.lv_fails + "F " + s.lv_quits + "Q") + tile("Ended on", "replay.end", (s.last_level ? "L" + s.last_level + " " : "") + (s.last_result || "-")) + tile("Fail streak", "replay.streak", String(s.fail_streak)) + tile("Rage / dead taps", "replay.rage", s.rage + " / " + s.dead) + "</div>" +
+        '<div class="player"><button type="button" class="primary" id="rpPlay">Play</button><div class="seg" role="group" aria-label="Speed">' + [1, 4, 16].map(function (x) { return '<button type="button" data-speed="' + x + '" aria-pressed="' + (x === 4) + '">x' + x + "</button>"; }).join("") +
+        '</div><input type="range" id="rpBar" min="0" max="' + total + '" value="' + total + '" aria-label="Replay position"><span class="muted" id="rpTime">' + mmss(total) + " / " + mmss(total) + "</span></div>" +
+        (r.gaps.length ? '<p class="muted">Missing batches ' + r.gaps.map(function (g) { return g.from + "-" + g.to; }).join(", ") + " (not sent yet or lost).</p>" : "") +
+        '<ol class="timeline" id="rpList" data-v="replay.lines" data-n="' + list.length + '">' + list.map(function (l, i) { return '<li class="tl-' + l.k + '" data-ms="' + l.ms + '" data-i="' + i + '"><span class="tm">' + mmss(l.ms) + "</span>" + esc(l.t) + "</li>"; }).join("") + "</ol>", true);
+      var speed = 4, pos = total, bar = $("rpBar");
+      var paint = function () { $("rpTime").textContent = mmss(pos) + " / " + mmss(total); bar.value = pos; Array.prototype.forEach.call(document.querySelectorAll("#rpList li"), function (li) { var m = +li.dataset.ms; li.classList.toggle("future", m > pos); li.classList.toggle("now", m <= pos && (!li.nextElementSibling || +li.nextElementSibling.dataset.ms > pos)); }); };
+      Array.prototype.forEach.call(document.querySelectorAll("[data-speed]"), function (b) { b.onclick = function () { speed = +b.dataset.speed; Array.prototype.forEach.call(document.querySelectorAll("[data-speed]"), function (x) { x.setAttribute("aria-pressed", x === b); }); }; });
+      bar.oninput = function () { pos = +bar.value; clearInterval(replayTimer); $("rpPlay").textContent = "Play"; paint(); };
+      $("rpPlay").onclick = function () {
+        if (replayTimer) { clearInterval(replayTimer); replayTimer = 0; this.textContent = "Play"; return; }
+        if (pos >= total) pos = 0; this.textContent = "Pause"; var btn = this;
+        replayTimer = setInterval(function () { pos = Math.min(total, pos + 100 * speed); paint(); if (pos >= total) { clearInterval(replayTimer); replayTimer = 0; btn.textContent = "Play"; } }, 100);
+      };
+      paint(); box.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
+    } catch (e) { box.innerHTML = card("Replay", empty("Cannot load: " + e.message), true); }
+  }
+
+  // ---------- CSV + report ----------
+  function csvOf(tbl) {
+    return Array.prototype.map.call(tbl.querySelectorAll("tr"), function (tr) { return Array.prototype.map.call(tr.children, function (c) { var t = c.textContent.replace(/\s+/g, " ").trim(); return /[",\n;]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; }).join(","); }).join("\r\n");
+  }
+  function download(name, text) {
+    var a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["﻿" + text], { type: "text/csv;charset=utf-8" }));
+    a.download = name; document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest && e.target.closest("[data-csv]"); if (!b) return;
+    var t = document.getElementById(b.dataset.csv); if (!t) return;
+    var csv = csvOf(t); window.__lastCsv = csv;   // the page gate reads it
+    download([UI.game, b.dataset.name, range().from, range().to].join("_") + ".csv", csv);
+  });
+  $("report").onclick = async function () {
+    var rv = $("reportView"), r = range(), tabs = ["overview", "retention", "levels", "behaviour", "versions", "events", "audience", "errors"];
+    rv.hidden = false; $("app").hidden = true;
+    rv.innerHTML = '<div class="rp-head"><h1>' + esc(UI.game) + " - analytics report</h1><p>" + r.from + " .. " + r.to + " | platform: " + esc(UI.group || "all players") + (UI.src !== "all" ? " / " + esc(UI.src) : "") + (UI.build ? " | build " + esc(UI.build) : "") + (UI.country !== "all" ? " | " + esc(UI.country) : "") +
+      ' | generated ' + new Date().toISOString().slice(0, 16).replace("T", " ") + ' UTC</p><div class="noprint"><button type="button" class="primary" id="rpPrint">Print / Save as PDF</button> <button type="button" class="ghost" id="rpClose">Back</button></div></div><div id="rpBody">' + empty("Building the report...") + "</div>";
+    $("rpClose").onclick = function () { rv.hidden = true; $("app").hidden = false; };
+    $("rpPrint").onclick = function () { window.print(); };
+    var html = "", specs = [];
+    for (var i = 0; i < tabs.length; i++) {
+      SPECS = []; try { var h = await RENDER[tabs[i]](); var base = specs.length; specs = specs.concat(SPECS); h = h.replace(/data-c="(\d+)"/g, function (m, k) { return 'data-c="' + (base + +k) + '"'; }); html += '<section class="rp-sec"><h2>' + tabs[i][0].toUpperCase() + tabs[i].slice(1) + "</h2>" + h + "</section>"; }
+      catch (e) { html += '<section class="rp-sec"><h2>' + tabs[i] + "</h2>" + empty("Cannot load: " + e.message) + "</section>"; }
+    }
+    $("rpBody").innerHTML = html; drawCharts(specs, $("rpBody")); rv.dataset.ready = "1";
   };
 
   function bindView(tab) {
     if (tab === "retention") Array.prototype.forEach.call(document.querySelectorAll("[data-by]"), function (b) { b.onclick = function () { UI.by = b.dataset.by; saveUI(); refresh(); }; });
+    if (tab === "sessions") {
+      Array.prototype.forEach.call(document.querySelectorAll("[data-sesf]"), function (b) { b.onclick = function () { UI.sesf = b.dataset.sesf; saveUI(); refresh(); }; });
+      Array.prototype.forEach.call(document.querySelectorAll("[data-sid]"), function (tr) { tr.onclick = function () { clearTimeout(timer); openReplay(tr.dataset.sid); }; });
+    }
+    if (tab === "versions") { var A = $("vA"), B = $("vB"); if (A && B) A.onchange = B.onchange = function () { UI.va = A.value; UI.vb = B.value; refresh(); }; }
     if (tab === "events") Array.prototype.forEach.call(document.querySelectorAll("[data-ev]"), function (tr) {
       tr.onclick = async function () {
         var box = $("evDetail"); box.innerHTML = "<h3>" + esc(tr.dataset.ev) + "</h3>" + empty("Loading...");
         try {
           var d = await q("event", params({ name: tr.dataset.ev }));
           box.innerHTML = "<h3>Parameters of " + esc(d.name) + "</h3>" + (d.params.length ? d.params.map(function (p) {
-            return "<p class='muted'>" + esc(p.key) + (p.sum ? " (sum " + n(p.sum) + ")" : "") + "</p>" + table([{ t: "Value" }, { t: "Count", num: 1 }], p.values.slice(0, 20).map(function (x) { return "<tr><td>" + esc(x.val) + '</td><td class="num">' + n(x.n) + "</td></tr>"; }));
+            return "<p class='muted'>" + esc(p.key) + (p.sum ? " (sum " + n(p.sum) + ")" : "") + "</p>" + table([{ t: "Value" }, { t: "Count", num: 1 }], p.values.slice(0, 20).map(function (x) { return "<tr><td>" + esc(x.val) + '</td><td class="num">' + n(x.n) + "</td></tr>"; }), "event_" + d.name + "_" + p.key);
           }).join("") : empty("This event has no parameters in this period."));
         } catch (e) { box.innerHTML = "<h3>Parameters</h3>" + empty("Cannot load: " + e.message); }
       };
@@ -251,6 +389,6 @@
     tip.style.left = Math.max(8, x) + "px"; tip.style.top = Math.max(8, y) + "px";
   });
   document.addEventListener("touchstart", function (e) { var t = e.target && e.target.getAttribute && e.target.getAttribute("data-tip"); if (!t) tip.hidden = true; }, { passive: true });
-  document.addEventListener("visibilitychange", function () { if (!document.hidden && API) refresh(); });
+  document.addEventListener("visibilitychange", function () { if (!document.hidden && API && UI.tab !== "sessions") refresh(); });
   var rz = 0, lastW = 0; addEventListener("resize", function () { clearTimeout(rz); rz = setTimeout(function () { var w = $("view").clientWidth; if (API && Math.abs(w - lastW) > 40) { lastW = w; drawCharts(charts[key()]); } }, 300); });
 })();
