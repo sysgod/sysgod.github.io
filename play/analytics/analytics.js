@@ -131,7 +131,7 @@
     for (var g = 0; g <= 4; g++) { var y = T + (H - T - B) * (1 - g / 4); s += '<line class="gridl" x1="' + L + '" x2="' + W + '" y1="' + y + '" y2="' + y + '"/><text class="axis" x="' + (L - 6) + '" y="' + (y + 4) + '" text-anchor="end">' + n(Math.round(max * g / 4)) + "</text>"; }
     var every = Math.ceil(items.length / 12);
     items.forEach(function (it, i) {
-      var h = (H - T - B) * it.value / max, x = L + i * bw + Math.min(2, bw * 0.15), w = Math.max(1, bw - Math.min(4, bw * 0.3)), y = H - B - h, r = Math.min(4, w / 2, h);
+      var h = (H - T - B) * it.value / max, w = Math.min(56, Math.max(1, bw - Math.min(4, bw * 0.3))), x = L + i * bw + (bw - w) / 2, y = H - B - h, r = Math.min(4, w / 2, h);   // a bar never wider than 56 px (one level filled the whole chart)
       if (h > 0) s += '<path fill="var(--series-1)" d="M' + x + "," + (H - B) + "V" + (y + r) + "Q" + x + "," + y + " " + (x + r) + "," + y + "H" + (x + w - r) + "Q" + (x + w) + "," + y + " " + (x + w) + "," + (y + r) + "V" + (H - B) + 'Z"/>';
       s += '<rect class="hit" x="' + (L + i * bw) + '" y="' + T + '" width="' + bw + '" height="' + (H - T - B) + '" data-tip="' + esc(it.tip || it.label + ": " + n(it.value)) + '"/>';
       if (i % every === 0) s += '<text class="axis" x="' + (L + i * bw + bw / 2) + '" y="' + (H - 6) + '" text-anchor="middle">' + esc(it.label) + "</text>";
