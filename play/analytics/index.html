@@ -6,7 +6,8 @@
 <title>Studio Analytics</title>
 <!-- PlayerLens Live team page (spec Tools/PlayerLens/Docs/Specs/PL-01 §6). The site is public: this page holds no numbers and no key in clear.
      analytics/key.bin = the API address + read key, AES-GCM encrypted with the team space key (same pfcrypto.js format as the catalog). -->
-<link rel="stylesheet" href="analytics.css">
+<!-- delivery rule 1 (a stale cached script kept a browser on the old page): css / js always load fresh; both are small -->
+<script>document.write('<link rel="stylesheet" href="analytics.css?t=' + Date.now() + '">');</script>
 </head><body>
 <div class="viz-root">
 <header class="bar">
@@ -43,5 +44,5 @@
 </div>
 <div id="tip" class="tip" role="tooltip" hidden></div>
 <script src="../pfcrypto.js"></script>
-<script src="analytics.js"></script>
+<script>(function () { var s = document.createElement("script"); s.src = "analytics.js?t=" + Date.now(); document.body.appendChild(s); })();</script>
 </body></html>
