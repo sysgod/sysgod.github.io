@@ -1,0 +1,181 @@
+/* Мурка Desk page (spec Tools/TeamBot/Docs/Specs/TB-02_web_desk.spec.md).
+ * Login: a one-time code from Murka (/desk in her private chat) -> a personal token (localStorage desk_token).
+ * Chats: each chat is ONE Claude Code session on the studio PC (continued with --resume): the page sends only the new message.
+ * Polling: 1.5 s while the chat is queued / running, 6 s idle; the chats list every 10 s. Shown elements carry ids the page gate reads. */
+(function () {
+  "use strict";
+  var $ = function (id) { return document.getElementById(id); };
+  var API = null, TOKEN = null, ME = null, CHATS = [], CUR = null, LAST = 0, STATE = "idle", timer = 0, listTimer = 0, pending = [], turnEl = null, stepsEl = null;
+  function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function lsSet(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { } }
+  function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
+  function linkify(s) { return esc(s).replace(/https?:\/\/[^\s<]+[^\s<.,;:!?)»]/g, function (u) { return '<a href="' + u + '" target="_blank" rel="noopener">' + u + "</a>"; }); }
+  var qs = new URLSearchParams(location.search);
+  if (qs.get("theme") === "light" || qs.get("theme") === "dark") document.documentElement.dataset.theme = qs.get("theme");
+  else fetch("../space.json", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (s) { if (!document.documentElement.dataset.theme) document.documentElement.dataset.theme = s.mode === "light" ? "light" : "dark"; }).catch(function () { });
+
+  async function api(method, path, body) {
+    var r = await fetch(API + path, { method: method, headers: Object.assign({ "Content-Type": "application/json" }, TOKEN ? { Authorization: "Bearer " + TOKEN } : {}), body: body ? JSON.stringify(body) : undefined });
+    var j = await r.json().catch(function () { return {}; });
+    if (r.status === 401 && path !== "/v1/login") { logout(); throw new Error("login"); }
+    if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+    return j;
+  }
+  function logout() { lsSet("desk_token", null); TOKEN = null; $("app").hidden = true; $("logout").hidden = true; $("gate").hidden = false; $("who").textContent = ""; clearTimeout(timer); clearInterval(listTimer); }
+
+  // ---------- login ----------
+  $("gateForm").addEventListener("submit", async function (e) {
+    e.preventDefault(); $("err").textContent = "";
+    try { var j = await api("POST", "/v1/login", { code: $("code").value }); TOKEN = j.token; lsSet("desk_token", TOKEN); await start(); }
+    catch (err) { $("err").textContent = err.message === "login" ? "Код неверный или устарел" : err.message; }
+  });
+  $("logout").onclick = logout;
+
+  // ---------- chats ----------
+  function setOnline(on) {
+    var o = $("online"); o.hidden = false; o.className = "pill " + (on ? "on" : "off"); o.textContent = on ? "Мурка на связи" : "Мурка не на связи";
+    $("offline").hidden = on || !CUR;
+  }
+  async function loadChats() {
+    var j = await api("GET", "/v1/chats"); CHATS = j.chats; setOnline(j.online); renderList();
+  }
+  function renderList() {
+    var mine = $("onlyMine").checked, html = "";
+    CHATS.filter(function (c) { return !mine || c.mine; }).forEach(function (c) {
+      html += '<button type="button" class="chat' + (c.id === CUR ? " sel" : "") + '" data-id="' + c.id + '"><span class="dot ' + esc(c.state) + '"></span>' +
+        '<span class="t">' + esc(c.title) + '</span><span class="s">' + esc(c.author) + (c.project ? " · " + esc(c.project) : "") + "</span></button>";
+    });
+    $("chatList").innerHTML = html || '<p class="muted">Чатов пока нет</p>';
+  }
+  $("chatList").addEventListener("click", function (e) { var b = e.target.closest(".chat"); if (b) { openChat(+b.dataset.id); $("chats").classList.remove("open"); } });
+  $("onlyMine").onchange = function () { lsSet("desk_mine", $("onlyMine").checked ? "1" : null); renderList(); };
+  $("newChat").onclick = async function () {
+    var j = await api("POST", "/v1/chats", { title: "Новый чат" }); await loadChats(); openChat(j.id); $("title").focus(); $("title").select();
+  };
+  $("title").addEventListener("change", async function () { if (CUR) { await api("POST", "/v1/chats/" + CUR, { title: $("title").value.trim() || "Чат" }); loadChats(); } });
+  $("project").addEventListener("change", async function () { if (CUR) { await api("POST", "/v1/chats/" + CUR, { project: $("project").value.trim() }); loadChats(); } });
+  $("side").onclick = function () { $("chats").classList.toggle("open"); };
+
+  function openChat(id) {
+    CUR = id; LAST = 0; turnEl = null; stepsEl = null; lsSet("desk_chat", String(id));
+    var c = CHATS.find(function (x) { return x.id === id; }) || {};
+    $("chatHead").hidden = false; $("composer").hidden = false; $("title").value = c.title || ""; $("project").value = c.project || "";
+    $("msgs").innerHTML = ""; $("empty").hidden = true; renderList(); clearTimeout(timer); poll();
+  }
+
+  // ---------- messages ----------
+  function atBottom() { var m = $("msgs"); return m.scrollHeight - m.scrollTop - m.clientHeight < 80; }
+  function imgs(files) {
+    if (!files || !files.length) return "";
+    return '<div class="imgs">' + files.map(function (f) { return '<img loading="lazy" alt="' + esc(f.name) + '" src="' + API + "/v1/file/" + esc(f.id) + "?t=" + encodeURIComponent(TOKEN) + '">'; }).join("") + "</div>";
+  }
+  function newTurn() { turnEl = document.createElement("div"); turnEl.className = "turn"; $("msgs").appendChild(turnEl); stepsEl = null; }
+  function render(m) {
+    if (m.role === "user") {
+      newTurn();
+      turnEl.insertAdjacentHTML("beforeend", '<div class="u" data-role="user"><span class="a">' + esc(m.author) + "</span>" + linkify(m.text) + imgs(m.files) + "</div>");
+      return;
+    }
+    if (!turnEl) newTurn();
+    if (m.role === "step") {
+      if (!stepsEl) { stepsEl = document.createElement("details"); stepsEl.className = "steps"; stepsEl.open = true; stepsEl.innerHTML = "<summary>шаги</summary>"; turnEl.appendChild(stepsEl); }
+      stepsEl.insertAdjacentHTML("beforeend", '<div class="step" data-role="step">' + esc(m.text) + "</div>");
+      stepsEl.querySelector("summary").textContent = "шаги: " + stepsEl.querySelectorAll(".step").length;
+      return;
+    }
+    if (m.role === "text") { stepsEl = null; turnEl.insertAdjacentHTML("beforeend", '<div class="b" data-role="text">' + linkify(m.text) + imgs(m.files) + "</div>"); return; }
+    var cls = m.role === "error" ? "st err" : m.role === "done" ? "st done" : "st";
+    turnEl.insertAdjacentHTML("beforeend", '<div class="' + cls + '" data-role="' + esc(m.role) + '">' + linkify(m.text) + imgs(m.files) + "</div>");
+    if (m.role === "done" || m.role === "error") turnEl.querySelectorAll("details.steps").forEach(function (d) { d.open = false; });
+  }
+  var STATE_RU = { idle: "", queued: "в очереди…", running: "Мурка работает…", error: "ошибка", stopped: "остановлено" };
+  async function poll() {
+    var id = CUR; if (!id) return;
+    try {
+      var stick = atBottom(), j = await api("GET", "/v1/chats/" + id + "/msgs?after=" + LAST);
+      if (id !== CUR) return;
+      j.msgs.forEach(function (m) { render(m); LAST = Math.max(LAST, m.id); });
+      $("empty").hidden = LAST > 0;
+      if (j.msgs.length && (stick || j.msgs.some(function (m) { return m.role === "user"; }))) $("msgs").scrollTop = $("msgs").scrollHeight;
+      STATE = j.state; $("state").textContent = STATE_RU[STATE] || ""; $("state").dataset.state = STATE;
+      $("stop").hidden = !(STATE === "running" || STATE === "queued"); setOnline(j.online);
+      var c = CHATS.find(function (x) { return x.id === id; }); if (c && c.state !== STATE) { c.state = STATE; renderList(); }
+    } catch (e) { if (e.message === "login") return; }
+    timer = setTimeout(poll, STATE === "running" || STATE === "queued" ? 1500 : 6000);
+  }
+
+  // ---------- composer ----------
+  function resize(file) {
+    return new Promise(function (ok, bad) {
+      var img = new Image(), url = URL.createObjectURL(file);
+      img.onload = function () {
+        var k = Math.min(1, 1600 / Math.max(img.width, img.height)), c = document.createElement("canvas");
+        c.width = Math.round(img.width * k); c.height = Math.round(img.height * k); c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(url);
+        var q = 0.85, data = c.toDataURL("image/jpeg", q);
+        while (data.length * 0.75 > 1.15 * 1024 * 1024 && q > 0.4) { q -= 0.15; data = c.toDataURL("image/jpeg", q); }
+        ok({ name: (file.name || "image").replace(/\.\w+$/, "") + ".jpg", type: "image/jpeg", data: data.split(",")[1], preview: data });
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); bad(new Error("не картинка")); };
+      img.src = url;
+    });
+  }
+  async function addFiles(list) {
+    for (var i = 0; i < list.length && pending.length < 4; i++) { if (/^image\//.test(list[i].type)) { try { pending.push(await resize(list[i])); } catch (e) { } } }
+    drawThumbs();
+  }
+  function drawThumbs() {
+    $("thumbs").innerHTML = pending.map(function (f, i) { return '<span class="thumb"><img alt="" src="' + f.preview + '"><button type="button" data-i="' + i + '" aria-label="Убрать">×</button></span>'; }).join("");
+  }
+  $("thumbs").addEventListener("click", function (e) { var b = e.target.closest("button"); if (b) { pending.splice(+b.dataset.i, 1); drawThumbs(); } });
+  $("attach").onclick = function () { $("file").click(); };
+  $("file").onchange = function () { addFiles($("file").files); $("file").value = ""; };
+  $("text").addEventListener("paste", function (e) { var f = [].slice.call((e.clipboardData || {}).files || []); if (f.length) { e.preventDefault(); addFiles(f); } });
+  // desktop: Enter sends (like the CLI); phone: Enter is a new line, the Send button sends (a phone keyboard has no Shift+Enter)
+  $("text").addEventListener("keydown", function (e) { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !isPhone()) { e.preventDefault(); $("composer").requestSubmit(); } });
+  $("text").addEventListener("input", function () { this.style.height = "auto"; this.style.height = Math.min(this.scrollHeight, window.innerHeight * 0.4) + "px"; });
+  document.querySelectorAll(".exa").forEach(function (b) { b.onclick = function () { $("text").value = b.textContent; $("text").focus(); }; });
+  $("composer").addEventListener("submit", async function (e) {
+    e.preventDefault(); $("sendErr").textContent = "";
+    var text = $("text").value; if (!text.trim() && !pending.length) return;
+    $("send").disabled = true;
+    try {
+      await api("POST", "/v1/chats/" + CUR + "/send", { text: text, files: pending.map(function (f) { return { name: f.name, type: f.type, data: f.data }; }) });
+      $("text").value = ""; $("text").style.height = ""; pending = []; drawThumbs();
+      STATE = STATE === "running" ? "running" : "queued"; clearTimeout(timer); poll();
+    } catch (err) { $("sendErr").textContent = err.message === "login" ? "" : "Не отправилось: " + err.message; }
+    $("send").disabled = false;
+  });
+  $("stop").onclick = async function () { try { await api("POST", "/v1/chats/" + CUR + "/stop"); $("state").textContent = "останавливаю…"; } catch (e) { } };
+  $("msgs").addEventListener("click", function (e) {
+    var im = e.target.closest(".imgs img"); if (!im) return;
+    var lb = document.createElement("div"); lb.className = "lightbox"; lb.innerHTML = '<img alt="" src="' + im.src + '">'; lb.onclick = function () { lb.remove(); }; document.body.appendChild(lb);
+  });
+  function isPhone() { return window.matchMedia("(max-width: 760px)").matches; }
+  function mobile() {
+    $("side").hidden = !isPhone();
+    $("text").placeholder = isPhone() ? "Что сделать? Можно приложить картинку." : "Что сделать? Enter - отправить, Shift+Enter - новая строка. Картинки можно вставить из буфера.";
+  }
+  window.addEventListener("resize", mobile);
+
+  // ---------- start ----------
+  async function start() {
+    var me = await api("GET", "/v1/me"); ME = me;
+    $("gate").hidden = true; $("app").hidden = false; $("logout").hidden = false; $("who").textContent = me.name; mobile();
+    $("onlyMine").checked = lsGet("desk_mine") === "1";
+    await loadChats();
+    var want = +(lsGet("desk_chat") || 0);
+    if (CHATS.some(function (c) { return c.id === want; })) openChat(want);
+    else if (CHATS.length) openChat((CHATS.find(function (c) { return c.mine; }) || CHATS[0]).id);
+    else { $("empty").hidden = false; }
+    clearInterval(listTimer); listTimer = setInterval(function () { loadChats().catch(function () { }); }, 10000);
+  }
+  async function boot() {
+    var cfg = await (await fetch("config.json?t=" + Date.now(), { cache: "no-store" })).json();
+    API = String(cfg.api).replace(/\/$/, "");
+    var o = qs.get("api"); if (o && /^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(o)) API = o;   // page gate against a local relay only
+    TOKEN = lsGet("desk_token");
+    if (TOKEN) start().catch(function () { logout(); }); else $("gate").hidden = false;
+  }
+  boot();
+})();

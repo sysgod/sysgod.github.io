@@ -152,7 +152,7 @@ footer{margin-top:40px;color:var(--mut);font-size:12px;text-align:center}
     </div>
   </div>
   <div class="chips" id="chips" role="group" aria-label="Filter by genre"></div>
-  <div class="top"><span id="upd" aria-live="polite"></span><a class="ghost" id="anaLink" href="analytics/" hidden>Analytics</a><button type="button" class="ghost" id="lock">Lock</button></div>
+  <div class="top"><span id="upd" aria-live="polite"></span><a class="ghost" id="anaLink" href="analytics/" hidden>Analytics</a><a class="ghost" id="deskLink" href="desk/" hidden>Мурка</a><button type="button" class="ghost" id="lock">Lock</button></div>
   <div id="cards"></div>
   <div class="empty" id="empty" hidden><b>No prototypes match</b><span id="emptyText"></span><br><button type="button" class="ghost" id="emptyReset">Clear search and filters</button></div>
 </section>
@@ -174,7 +174,8 @@ footer{margin-top:40px;color:var(--mut);font-size:12px;text-align:center}
     document.title = SP.title + ' - prototypes by ' + SP.studio; $('title').firstChild.textContent = SP.title; $('sub').textContent = SP.tagline || ('Playable prototypes by ' + SP.studio);
     if (SP.logo) $('logo').innerHTML = '<img alt="" src="' + SP.logo + '">'; else $('logo').textContent = (SP.title || 'P').trim().charAt(0).toUpperCase();
     $('foot').textContent = SP.studio + ' - private preview for ' + SP.title + '. Please do not redistribute.'; fx(SP.effect);
-    $('anaLink').hidden = SP.kind !== 'team';   // PlayerLens Live team page (spec PL-01): only the team space carries analytics/
+    $('anaLink').hidden = SP.kind !== 'team';
+    $('deskLink').hidden = SP.kind !== 'team';   // Мурка Desk (spec Tools/TeamBot/Docs/Specs/TB-02): team space only   // PlayerLens Live team page (spec PL-01): only the team space carries analytics/
   }
   fetch('space.json?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(applySpace).catch(function () { applySpace({}); });
   // ---- calm background: soft drifting blobs (aurora), rising bubbles, or a slow starfield; pauses when the tab is hidden, honours reduced motion
