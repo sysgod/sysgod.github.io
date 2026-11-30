@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="color-scheme" content="dark light">
+<title>Remote Config</title>
+<!-- RemoteConfig editor (spec Tools/RemoteConfig/Docs/Specs/RC-01 §6). The site is public: no config and no key in clear here.
+     config/key.bin = {api, editKey}, AES-GCM encrypted with the team space key (pfcrypto.js format), like analytics/key.bin. -->
+<script>document.write('<link rel="stylesheet" href="config.css?t=' + Date.now() + '">');</script>
+</head><body>
+<div class="viz-root">
+<header class="bar">
+  <a class="back" href="../">Team</a>
+  <h1>Remote Config</h1>
+  <span class="grow"></span>
+  <label class="who" id="whoBox" hidden>Ваше имя <input id="who" autocomplete="nickname" placeholder="кто правит" maxlength="40"></label>
+  <button type="button" id="lock" class="ghost" hidden>Lock</button>
+</header>
+
+<section id="gate" class="gate" hidden>
+  <h2>Пароль Team</h2>
+  <p class="muted">Тот же пароль, что у страницы прототипов.</p>
+  <form id="gateForm"><input id="pw" type="password" autocomplete="current-password" placeholder="Пароль" required>
+  <label class="rem"><input id="rem" type="checkbox" checked> Запомнить на этом устройстве</label>
+  <button type="submit" class="primary">Открыть</button><div id="err" class="bad" role="alert"></div></form>
+</section>
+
+<div id="app" class="shell" hidden>
+  <aside class="side">
+    <input id="gSearch" class="field" type="search" placeholder="Поиск игры" aria-label="Поиск игры">
+    <div id="gList" class="glist" role="list"></div>
+    <button type="button" id="gAdd" class="ghost wide">+ Игра</button>
+    <form id="gForm" class="mini" hidden>
+      <input id="gName" class="field" placeholder="Имя (латиница, как папка игры)" required>
+      <input id="gTitle" class="field" placeholder="Название для людей">
+      <div class="row"><button class="primary" type="submit">Создать</button><button class="ghost" type="button" id="gCancel">Отмена</button></div>
+      <div class="bad" id="gErr"></div>
+    </form>
+  </aside>
+  <main id="main">
+    <div id="empty" class="muted pad">Выберите игру слева или создайте новую.</div>
+    <div id="gameView" hidden>
+      <div class="ghead"><h2 id="gT"></h2><span class="muted" id="gN"></span></div>
+      <div class="vers"><span class="muted">Версия игры:</span><span id="vList" class="chips"></span>
+        <button type="button" id="vAdd" class="ghost small">+ Версия</button></div>
+      <form id="vForm" class="mini inline" hidden>
+        <input id="vName" class="field" placeholder="например 1.0.4" required>
+        <label class="muted">копия из <select id="vFrom" class="field"></select></label>
+        <button class="primary" type="submit">Создать</button><button class="ghost" type="button" id="vCancel">Отмена</button>
+        <div class="bad" id="vErr"></div>
+      </form>
+      <nav class="tabs" role="tablist" aria-label="Разделы">
+        <button role="tab" data-tab="cfg">Настройки</button><button role="tab" data-tab="lvl">Уровни</button><button role="tab" data-tab="hist">История</button><button role="tab" data-tab="json">JSON</button><button role="tab" data-tab="conn">Подключение</button>
+      </nav>
+      <section id="t-cfg" class="tab" hidden>
+        <div class="toolbar"><input id="fSearch" class="field" type="search" placeholder="Найти настройку" aria-label="Найти настройку"><span class="muted" id="cfgInfo"></span></div>
+        <div id="cfgForm"></div>
+      </section>
+      <section id="t-lvl" class="tab" hidden>
+        <div class="lvlwrap">
+          <div class="lvlside">
+            <input id="lSearch" class="field" type="search" placeholder="Найти уровень" aria-label="Найти уровень">
+            <div id="lList" class="llist" role="list"></div>
+            <div class="row"><input id="lNew" class="field" placeholder="id нового" aria-label="id нового уровня"><button type="button" id="lAdd" class="ghost small">+ Уровень</button></div>
+            <div class="bad" id="lErr"></div>
+          </div>
+          <div class="lvlmain" id="lMain"><div class="muted pad">Уровней пока нет. Добавьте первый или загрузите их в репозиторий конфигов.</div></div>
+        </div>
+      </section>
+      <section id="t-hist" class="tab" hidden>
+        <div class="toolbar"><label class="muted">Документ <select id="hDoc" class="field"></select></label></div>
+        <div id="hList"></div><div id="hView"></div>
+      </section>
+      <section id="t-json" class="tab" hidden>
+        <div class="grid2">
+          <div class="card"><h3>config.json — то, что получает игра</h3><textarea id="jCfg" class="code" spellcheck="false" aria-label="config.json"></textarea>
+            <div class="row"><button type="button" class="ghost" id="jFmt">Формат</button><button type="button" class="primary" id="jApply">Перенести в форму</button></div><div class="bad" id="jErr"></div></div>
+          <div class="card"><h3>schema.json — типы и подписи (игре не отправляется)</h3><textarea id="jSch" class="code" spellcheck="false" aria-label="schema.json"></textarea>
+            <div class="row"><button type="button" class="ghost" id="sFmt">Формат</button><button type="button" class="primary" id="sPub">Опубликовать схему</button></div><div class="bad" id="sErr"></div></div>
+        </div>
+      </section>
+      <section id="t-conn" class="tab" hidden><div id="connBody" class="card"></div></section>
+    </div>
+  </main>
+</div>
+
+<div id="pubBar" class="pubbar" hidden>
+  <span id="pubCount"></span><span class="grow"></span>
+  <button type="button" class="ghost" id="pubUndo">Отменить правки</button>
+  <button type="button" class="primary" id="pubReview">Проверить и опубликовать</button>
+</div>
+<div id="modal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="mT">
+  <div class="box"><h2 id="mT">Проверка перед публикацией</h2><div id="mBody"></div>
+    <label class="note">Что и зачем меняем <textarea id="mNote" class="field" rows="2" placeholder="например: снизили награду за уровень 5"></textarea></label>
+    <div class="bad" id="mErr"></div>
+    <div class="row end"><button type="button" class="ghost" id="mBack">Назад</button><button type="button" class="primary" id="mGo">Опубликовать в игры</button></div>
+  </div>
+</div>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</div>
+<script src="../pfcrypto.js"></script>
+<script>(function () { var s = document.createElement("script"); s.src = "config.js?t=" + Date.now(); document.body.appendChild(s); })();</script>
+</body></html>
