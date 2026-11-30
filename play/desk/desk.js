@@ -64,7 +64,7 @@
     var j = await api("POST", "/v1/chats", { title: "Новый чат" }); await loadChats(); openChat(j.id); $("title").focus(); $("title").select();
   };
   $("title").addEventListener("change", async function () { if (CUR) { await api("POST", "/v1/chats/" + CUR, { title: $("title").value.trim() || "Чат" }); loadChats(); } });
-  $("project").addEventListener("change", async function () { if (CUR) { await api("POST", "/v1/chats/" + CUR, { project: $("project").value.trim() }); loadChats(); } });
+  $("project").addEventListener("change", async function () { if (CUR) { await api("POST", "/v1/chats/" + CUR, { project: $("project").value.trim() }); await loadChats(); emit(); } });
   $("side").onclick = function () { $("chats").classList.toggle("open"); };
 
   function openChat(id) {
@@ -72,7 +72,24 @@
     var c = CHATS.find(function (x) { return x.id === id; }) || {};
     $("chatHead").hidden = false; $("composer").hidden = false; $("title").value = c.title || ""; $("project").value = c.project || "";
     $("msgs").innerHTML = ""; $("empty").hidden = true; renderList(); clearTimeout(timer); poll();
+    emit();
   }
+  // TB-03: the designer panel (tools.js) follows the open chat and its prototype
+  var HOOKS = [];
+  function emit() { var c = CHATS.find(function (x) { return x.id === CUR; }) || {}; HOOKS.forEach(function (f) { try { f({ chat: CUR, project: c.project || $("project").value.trim(), title: c.title }); } catch (e) { } }); }
+  window.DESK = {
+    api: function (m, p, b) { return api(m, p, b); },
+    get API() { return API; }, get token() { return TOKEN; }, get chat() { return CUR; },
+    get project() { return (CHATS.find(function (x) { return x.id === CUR; }) || {}).project || $("project").value.trim(); },
+    onChat: function (f) { HOOKS.push(f); },
+    md: function (t) { return md(t); }, esc: esc, imgs: function (f) { return imgs(f); },
+    fill: function (text) { $("text").value = text; $("text").dispatchEvent(new Event("input")); $("text").focus(); },
+    openChat: function (id) { return loadChats().then(function () { openChat(id); }); },
+    newChat: async function (project) { var j = await api("POST", "/v1/chats", { title: project ? "Работа над " + project : "Новый чат", project: project || "" }); await loadChats(); openChat(j.id); return j.id; },
+    setProject: async function (name) { if (!CUR) return; $("project").value = name; await api("POST", "/v1/chats/" + CUR, { project: name }); await loadChats(); emit(); },
+    pollNow: function () { clearTimeout(timer); poll(); },
+    isPhone: function () { return isPhone(); }
+  };
 
   // ---------- messages ----------
   function atBottom() { var m = $("msgs"); return m.scrollHeight - m.scrollTop - m.clientHeight < 80; }
@@ -175,6 +192,7 @@
     $("gate").hidden = true; $("app").hidden = false; $("logout").hidden = false; $("who").textContent = me.name; mobile();
     $("onlyMine").checked = lsGet("desk_mine") === "1";
     await loadChats();
+    if (window.DESK_TOOLS) window.DESK_TOOLS.start();
     var want = +(lsGet("desk_chat") || 0);
     if (CHATS.some(function (c) { return c.id === want; })) openChat(want);
     else if (CHATS.length) openChat((CHATS.find(function (c) { return c.mine; }) || CHATS[0]).id);

@@ -4,9 +4,11 @@
 <meta name="robots" content="noindex,nofollow">
 <meta name="color-scheme" content="dark light">
 <title>Мурка Desk</title>
-<!-- Мурка Desk (spec Tools/TeamBot/Docs/Specs/TB-02_web_desk.spec.md): a CLI-like window to Murka. The site is public: this page holds
-     no secrets; access = a personal token got for a one-time code from Murka (/desk in a private chat with the bot). -->
-<script>document.write('<link rel="stylesheet" href="desk.css?t=' + Date.now() + '">');</script>
+<!-- Мурка Desk (specs Tools/TeamBot/Docs/Specs/TB-02_web_desk.spec.md, TB-03_desk_designer_tools.spec.md): a CLI-like window to Murka +
+     the game designer's panel (preview of the Team build, правки tracker, docs, overview). The site is public: this page holds no secrets;
+     access = a personal token got for a one-time code from Murka (/desk in a private chat with the bot); the preview uses the team space
+     key the person already unlocked on the team page (same origin, same service worker). -->
+<script>document.write('<link rel="stylesheet" href="desk.css?t=' + Date.now() + '"><link rel="stylesheet" href="tools.css?t=' + Date.now() + '">');</script>
 </head><body>
 <div class="viz-root">
 <header class="bar">
@@ -17,6 +19,7 @@
   <span id="online" class="pill" hidden></span>
   <span class="grow"></span>
   <span id="who" class="muted"></span>
+  <button type="button" id="panelToggle" class="ghost" hidden aria-pressed="true">Панель</button>
   <button type="button" id="logout" class="ghost" hidden>Выйти</button>
 </header>
 
@@ -34,16 +37,18 @@
     <label class="filter"><input type="checkbox" id="onlyMine"> Только мои</label>
     <nav id="chatList" aria-label="Чаты"></nav>
   </aside>
-  <main class="main">
+  <main class="main" id="mainPane">
     <div class="chathead" id="chatHead" hidden>
       <input id="title" class="title" maxlength="80" aria-label="Название чата">
-      <label class="proj">Прототип <input id="project" maxlength="60" placeholder="напр. KnizhnayaLavka" aria-label="Прототип чата"></label>
+      <label class="proj">Прототип <input id="project" maxlength="60" list="projList" placeholder="выбери из списка" aria-label="Прототип чата" autocomplete="off"></label>
+      <datalist id="projList"></datalist>
       <span id="state" class="state"></span>
     </div>
     <div id="offline" class="offline" hidden>Мурка сейчас не на связи (компьютер студии выключен или бот перезапускается). Сообщения дождутся её.</div>
     <div id="msgs" class="msgs" aria-live="polite"></div>
     <div id="empty" class="empty" hidden>
-      <p>Пиши Мурке как в терминале Claude Code: она видит всю студию, делает и показывает каждый шаг. Контекст чата она помнит.</p>
+      <p>Пиши Мурке как в терминале Claude Code: она видит всю студию, делает и показывает каждый шаг. Контекст чата она помнит.
+        Выбери прототип в шапке чата: справа появятся превью, правки и документы.</p>
       <div class="ex">
         <button type="button" class="ghost exa">Сделай прототип по ГДД: (ссылка)</button>
         <button type="button" class="ghost exa">В KnizhnayaLavka сделай камеру как на скриншоте</button>
@@ -55,15 +60,110 @@
       <div class="row">
         <button type="button" id="attach" class="ghost icon" aria-label="Приложить картинку">
           <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M21 12.5l-8.5 8.5a5 5 0 01-7-7L14 5.5a3.5 3.5 0 015 5L10.5 19a2 2 0 01-3-3L15 8.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+        <div class="actwrap">
+          <button type="button" id="actBtn" class="ghost" aria-haspopup="menu" aria-expanded="false">Действия</button>
+          <div id="actMenu" class="menu" role="menu" hidden></div>
+        </div>
         <input type="file" id="file" accept="image/*" multiple hidden>
-        <textarea id="text" rows="2" placeholder="Что сделать? Enter - отправить, Shift+Enter - новая строка. Картинки можно вставить из буфера."></textarea>
+        <textarea id="text" rows="2" placeholder="Что сделать?"></textarea>
         <button type="button" id="stop" class="danger" hidden>Стоп</button>
         <button type="submit" id="send" class="primary">Отправить</button>
       </div>
       <div id="sendErr" class="bad" role="alert"></div>
     </form>
   </main>
+
+  <!-- TB-03 designer panel -->
+  <aside id="panel" class="panel" aria-label="Инструменты дизайнера">
+    <div class="ptabs" role="tablist">
+      <button role="tab" data-ptab="preview" aria-selected="true">Превью</button>
+      <button role="tab" data-ptab="items" aria-selected="false">Правки <span id="itemsBadge" class="badge" hidden></span></button>
+      <button role="tab" data-ptab="docs" aria-selected="false">Документы</button>
+      <button role="tab" data-ptab="info" aria-selected="false">Обзор</button>
+    </div>
+
+    <section class="pview" id="pv_preview">
+      <div class="ptool">
+        <span id="pvName" class="pname">-</span>
+        <span class="grow"></span>
+        <div class="seg" role="group" aria-label="Экран">
+          <button type="button" data-dev="phone" aria-pressed="true">Телефон</button><button type="button" data-dev="tablet" aria-pressed="false">Планшет</button><button type="button" data-dev="wide" aria-pressed="false">Широко</button>
+        </div>
+        <button type="button" id="pvReload" class="ghost icon" aria-label="Перезапустить" title="Перезапустить">
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M20 12a8 8 0 11-2.3-5.6M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+        <button type="button" id="pvTab" class="ghost icon" aria-label="Открыть во вкладке" title="Открыть во вкладке">
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 01-1 1H5a1 1 0 01-1-1V7a1 1 0 011-1h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+        <button type="button" id="pvShot" class="primary small">Снимок → правка</button>
+      </div>
+      <div id="pvBanner" class="banner" hidden>Вышла новая версия. <button type="button" id="pvUpdate" class="linkbtn">Обновить</button></div>
+      <div id="pvMsg" class="pvmsg"></div>
+      <form id="teamForm" class="teamform" hidden>
+        <p class="muted">Превью показывает версию из Team. Введи пароль Team один раз (тот же, что на странице прототипов).</p>
+        <input id="teamPw" type="password" autocomplete="current-password" placeholder="Пароль Team" required>
+        <button type="submit" class="primary">Открыть</button><div id="teamErr" class="bad" role="alert"></div>
+      </form>
+      <div id="stage" class="stage"><div id="device" class="device"><iframe id="frame" title="Превью прототипа" allow="autoplay; fullscreen; gamepad"></iframe></div></div>
+    </section>
+
+    <section class="pview" id="pv_items" hidden>
+      <div class="ptool">
+        <label class="muted">Прототип <select id="itProj"></select></label>
+        <span class="grow"></span>
+        <button type="button" id="itNew" class="ghost">+ Правка</button>
+        <button type="button" id="itFixAll" class="primary small">Исправить все новые</button>
+      </div>
+      <div id="board" class="kanban"></div>
+    </section>
+
+    <section class="pview" id="pv_docs" hidden>
+      <div class="ptool"><span id="docsName" class="pname">-</span><span class="grow"></span><span id="docsTime" class="muted"></span>
+        <button type="button" id="docsRefresh" class="ghost">Обновить</button></div>
+      <div class="docs"><nav id="docList" class="doclist"></nav><article id="docView" class="docview"></article></div>
+    </section>
+
+    <section class="pview" id="pv_info" hidden>
+      <div id="info" class="info"></div>
+    </section>
+  </aside>
+</div>
+
+<nav id="mtabs" class="mtabs" hidden>
+  <button data-m="chat" aria-pressed="true">Чат</button><button data-m="preview" aria-pressed="false">Превью</button><button data-m="items" aria-pressed="false">Правки</button><button data-m="docs" aria-pressed="false">Доки</button>
+</nav>
+
+<!-- item editor: a screenshot with marks + the правка form -->
+<div id="ed" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="edTitle">
+  <div class="sheet">
+    <div class="ptool"><b id="edTitle">Новая правка</b><span class="grow"></span>
+      <div class="seg" role="group" aria-label="Инструмент"><button type="button" data-tool="arrow" aria-pressed="true">Стрелка</button><button type="button" data-tool="circle" aria-pressed="false">Круг</button><button type="button" data-tool="pen" aria-pressed="false">Карандаш</button></div>
+      <div class="seg colors" role="group" aria-label="Цвет"><button type="button" data-col="#ff3b3b" aria-pressed="true" aria-label="Красный"></button><button type="button" data-col="#ffd233" aria-pressed="false" aria-label="Жёлтый"></button><button type="button" data-col="#33e0ff" aria-pressed="false" aria-label="Голубой"></button></div>
+      <button type="button" id="edUndo" class="ghost">Шаг назад</button>
+    </div>
+    <div id="edCanvasWrap" class="edwrap"><canvas id="edCanvas"></canvas><p id="edNoShot" class="muted" hidden>Без скриншота. Можно приложить картинку позже в чате.</p></div>
+    <div class="edform">
+      <input id="edName" maxlength="120" placeholder="Коротко: что не так (например, «Кнопка закрытия под баннером»)" required>
+      <textarea id="edText" rows="3" placeholder="Подробнее: как должно быть, на каком экране, как повторить"></textarea>
+      <div class="row">
+        <label class="muted">Важность <select id="edPrio"><option value="normal">обычная</option><option value="high">важная</option><option value="blocker">блокер</option></select></label>
+        <span class="grow"></span>
+        <button type="button" id="edCancel" class="ghost">Отмена</button>
+        <button type="button" id="edSave" class="ghost">Создать</button>
+        <button type="button" id="edSend" class="primary">Создать и отправить Мурке</button>
+      </div>
+      <div id="edErr" class="bad" role="alert"></div>
+    </div>
+  </div>
+</div>
+
+<!-- item card -->
+<div id="card" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="cardTitle">
+  <div class="sheet">
+    <div class="ptool"><b id="cardTitle"></b><span class="grow"></span><button type="button" id="cardClose" class="ghost">Закрыть</button></div>
+    <div id="cardBody" class="cardbody"></div>
+    <div class="row cardact" id="cardAct"></div>
+    <div class="row"><input id="cardComment" placeholder="Комментарий (для «Не исправлено» - что именно осталось)"><button type="button" id="cardCommentBtn" class="ghost">Добавить</button></div>
+  </div>
 </div>
 </div>
-<script>document.write('<script src="desk.js?t=' + Date.now() + '"><\/script>');</script>
+<script>document.write('<script src="../pfcrypto.js?t=' + Date.now() + '"><\/script><script src="desk.js?t=' + Date.now() + '"><\/script><script src="tools.js?t=' + Date.now() + '"><\/script>');</script>
 </body></html>
