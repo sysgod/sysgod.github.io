@@ -9,7 +9,18 @@
   function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function lsSet(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { } }
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
-  function linkify(s) { return esc(s).replace(/https?:\/\/[^\s<]+[^\s<.,;:!?)»]/g, function (u) { return '<a href="' + u + '" target="_blank" rel="noopener">' + u + "</a>"; }); }
+  function links(h) { return h.replace(/https?:\/\/[^\s<]+[^\s<.,;:!?)»]/g, function (u) { return '<a href="' + u + '" target="_blank" rel="noopener">' + u + "</a>"; }); }
+  function linkify(s) { return links(esc(s)); }
+  // Murka writes the light Markdown of the CLI (live run 2026-11-30 showed «**150**» and raw backticks): code blocks, `code`, **bold**,
+  // links - on escaped text, so nothing from the model becomes HTML
+  function md(s) {
+    var parts = esc(s).split(/```[\w-]*\n?([\s\S]*?)```/g), out = "";
+    for (var i = 0; i < parts.length; i++) {
+      if (i % 2) { out += "<pre>" + parts[i].replace(/\n$/, "") + "</pre>"; continue; }
+      out += links(parts[i].replace(/`([^`\n]+)`/g, "<code>$1</code>").replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>"));
+    }
+    return out;
+  }
   var qs = new URLSearchParams(location.search);
   if (qs.get("theme") === "light" || qs.get("theme") === "dark") document.documentElement.dataset.theme = qs.get("theme");
   else fetch("../space.json", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (s) { if (!document.documentElement.dataset.theme) document.documentElement.dataset.theme = s.mode === "light" ? "light" : "dark"; }).catch(function () { });
@@ -83,7 +94,7 @@
       stepsEl.querySelector("summary").textContent = "шаги: " + stepsEl.querySelectorAll(".step").length;
       return;
     }
-    if (m.role === "text") { stepsEl = null; turnEl.insertAdjacentHTML("beforeend", '<div class="b" data-role="text">' + linkify(m.text) + imgs(m.files) + "</div>"); return; }
+    if (m.role === "text") { stepsEl = null; turnEl.insertAdjacentHTML("beforeend", '<div class="b" data-role="text">' + md(m.text) + imgs(m.files) + "</div>"); return; }
     var cls = m.role === "error" ? "st err" : m.role === "done" ? "st done" : "st";
     turnEl.insertAdjacentHTML("beforeend", '<div class="' + cls + '" data-role="' + esc(m.role) + '">' + linkify(m.text) + imgs(m.files) + "</div>");
     if (m.role === "done" || m.role === "error") turnEl.querySelectorAll("details.steps").forEach(function (d) { d.open = false; });
