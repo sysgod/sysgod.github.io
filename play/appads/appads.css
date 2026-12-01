@@ -1,0 +1,30 @@
+/* app-ads.txt editor (spec AA-01 §6): only what ../config/config.css lacks. */
+.aa { max-width: 1100px; margin: 0 auto; padding: 12px 16px; }
+.aa .status { display: grid; gap: 6px; font-size: 14px; }
+.aa .status a { color: var(--accent); }
+.aa .tab { display: block; }
+.st-ok { color: var(--good); font-weight: 600; }
+.st-wait { color: var(--changed); font-weight: 600; }
+.addgrid { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); }
+.addgrid label { display: grid; gap: 3px; font-size: 13px; color: var(--text-secondary); }
+.addgrid .wide2 { grid-column: 1 / -1; }
+.aa textarea.code { min-height: 140px; }
+.aa textarea.code.big { min-height: 60vh; margin-top: 8px; }
+details.net { background: var(--surface-1); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 6px; }
+details.net > summary { cursor: pointer; padding: 8px 12px; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; min-height: 40px; list-style: none; }
+details.net > summary::-webkit-details-marker { display: none; }
+details.net > summary::before { content: "›"; display: inline-block; width: 10px; color: var(--text-secondary); transition: transform .12s; }
+details.net[open] > summary::before { transform: rotate(90deg); }
+details.net > summary .d { font-weight: 650; overflow-wrap: anywhere; }
+details.net .rows { padding: 0 8px 8px; overflow-x: auto; }
+table.t td.id { font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+table.t tr.new td { background: color-mix(in srgb, var(--good) 13%, transparent); }
+.tag.direct { border-color: var(--accent); color: var(--accent); }
+.lines { font: 12px/1.5 ui-monospace, Consolas, monospace; margin: 4px 0 10px; padding: 0; list-style: none; overflow-wrap: anywhere; }
+.lines li { padding: 1px 6px; border-radius: 4px; }
+.lines li.add { background: color-mix(in srgb, var(--good) 14%, transparent); }
+.lines li.del { background: color-mix(in srgb, var(--critical) 14%, transparent); text-decoration: line-through; }
+.lines li.bad { background: color-mix(in srgb, var(--critical) 14%, transparent); }
+.lines li.dup { color: var(--text-secondary); }
+pre.body { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-monospace, Consolas, monospace; background: var(--field); border: 1px solid var(--line); border-radius: 8px; padding: 10px; max-height: 50vh; overflow-y: auto; }
+@media (prefers-reduced-motion: reduce) { details.net > summary::before { transition: none; } }
