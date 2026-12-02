@@ -148,3 +148,13 @@ svg.chart.map .dot { fill: var(--series-1); fill-opacity: .78; stroke: var(--sur
 svg.chart.map .hit:hover { fill: var(--text-primary); fill-opacity: .12; }
 @keyframes dotin { from { opacity: 0; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { svg.chart.map .dot { animation: none; } }
+/* map: clipped to its box (svg.chart is overflow: visible - the land spilled past the card, owner 2026-12-02), zoom / pan controls */
+.mapwrap { position: relative; }
+svg.chart.map { overflow: hidden; touch-action: pan-y; cursor: zoom-in; user-select: none; }
+svg.chart.map.zoomed { touch-action: none; cursor: grab; }
+svg.chart.map.zoomed:active { cursor: grabbing; }
+svg.chart.map .hit { cursor: pointer; }
+.mapctl { position: absolute; top: 8px; right: 8px; display: flex; gap: 6px; }
+.mapctl button { min-height: 32px; padding: 4px 10px; font-size: 13px; background: var(--surface-1); }
+.mapctl button:disabled { opacity: .45; cursor: default; }
+@media (max-width: 600px) { .mapctl { position: static; justify-content: flex-end; margin-top: 8px; } }

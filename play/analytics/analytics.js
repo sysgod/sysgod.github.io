@@ -183,22 +183,78 @@
     Array.prototype.forEach.call((root || document).querySelectorAll(".chartbox"), function (box) {
       var f = SPECMAP[box.dataset.c]; if (!f) return;
       box.innerHTML = f(Math.max(200, box.clientWidth || 300));
+      var ms = box.querySelector("svg.map"); if (ms) mapApply(ms);   // button states + zoom class for the kept view
     });
   }
   // PL-04 world map: Natural Earth land (world.js, Mercator) + one dot per city, area by players, a surface ring, a hit circle bigger than the dot
   function mapChart(points) { return placeholder(function (W) { return drawMap(points, W); }); }
-  function drawMap(points, W) {
-    var M = window.PLWorld || { w: 1000, h: 587, d: "", proj: function (lon, lat) { return [(lon + 180) / 360 * 1000, (90 - lat) / 180 * 587]; } };
-    var H = Math.round(Math.min(W * M.h / M.w, 460)), k = Math.min(W / M.w, H / M.h), max = Math.max.apply(null, points.map(function (p) { return p.n; }).concat([1]));
-    var s = '<svg class="chart map" width="' + W + '" height="' + H + '" viewBox="0 0 ' + M.w + " " + M.h + '" preserveAspectRatio="xMidYMid meet" role="img" aria-label="World map of players in the last 30 minutes: ' + points.length + ' cities">' +
-      '<rect class="sea" x="0" y="0" width="' + M.w + '" height="' + M.h + '"/><path class="land" d="' + M.d + '"/>';
-    points.slice().sort(function (a, b) { return b.n - a.n; }).forEach(function (p) {   // big dots first, small ones stay visible on top
-      var xy = M.proj(p.lon, p.lat), r = (4 + 12 * Math.sqrt(p.n / max)) / k;
-      s += '<circle class="dot" cx="' + xy[0].toFixed(1) + '" cy="' + xy[1].toFixed(1) + '" r="' + r.toFixed(2) + '" stroke-width="' + (2 / k).toFixed(2) + '"/>' +
-        '<circle class="hit" data-city="' + esc((p.city || "?") + ", " + p.c) + '" cx="' + xy[0].toFixed(1) + '" cy="' + xy[1].toFixed(1) + '" r="' + (r + 6 / k).toFixed(2) + '" data-tip="' + esc((p.city || "Unknown city") + ", " + p.c + "\nPlayers: " + n(p.n)) + '"/>';
-    });
-    return s + "</svg>";
+  // Zoom + pan (owner 2026-12-02 "should be zoomable and interactive"): wheel / pinch / double-click / buttons zoom around the pointer, drag pans,
+  // a dot click filters the page by its country. The view (zoom, centre) lives here, so the 60 s refresh redraws at the same place.
+  var MAPV = { z: 1, cx: null, cy: null }, MAP_ZMAX = 12;
+  function mapGeo() { return window.PLWorld || { w: 1000, h: 587, d: "", proj: function (lon, lat) { return [(lon + 180) / 360 * 1000, (90 - lat) / 180 * 587]; } }; }
+  function mapBox(W, H) {   // the visible map rect for the current zoom, with the svg's own aspect, kept inside the world
+    var M = mapGeo(), a = H / W, w0 = Math.min(M.w, M.h / a), w = w0 / MAPV.z, h = w * a;
+    if (MAPV.cx == null) { MAPV.cx = M.w / 2; MAPV.cy = M.h / 2; }
+    MAPV.cx = Math.max(w / 2, Math.min(M.w - w / 2, MAPV.cx)); MAPV.cy = h >= M.h ? M.h / 2 : Math.max(h / 2, Math.min(M.h - h / 2, MAPV.cy));
+    return { x: MAPV.cx - w / 2, y: MAPV.cy - h / 2, w: w, h: h, k: W / w };
   }
+  function drawMap(points, W) {
+    var M = mapGeo(), H = Math.round(Math.min(W * M.h / M.w, 460)), b = mapBox(W, H), max = Math.max.apply(null, points.map(function (p) { return p.n; }).concat([1]));
+    var s = '<div class="mapwrap"><svg class="chart map" width="' + W + '" height="' + H + '" viewBox="' + [b.x, b.y, b.w, b.h].map(function (x) { return x.toFixed(2); }).join(" ") + '" preserveAspectRatio="xMidYMid meet" role="img" aria-label="World map of players in the last 30 minutes: ' + points.length + ' cities. Scroll or pinch to zoom, drag to move, click a dot to filter by its country.">' +
+      '<rect class="sea" x="-1000" y="-1000" width="' + (M.w + 2000) + '" height="' + (M.h + 2000) + '"/><path class="land" d="' + M.d + '"/>';
+    points.slice().sort(function (a, b) { return b.n - a.n; }).forEach(function (p) {   // big dots first, small ones stay visible on top
+      var xy = M.proj(p.lon, p.lat), px = 4 + 12 * Math.sqrt(p.n / max);   // dot size in screen px, the same at every zoom
+      s += '<circle class="dot" data-px="' + px.toFixed(1) + '" cx="' + xy[0].toFixed(1) + '" cy="' + xy[1].toFixed(1) + '" r="' + (px / b.k).toFixed(3) + '" stroke-width="' + (2 / b.k).toFixed(3) + '"/>' +
+        '<circle class="hit" data-px="' + (px + 6).toFixed(1) + '" data-c="' + esc(p.c) + '" data-city="' + esc((p.city || "?") + ", " + p.c) + '" cx="' + xy[0].toFixed(1) + '" cy="' + xy[1].toFixed(1) + '" r="' + ((px + 6) / b.k).toFixed(3) + '" data-tip="' + esc((p.city || "Unknown city") + ", " + p.c + "\nPlayers: " + n(p.n) + "\nClick: show only " + p.c) + '"/>';
+    });
+    return s + '</svg><div class="mapctl" role="group" aria-label="Map zoom"><button type="button" class="ghost" data-mapzoom="in">Zoom in</button><button type="button" class="ghost" data-mapzoom="out">Zoom out</button><button type="button" class="ghost" data-mapzoom="reset">Reset</button></div></div>';
+  }
+  function mapApply(svg) {   // zoom / pan without a redraw: move the viewBox, keep dot sizes in screen px
+    var W = +svg.getAttribute("width"), H = +svg.getAttribute("height"), b = mapBox(W, H);
+    svg.setAttribute("viewBox", [b.x, b.y, b.w, b.h].map(function (x) { return x.toFixed(2); }).join(" "));
+    Array.prototype.forEach.call(svg.querySelectorAll("circle"), function (c) { c.setAttribute("r", (+c.dataset.px / b.k).toFixed(3)); if (c.classList.contains("dot")) c.setAttribute("stroke-width", (2 / b.k).toFixed(3)); });
+    svg.classList.toggle("zoomed", MAPV.z > 1.001);
+    var w = svg.parentNode; w.querySelector('[data-mapzoom=in]').disabled = MAPV.z >= MAP_ZMAX; w.querySelector('[data-mapzoom=out]').disabled = w.querySelector('[data-mapzoom=reset]').disabled = MAPV.z <= 1.001;
+  }
+  function mapPoint(svg, clientX, clientY) { var r = svg.getBoundingClientRect(), W = +svg.getAttribute("width"), H = +svg.getAttribute("height"), b = mapBox(W, H); return [b.x + (clientX - r.left) / b.k, b.y + (clientY - r.top) / b.k]; }
+  function mapZoom(svg, f, clientX, clientY) {   // the map point under the pointer stays under it
+    var z = Math.max(1, Math.min(MAP_ZMAX, MAPV.z * f)); if (z === MAPV.z) return;
+    var r = svg.getBoundingClientRect(), p = clientX == null ? [MAPV.cx, MAPV.cy] : mapPoint(svg, clientX, clientY), g = MAPV.z / z;
+    MAPV.cx = p[0] + (MAPV.cx - p[0]) * g; MAPV.cy = p[1] + (MAPV.cy - p[1]) * g; MAPV.z = z; mapApply(svg);
+  }
+  (function () {
+    var drag = null, pts = {};
+    var svgOf = function (e) { return e.target && e.target.closest && e.target.closest("svg.map"); };
+    document.addEventListener("wheel", function (e) { var s = svgOf(e); if (!s) return; e.preventDefault(); mapZoom(s, e.deltaY < 0 ? 1.25 : 0.8, e.clientX, e.clientY); }, { passive: false });
+    document.addEventListener("dblclick", function (e) { var s = svgOf(e); if (s) { e.preventDefault(); mapZoom(s, 2, e.clientX, e.clientY); } });
+    document.addEventListener("click", function (e) {
+      var bt = e.target.closest && e.target.closest("[data-mapzoom]"); if (!bt) return;
+      var s = bt.closest(".mapwrap").querySelector("svg.map"), a = bt.dataset.mapzoom;
+      if (a === "reset") { MAPV.z = 1; MAPV.cx = MAPV.cy = null; mapApply(s); } else mapZoom(s, a === "in" ? 2 : 0.5);
+    });
+    document.addEventListener("pointerdown", function (e) {
+      var s = svgOf(e); if (!s) return; pts[e.pointerId] = [e.clientX, e.clientY];
+      drag = { s: s, x: e.clientX, y: e.clientY, cx: MAPV.cx, cy: MAPV.cy, moved: false, hit: e.target.classList.contains("hit") ? e.target : null, pinch: null };
+      var ids = Object.keys(pts); if (ids.length === 2) { var a = pts[ids[0]], b = pts[ids[1]]; drag.pinch = { d: Math.hypot(a[0] - b[0], a[1] - b[1]), z: MAPV.z }; }
+    });
+    document.addEventListener("pointermove", function (e) {
+      if (!drag || !pts[e.pointerId]) return; pts[e.pointerId] = [e.clientX, e.clientY];
+      var ids = Object.keys(pts);
+      if (drag.pinch && ids.length === 2) { var a = pts[ids[0]], b = pts[ids[1]], d = Math.hypot(a[0] - b[0], a[1] - b[1]); drag.moved = true; mapZoom(drag.s, drag.pinch.z * d / drag.pinch.d / MAPV.z, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2); return; }
+      var dx = e.clientX - drag.x, dy = e.clientY - drag.y; if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
+      if (drag.moved && MAPV.z > 1.001) { var k = mapBox(+drag.s.getAttribute("width"), +drag.s.getAttribute("height")).k; MAPV.cx = drag.cx - dx / k; MAPV.cy = drag.cy - dy / k; mapApply(drag.s); }
+    });
+    var up = function (e) {
+      delete pts[e.pointerId]; if (!drag) return;
+      if (!drag.moved && drag.hit && e.type === "pointerup" && drag.hit.dataset.c) {   // a click on a dot = filter by its country
+        var c = drag.hit.dataset.c, sel = $("fCountry");
+        if (![].some.call(sel.options, function (o) { return o.value === c; })) { var o = document.createElement("option"); o.textContent = c; sel.appendChild(o); }
+        sel.value = c; sel.dispatchEvent(new Event("change"));
+      }
+      if (!Object.keys(pts).length) drag = null;
+    };
+    document.addEventListener("pointerup", up); document.addEventListener("pointercancel", up);
+  })();
   function barChart(items, opt) { return placeholder(function (W) { return drawBar(items, opt, W); }); }
   function lineChart(xs, series, opt) { return placeholder(function (W) { return drawLine(xs, series, opt, W); }); }
   function drawBar(items, opt, W) {
@@ -249,7 +305,7 @@
     realtime: async function () {
       // PL-04 Firebase-like Realtime: KPIs + per-minute bars beside a world map of players, then the last-30-minute breakdowns
       var r = await q("realtime", params({ from: null, to: null })), now = Date.now();
-      var bars = r.bars.map(function (b) { var ago = Math.max(0, Math.round((now - b.t) / 60000)); return { label: "-" + ago + " min", value: b.users, tip: hhmm(b.t) + "\nPlayers: " + b.users }; });
+      var bars = r.bars.map(function (b) { var ago = Math.max(0, Math.round((now - b.t) / 60000)); return { label: ago ? "-" + ago + " min" : "now", value: b.users, tip: hhmm(b.t) + "\nPlayers: " + b.users }; });
       var none = "No players in the last 30 minutes.";
       var kt = function (title, list, head, pre, name) { return card(title, list && list.length ? table([{ t: head }, { t: "Players", num: 1 }], list.map(function (x) { return "<tr><td>" + esc(x.k) + '</td><td class="num">' + v(pre + x.k, n(x.n)) + "</td></tr>"; }), name) : empty(none)); };
       var cities = (r.points || []).map(function (p) { return { k: (p.city || "?") + ", " + p.c, n: p.n }; });
