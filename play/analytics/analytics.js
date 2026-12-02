@@ -9,15 +9,23 @@
 (function () {
   "use strict";
   var C = window.PFCrypto, $ = function (id) { return document.getElementById(id); };
-  var REFRESH_FAST = 30000, REFRESH_SLOW = 300000, RET_DAYS = [1, 2, 3, 7, 14, 30, 60, 90, 120];
-  var API = null, READ = null, timer = 0, lastOk = 0, cache = {}, charts = {}, SPECS = [], replayTimer = 0;
+  // PL-04.8 (owner 2026-12-02: "claudflare has limits lets make updates not so often"): Realtime every 60 s, other tabs every 10 min, nothing
+  // while the tab is hidden, and auto-refresh pauses after 20 min without a touch (a page left open overnight used to call all night).
+  // Same numbers as live/config.json ui.refreshSec / refreshSlowSec / idleMin (page_gate CALLS row compares them).
+  var REFRESH_FAST = 60000, REFRESH_SLOW = 600000, IDLE_MS = 20 * 60000, RET_DAYS = [1, 2, 3, 7, 14, 30, 60, 90, 120];
+  var API = null, READ = null, timer = 0, lastOk = 0, cache = {}, charts = {}, SPECS = [], SPECMAP = {}, specN = 0, replayTimer = 0;
   function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function lsSet(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { } }
   var UI = (function () { try { return JSON.parse(lsGet("pla_ui") || "{}"); } catch (e) { return {}; } })();
   UI.tab = UI.tab || "realtime"; UI.days = UI.days || "7"; UI.src = UI.src || "all"; UI.country = UI.country || "all"; UI.by = UI.by || "day";
   UI.group = UI.group || ""; UI.build = UI.build || ""; UI.sesf = UI.sesf || "";
+  // PL-04.7 custom date range (owner 2026-12-02 "date range to select in filters where it can be aplied"): UI.days = "custom" + UI.from / UI.to (UTC days)
+  if (UI.days === "custom" && !(/^\d{4}-\d{2}-\d{2}$/.test(UI.from || "") && /^\d{4}-\d{2}-\d{2}$/.test(UI.to || "") && UI.from <= UI.to)) UI.days = "7";
   function saveUI() { lsSet("pla_ui", JSON.stringify(UI)); }
   var qs = new URLSearchParams(location.search);
+  if (+qs.get("idleMs") > 0) IDLE_MS = +qs.get("idleMs"); if (+qs.get("fastMs") > 0) REFRESH_FAST = +qs.get("fastMs");   // tests only
+  window.__plRefresh = { fast: REFRESH_FAST, slow: REFRESH_SLOW, idle: IDLE_MS };
+  var lastInput = Date.now(), paused = false;
   if (qs.get("theme") === "light" || qs.get("theme") === "dark") document.documentElement.dataset.theme = qs.get("theme");
   else fetch("../space.json", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (s) { if (!document.documentElement.dataset.theme) document.documentElement.dataset.theme = s.mode === "light" ? "light" : "dark"; }).catch(function () { });
 
@@ -58,7 +66,8 @@
   else $("gate").hidden = false;
 
   // ---------- API + filters ----------
-  function range(days, shift) { var to = Date.now() - (shift || 0) * 86400000; days = days || +UI.days; return { from: utcDay(to - (days - 1) * 86400000), to: utcDay(to) }; }
+  function span() { return UI.days === "custom" ? Math.round((Date.parse(UI.to) - Date.parse(UI.from)) / 86400000) + 1 : +UI.days; }
+  function range(days, shift) { var end = UI.days === "custom" ? Date.parse(UI.to + "T12:00:00Z") : Date.now(), to = end - (shift || 0) * 86400000; days = days || span(); return { from: utcDay(to - (days - 1) * 86400000), to: utcDay(to) }; }
   function params(extra) {
     var r = range(), p = { game: UI.game, from: r.from, to: r.to };
     if (UI.src !== "all") p.src = UI.src; else if (UI.group) p.group = UI.group;
@@ -75,7 +84,7 @@
     var g = (await q("games", {})).games || [];
     var sel = $("fGame"); sel.innerHTML = g.map(function (x) { return "<option>" + esc(x.game) + "</option>"; }).join("") || "<option value=''>(no games yet)</option>";
     if (!g.some(function (x) { return x.game === UI.game; })) UI.game = g.length ? g[0].game : "";
-    sel.value = UI.game; $("fGroup").value = UI.group; $("fDays").value = UI.days;
+    sel.value = UI.game; $("fGroup").value = UI.group; $("fDays").value = UI.days; showRange();
     await loadDims();
   }
   async function loadDims() {   // sources, builds and countries of this game
@@ -95,45 +104,100 @@
       $("fCountry").value = UI.country;
     } catch (e) { }
   }
+  // PL-04.5 (owner 2026-12-02 "fix data refresh on any filter change"): a change swaps the view AT ONCE (cached view of that filter or
+  // Loading - the old numbers never stay under a new filter), reloads the dims first (they may reset src / build, which used to change the
+  // key mid-request so the answer was dropped and nothing redrew until the 30 s / 5 min timer), then reads the data.
   var FMAP = { fGame: "game", fGroup: "group", fSrc: "src", fBuild: "build", fDays: "days", fCountry: "country" };
   Object.keys(FMAP).forEach(function (id) {
-    $(id).addEventListener("change", function () { UI[FMAP[id]] = this.value; if (id === "fGame") { UI.country = "all"; UI.src = "all"; UI.build = ""; } if (id === "fGroup") UI.src = "all"; saveUI(); if (id === "fGame" || id === "fGroup") loadDims(); refresh(); });
+    $(id).addEventListener("change", async function () {
+      UI[FMAP[id]] = this.value; if (id === "fGame") { UI.country = "all"; UI.src = "all"; UI.build = ""; } if (id === "fGroup") UI.src = "all";
+      saveUI(); swapView(); gen++;   // gen++: an answer still on its way for the old filter may not draw
+      if (id === "fGame" || id === "fGroup" || id === "fDays") await loadDims();
+      saveUI(); swapView(); refresh();
+    });
   });
+  // custom range: two date inputs shown only for "Custom range"; a change applies when both days are valid (from <= to <= today)
+  function showRange() {
+    var on = UI.days === "custom", today = utcDay(Date.now()); $("fRange").hidden = !on; $("fFrom").max = $("fTo").max = today;
+    if (on) { $("fFrom").value = UI.from; $("fTo").value = UI.to; }
+  }
+  $("fDays").addEventListener("change", function () { if (this.value === "custom") { if (!UI.from || !UI.to) { var r = range(7); UI.from = r.from; UI.to = r.to; } } showRange(); }, true);
+  ["fFrom", "fTo"].forEach(function (id) {
+    $(id).addEventListener("change", async function () {
+      var f = $("fFrom").value, t = $("fTo").value, today = utcDay(Date.now()), bad = !f || !t || f > t || t > today;
+      $("fRangeErr").textContent = bad ? (f > t ? "From is after To" : t > today ? "To is in the future" : "Pick both days") : ""; if (bad) return;
+      UI.days = "custom"; UI.from = f; UI.to = t; saveUI(); swapView(); gen++; await loadDims(); swapView(); refresh();
+    });
+  });
+  function swapView() { var k = key(); if (cache[k]) { $("view").innerHTML = cache[k]; drawCharts(charts[k]); bindView(UI.tab); } else $("view").innerHTML = '<div class="empty">Loading...</div>'; }
+  // a filter the tab does not use is disabled and says why (it used to look like "the filter does not refresh")
+  var UNUSED = { realtime: { fDays: "Realtime always shows the last 30 minutes" }, versions: { fDays: "Versions compares whole builds", fBuild: "Versions compares whole builds" } };
+  function markFilters() {
+    ["fDays", "fBuild"].forEach(function (id) { var why = (UNUSED[UI.tab] || {})[id] || ""; $(id).disabled = !!why; $(id).title = why; $(id).parentNode.classList.toggle("off", !!why); });
+    var why = (UNUSED[UI.tab] || {}).fDays || ""; $("fFrom").disabled = $("fTo").disabled = !!why; $("fRange").title = why; $("fRange").classList.toggle("off", !!why);
+  }
   $("refresh").onclick = function () { refresh(); };
   Array.prototype.forEach.call(document.querySelectorAll(".tabs button"), function (b) { b.onclick = function () { show(b.dataset.tab); }; });
 
   function show(tab) {
-    UI.tab = tab; saveUI(); clearInterval(replayTimer);
+    UI.tab = tab; saveUI(); clearInterval(replayTimer); markFilters();
     Array.prototype.forEach.call(document.querySelectorAll(".tabs button"), function (b) { b.setAttribute("aria-selected", b.dataset.tab === tab ? "true" : "false"); });
-    $("view").innerHTML = cache[key()] ? cache[key()] : '<div class="empty">Loading...</div>'; if (cache[key()]) drawCharts(charts[key()]);
+    swapView();
     refresh();
   }
-  function key() { return [UI.tab, UI.game, UI.group, UI.src, UI.build, UI.days, UI.country, UI.by, UI.sesf].join("|"); }
+  function key() { return [UI.tab, UI.game, UI.group, UI.src, UI.build, UI.days, UI.days === "custom" ? UI.from + ".." + UI.to : "", UI.country, UI.by, UI.sesf, UI.va, UI.vb].join("|"); }
+  var gen = 0;   // only the newest refresh may draw and re-arm the timer (two overlapping ones used to start two polling loops)
+  // the auto timer: skipped while hidden (visible again = one refresh) and after IDLE_MS without input (banner + Resume)
+  function arm(tab) { clearTimeout(timer); timer = setTimeout(auto, tab === "realtime" ? REFRESH_FAST : REFRESH_SLOW); }
+  function auto() {
+    if (document.hidden) return;   // visibilitychange restarts it
+    if (Date.now() - lastInput > IDLE_MS) { paused = true; $("paused").hidden = false; return; }
+    refresh();
+  }
+  function wake() { lastInput = Date.now(); if (paused) { paused = false; $("paused").hidden = true; if (API) refresh(); } }
+  ["pointerdown", "keydown", "wheel", "touchstart"].forEach(function (t) { addEventListener(t, wake, { passive: true, capture: true }); });
   async function refresh() {
-    clearTimeout(timer);
+    clearTimeout(timer); var my = ++gen;
     if (!UI.game) { $("view").innerHTML = '<div class="empty">No game sends live data yet. Register one in Telegram: /register &lt;Game&gt;.</div>'; return; }
     var k = key(), tab = UI.tab;
     try {
       SPECS = []; var html = await RENDER[tab](), specs = SPECS;
-      if (k !== key()) return;
+      if (my !== gen || k !== key()) return;
+      (charts[k] || []).forEach(function (id) { delete SPECMAP[id]; });
       cache[k] = html; charts[k] = specs; $("view").innerHTML = html; drawCharts(specs); bindView(tab);
       lastOk = Date.now(); $("stale").hidden = true; $("upd").textContent = "Updated " + hhmm(lastOk);
     } catch (e) {
       $("stale").hidden = false; $("stale").textContent = lastOk ? "Cannot reach the analytics server - showing numbers from " + hhmm(lastOk) + " (stale since then)." : "Cannot reach the analytics server: " + e.message;
       if (cache[k]) { $("view").innerHTML = cache[k]; drawCharts(charts[k]); bindView(tab); }
     } finally {
-      timer = setTimeout(refresh, tab === "realtime" ? REFRESH_FAST : REFRESH_SLOW);
+      if (my === gen) arm(tab);
     }
   }
 
   // ---------- charts (inline SVG, single axis, thin marks, hover tooltip on every mark) ----------
   function niceMax(m) { var raw = Math.max(1, m) / 4, p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p, st = Math.max(1, (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p); return st * 4; }
-  function placeholder(draw) { SPECS.push(draw); return '<div class="chartbox" data-c="' + (SPECS.length - 1) + '"></div>'; }
+  // a chart is found by its own id, never by its place in a shared list: two renders in flight (a filter change during a refresh) used to
+  // push into one list, and the drawn view showed another view's charts
+  function placeholder(draw) { var id = "c" + (++specN); SPECMAP[id] = draw; SPECS.push(id); return '<div class="chartbox" data-c="' + id + '"></div>'; }
   function drawCharts(specs, root) {
     Array.prototype.forEach.call((root || document).querySelectorAll(".chartbox"), function (box) {
-      var f = specs && specs[+box.dataset.c]; if (!f) return;
+      var f = SPECMAP[box.dataset.c]; if (!f) return;
       box.innerHTML = f(Math.max(200, box.clientWidth || 300));
     });
+  }
+  // PL-04 world map: Natural Earth land (world.js, Mercator) + one dot per city, area by players, a surface ring, a hit circle bigger than the dot
+  function mapChart(points) { return placeholder(function (W) { return drawMap(points, W); }); }
+  function drawMap(points, W) {
+    var M = window.PLWorld || { w: 1000, h: 587, d: "", proj: function (lon, lat) { return [(lon + 180) / 360 * 1000, (90 - lat) / 180 * 587]; } };
+    var H = Math.round(Math.min(W * M.h / M.w, 460)), k = Math.min(W / M.w, H / M.h), max = Math.max.apply(null, points.map(function (p) { return p.n; }).concat([1]));
+    var s = '<svg class="chart map" width="' + W + '" height="' + H + '" viewBox="0 0 ' + M.w + " " + M.h + '" preserveAspectRatio="xMidYMid meet" role="img" aria-label="World map of players in the last 30 minutes: ' + points.length + ' cities">' +
+      '<rect class="sea" x="0" y="0" width="' + M.w + '" height="' + M.h + '"/><path class="land" d="' + M.d + '"/>';
+    points.slice().sort(function (a, b) { return b.n - a.n; }).forEach(function (p) {   // big dots first, small ones stay visible on top
+      var xy = M.proj(p.lon, p.lat), r = (4 + 12 * Math.sqrt(p.n / max)) / k;
+      s += '<circle class="dot" cx="' + xy[0].toFixed(1) + '" cy="' + xy[1].toFixed(1) + '" r="' + r.toFixed(2) + '" stroke-width="' + (2 / k).toFixed(2) + '"/>' +
+        '<circle class="hit" data-city="' + esc((p.city || "?") + ", " + p.c) + '" cx="' + xy[0].toFixed(1) + '" cy="' + xy[1].toFixed(1) + '" r="' + (r + 6 / k).toFixed(2) + '" data-tip="' + esc((p.city || "Unknown city") + ", " + p.c + "\nPlayers: " + n(p.n)) + '"/>';
+    });
+    return s + "</svg>";
   }
   function barChart(items, opt) { return placeholder(function (W) { return drawBar(items, opt, W); }); }
   function lineChart(xs, series, opt) { return placeholder(function (W) { return drawLine(xs, series, opt, W); }); }
@@ -183,14 +247,28 @@
   // ---------- reports ----------
   var RENDER = {
     realtime: async function () {
-      var r = await q("realtime", params({ from: null, to: null, build: null }));
-      var bars = r.bars.map(function (b) { return { label: hhmm(b.t), value: b.users, tip: hhmm(b.t) + "-" + hhmm(b.t + 300000) + "\nPlayers: " + b.users }; });
-      return '<div class="grid">' + card("Players in the last 30 minutes", '<div class="hero">' + v("realtime.users30", n(r.users30)) + '</div><p class="muted">Last event ' + v("realtime.lastEventAgeS", r.lastEventAgeS == null ? "never" : secs(r.lastEventAgeS)) + " ago</p>" + barChart(bars, { aria: "Players per 5 minutes", h: 150 })) +
-        card("Countries (last 30 min)", r.countries.length ? table([{ t: "Country" }, { t: "Players", num: 1 }], r.countries.map(function (c) { return "<tr><td>" + esc(c.c) + '</td><td class="num">' + v("realtime.country." + c.c, n(c.n)) + "</td></tr>"; }), "realtime_countries") : empty("Nobody is playing right now.")) +
+      // PL-04 Firebase-like Realtime: KPIs + per-minute bars beside a world map of players, then the last-30-minute breakdowns
+      var r = await q("realtime", params({ from: null, to: null })), now = Date.now();
+      var bars = r.bars.map(function (b) { var ago = Math.max(0, Math.round((now - b.t) / 60000)); return { label: "-" + ago + " min", value: b.users, tip: hhmm(b.t) + "\nPlayers: " + b.users }; });
+      var none = "No players in the last 30 minutes.";
+      var kt = function (title, list, head, pre, name) { return card(title, list && list.length ? table([{ t: head }, { t: "Players", num: 1 }], list.map(function (x) { return "<tr><td>" + esc(x.k) + '</td><td class="num">' + v(pre + x.k, n(x.n)) + "</td></tr>"; }), name) : empty(none)); };
+      var cities = (r.points || []).map(function (p) { return { k: (p.city || "?") + ", " + p.c, n: p.n }; });
+      var overviewCard = card("Realtime overview", '<div class="rt"><div class="rt-kpi"><div class="tiles rt-tiles">' +
+          tile("Players, last 30 min", "realtime.users30", n(r.users30)) + tile("Players, last 5 min", "realtime.users5", n(r.users5)) + tile("New players (first open), 30 min", "realtime.new30", n(r.new30)) + "</div>" +
+          '<p class="muted">Players per minute. Last event ' + v("realtime.lastEventAgeS", r.lastEventAgeS == null ? "never" : secs(r.lastEventAgeS)) + " ago</p>" + barChart(bars, { aria: "Players per minute, last 30 minutes", h: 140 }) + "</div>" +
+          '<div class="rt-map">' + mapChart(r.points || []) + '<p class="muted">Each dot is a city (about 10 km); its size is the number of players there now. Location comes from the network, never from the game.</p></div></div>', true);
+      return '<div class="grid">' + overviewCard +
+        card("Event count by event name (last 30 min)", (r.events30 || []).length ? table([{ t: "Event" }, { t: "Count", num: 1 }], r.events30.map(function (e) { return "<tr><td>" + esc(e.n) + '</td><td class="num">' + v("realtime.ev." + e.n, n(e.c)) + "</td></tr>"; }), "realtime_events") : empty("No events in the last 30 minutes.")) +
+        kt("Players by city (the map as a table)", cities, "City", "realtime.city.", "realtime_cities") +
+        kt("Players by country", (r.countries || []).map(function (c) { return { k: c.c, n: c.n }; }), "Country", "realtime.country.", "realtime_countries") +
+        kt("Players by source", r.bySrc, "Source", "realtime.src.", "realtime_sources") +
+        kt("Players by build", r.byBuild, "Build", "realtime.build.", "realtime_builds") +
+        kt("Players by OS", r.byOs, "OS", "realtime.os.", "realtime_os") +
+        kt("Players by screen now", r.screens, "Screen", "realtime.sc.", "realtime_screens") +
         card("Top events today (UTC)", r.eventsToday.length ? table([{ t: "Event" }, { t: "Count", num: 1 }], r.eventsToday.map(function (e) { return "<tr><td>" + esc(e.n) + '</td><td class="num">' + n(e.c) + "</td></tr>"; }), "events_today") : empty("No events today.")) + "</div>";
     },
     overview: async function () {
-      var o = await q("overview", params()), pr = range(+UI.days, +UI.days), prev = await q("overview", params({ from: pr.from, to: pr.to }));
+      var o = await q("overview", params()), pr = range(span(), span()), prev = await q("overview", params({ from: pr.from, to: pr.to }));
       var tiles = [["DAU (" + o.to + ")", "overview.dau", o.dau, prev.dau, n, true], ["WAU", "overview.wau", o.wau, prev.wau, n, true], ["MAU", "overview.mau", o.mau, prev.mau, n, true],
         ["New players", "overview.newPlayers", o.newPlayers, prev.newPlayers, n, true], ["Sessions / player / day", "overview.sessionsPerPlayer", o.sessionsPerPlayer, prev.sessionsPerPlayer, String, true],
         ["Engagement / player / day", "overview.engagedSPerPlayer", o.engagedSPerPlayer, prev.engagedSPerPlayer, secs, true]];
@@ -268,7 +346,7 @@
       return card("Builds (D1 / D7 over installs old enough)", table([{ t: "Build" }, { t: "First seen" }, { t: "Players", num: 1 }, { t: "Installs", num: 1 }, { t: "D1", num: 1 }, { t: "D7", num: 1 }, { t: "In front / session", num: 1 }, { t: "Fail %", num: 1 }, { t: "Quit %", num: 1 }, { t: "Error sessions", num: 1 }], rows, "versions"), true) + card("What changed between builds", cmp, true);
     },
     benchmarks: async function () {   // PL-03: our KPIs vs the genre + publisher bars (live/benchmarks.json: source, date, confidence per number)
-      var b = await q("benchmarks", params({ from: range(Math.max(28, +UI.days)).from }));
+      var b = await q("benchmarks", params({ from: range(Math.max(28, span())).from }));
       var gsel = '<div class="filters"><label>Genre <select id="bGenre"><option value="">(pick the game\'s genre)</option>' + Object.keys(b.genres).map(function (k) { return "<option value='" + esc(k) + "'" + (k === b.genre ? " selected" : "") + ">" + esc(b.genres[k]) + "</option>"; }).join("") + "</select></label></div>";
       var CONF = { A: "A: primary / our own test", B: "B: publisher interview / own post", C: "C: secondary blog (directional)" };
       var scale = function (r) {   // our value on the genre scale: median and top 25 % marks, one hue, the text carries the meaning
@@ -388,7 +466,7 @@
     $("rpPrint").onclick = function () { window.print(); };
     var html = "", specs = [];
     for (var i = 0; i < tabs.length; i++) {
-      SPECS = []; try { var h = await RENDER[tabs[i]](); var base = specs.length; specs = specs.concat(SPECS); h = h.replace(/data-c="(\d+)"/g, function (m, k) { return 'data-c="' + (base + +k) + '"'; }); html += '<section class="rp-sec"><h2>' + tabs[i][0].toUpperCase() + tabs[i].slice(1) + "</h2>" + h + "</section>"; }
+      SPECS = []; try { var h = await RENDER[tabs[i]](); specs = specs.concat(SPECS); html += '<section class="rp-sec"><h2>' + tabs[i][0].toUpperCase() + tabs[i].slice(1) + "</h2>" + h + "</section>"; }
       catch (e) { html += '<section class="rp-sec"><h2>' + tabs[i] + "</h2>" + empty("Cannot load: " + e.message) + "</section>"; }
     }
     $("rpBody").innerHTML = html; drawCharts(specs, $("rpBody")); rv.dataset.ready = "1";
@@ -450,6 +528,11 @@
     tip.style.left = Math.max(8, x) + "px"; tip.style.top = Math.max(8, y) + "px";
   });
   document.addEventListener("touchstart", function (e) { var t = e.target && e.target.getAttribute && e.target.getAttribute("data-tip"); if (!t) tip.hidden = true; }, { passive: true });
-  document.addEventListener("visibilitychange", function () { if (!document.hidden && API && UI.tab !== "sessions") refresh(); });
+  // back on the tab: refresh only when the shown numbers are older than the tab's interval (switching tabs often made a call each time)
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden || !API) return; lastInput = Date.now();
+    var due = Date.now() - lastOk >= (UI.tab === "realtime" ? REFRESH_FAST : REFRESH_SLOW);
+    if (paused) wake(); else if (due && UI.tab !== "sessions") refresh(); else arm(UI.tab);
+  });
   var rz = 0, lastW = 0; addEventListener("resize", function () { clearTimeout(rz); rz = setTimeout(function () { var w = $("view").clientWidth; if (API && Math.abs(w - lastW) > 40) { lastW = w; drawCharts(charts[key()]); } }, 300); });
 })();

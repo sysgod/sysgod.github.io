@@ -45,6 +45,9 @@ main { padding: 12px 16px 40px; max-width: 1200px; margin: 0 auto; }
 .filters { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: end; margin-bottom: 12px; }
 .filters label { display: grid; gap: 4px; font-size: 12px; color: var(--text-secondary); }
 .filters select { min-width: 130px; max-width: 100%; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--field); color: var(--text-primary); min-height: 36px; font-size: 14px; }
+.filters input[type=date] { padding: 5px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--field); color: var(--text-primary); min-height: 36px; font-size: 14px; color-scheme: light dark; }
+.filters .range:not([hidden]) { display: contents; } .filters .rerr { align-self: center; color: var(--critical); font-size: 13px; }
+.filters .off { opacity: .45; } .filters select:disabled, .filters input:disabled { cursor: not-allowed; }
 .filters .chk { display: flex; gap: 6px; align-items: center; font-size: 14px; color: var(--text-primary); min-height: 36px; }
 .tabs { display: flex; gap: 4px; overflow-x: auto; border-bottom: 1px solid var(--line); margin-bottom: 14px; scrollbar-width: thin; }
 .tabs button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 10px 12px; color: var(--text-secondary); white-space: nowrap; min-height: 44px; }
@@ -132,3 +135,16 @@ svg.chart .hit:hover { fill: var(--grid); fill-opacity: .6; }
 .calc { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: end; margin-bottom: 10px; }
 .calc label { display: grid; gap: 4px; font-size: 12px; color: var(--text-secondary); }
 .calc input { padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--field); color: var(--text-primary); min-height: 36px; width: 130px; font: inherit; }
+/* PL-04 Realtime overview: KPIs + per-minute bars beside the world map (stacked on a phone) */
+.grid > .card.wide { grid-column: 1 / -1; }
+.rt { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 900px) { .rt { grid-template-columns: minmax(280px, 1fr) minmax(0, 2fr); align-items: start; } }
+.rt-tiles { grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr)); margin-bottom: 8px; }
+.rt-map { min-width: 0; }
+svg.chart.map { border-radius: 10px; }
+svg.chart.map .sea { fill: var(--surface-0); }
+svg.chart.map .land { fill: var(--line); stroke: none; }
+svg.chart.map .dot { fill: var(--series-1); fill-opacity: .78; stroke: var(--surface-1); animation: dotin .3s ease-out; }
+svg.chart.map .hit:hover { fill: var(--text-primary); fill-opacity: .12; }
+@keyframes dotin { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { svg.chart.map .dot { animation: none; } }
