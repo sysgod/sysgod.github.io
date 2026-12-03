@@ -138,11 +138,33 @@
   async function selectGame(game, pickVersion) {
     S.game = game; renderGames();
     var g = gameRec(); $("empty").hidden = true; $("gameView").hidden = false;
-    $("gT").textContent = g.title || g.game; $("gN").textContent = g.game;
+    $("gT").textContent = g.title || g.game; $("gN").textContent = g.game; renderFlags();
     var v = g.versions.find(function (x) { return x.version === pickVersion; }) || g.versions[g.versions.length - 1];
     if (v) await selectVersion(v.version); else { S.version = null; renderVersions(); showTab(null); }
     saveUI();
   }
+  // ---------- RC-05 game controls ----------
+  function renderFlags() {
+    var g = gameRec(), f = (g && g.flags) || { remoteOn: true, murkaTune: false };
+    $("fRemote").checked = f.remoteOn; $("fMurka").checked = f.murkaTune; $("fErr").textContent = "";
+    $("offBanner").hidden = f.remoteOn; $("gCtl").classList.toggle("off", !f.remoteOn);
+    $("fInfo").textContent = f.ts ? "последнее переключение: " + (f.author || "—") + ", " + when(f.ts) : "";
+  }
+  function flagSwitch(id, key) {
+    $(id).addEventListener("change", async function () {
+      var inp = this, want = inp.checked; $("fErr").textContent = "";
+      if (!who()) { inp.checked = !want; $("whoBox").classList.add("need"); $("fErr").textContent = "Впишите своё имя вверху страницы: оно попадёт в историю."; return; }
+      inp.disabled = true;
+      try {
+        var body = { game: S.game, author: who(), source: "web" }; body[key] = want;
+        var r = await api("POST", "flags", body), g = gameRec();
+        g.flags = { remoteOn: r.remoteOn, murkaTune: r.murkaTune, ts: r.ts, author: r.author }; renderFlags();
+        toast(key === "remoteOn" ? (want ? "Remote config включён" : "Remote config выключен: игры возьмут встроенный конфиг") : (want ? "Мурке разрешено подстраивать параметры" : "Мурка больше не меняет параметры"));
+      } catch (e) { inp.checked = !want; $("fErr").textContent = e.message; }
+      inp.disabled = false;
+    });
+  }
+  flagSwitch("fRemote", "remoteOn"); flagSwitch("fMurka", "murkaTune");
   function dk() { return S.game + "/" + S.version; }
   function D() { return S.drafts[dk()]; }
   function dirty(d) { if (!d) return false; if (d.cfg.bad || !same(d.cfg.live, d.cfg.work)) return true; for (var id in d.lv) if (lvDirty(d.lv[id])) return true; return false; }
@@ -158,6 +180,7 @@
     var sel = $("vFrom"); sel.innerHTML = "";
     g.versions.slice().reverse().forEach(function (v) { sel.appendChild(el("option", { value: v.version, text: v.version })); });
     sel.appendChild(el("option", { value: "", text: "шаблон (стартовый конфиг)" }));
+    sel.appendChild(el("option", { value: "__blank", text: "пустой конфиг { } (новая версия с другим конфигом)" }));
   }
   $("vAdd").onclick = function () { $("vForm").hidden = false; $("vName").focus(); };
   $("vCancel").onclick = function () { $("vForm").hidden = true; $("vErr").textContent = ""; };
@@ -165,7 +188,8 @@
     e.preventDefault(); $("vErr").textContent = "";
     try {
       var ver = $("vName").value.trim();
-      await api("POST", "version", { game: S.game, version: ver, from: $("vFrom").value, author: who(), source: "web" });
+      var fr = $("vFrom").value;
+      await api("POST", "version", { game: S.game, version: ver, from: fr === "__blank" ? "" : fr, blank: fr === "__blank" || undefined, author: who(), source: "web" });
       $("vForm").hidden = true; $("vName").value = ""; await loadGames(S.game, ver); toast("Версия " + ver + " создана");
     } catch (err) { $("vErr").textContent = err.message; }
   });
@@ -232,9 +256,10 @@
     inp.addEventListener("input", function () { try { commit(JSON.parse(inp.value)); inp.removeAttribute("aria-invalid"); } catch (e) { inp.setAttribute("aria-invalid", "true"); } });
     return inp;
   }
+  function tuneTag(f) { var t = f && f.tune; return t && typeof t.min === "number" ? el("span", { class: "tag tune", title: "Мурка может менять этот ключ в этих границах, шаг до " + (t.maxStepPct || "") + " %", text: "Мурка: " + t.min + ".." + t.max }) : null; }
   function labelOf(ctx, path, key) {
     var f = ctx.schemaOn ? fieldFor(ctx.d.schema.live, path) : null;
-    return el("span", { class: "k", title: (f && f.help) || path }, [el("code", { text: key }), f && f.label ? el("span", { class: "lab", text: f.label }) : null]);
+    return el("span", { class: "k", title: (f && f.help) || path }, [el("code", { text: key }), f && f.label ? el("span", { class: "lab", text: f.label }) : null, tuneTag(f)]);
   }
   function markField(ctx, row, path) {
     var cur = getPath(ctx.work(), path), old = getPath(ctx.live(), path), ch = !same(cur, old), err = ctx.schemaOn ? fieldError(ctx.d, path, cur) : null;
@@ -534,7 +559,7 @@
       $("sPub").disabled = same(d.schema.work, d.schema.live || { fields: {} });
     } else {
       JsonEd.create({ host: $("jHost"), mode: S.jMode || "tree", ids: { code: "jCfg", err: "jErr" }, get: function () { return d.cfg.work; }, set: function (v) { d.cfg.work = v; }, live: function () { return d.cfg.live; },
-        check: function (p, v) { return fieldError(d, p, v); }, onChange: updateBar, onBad: function (b) { d.cfg.bad = b; updateBar(); }, toast: toast, onMode: function (m) { S.jMode = m; } });   // the mode survives a re-render (a refused switch does not count)
+        check: function (p, v) { return fieldError(d, p, v); }, tag: function (p) { return tuneTag(fieldFor(d.schema.live, p)); }, onChange: updateBar, onBad: function (b) { d.cfg.bad = b; updateBar(); }, toast: toast, onMode: function (m) { S.jMode = m; } });   // the mode survives a re-render (a refused switch does not count)
     }
     $("jHost").dataset.loaded = S.game + "/" + S.version + "/" + doc;   // the page gate waits for this
   }

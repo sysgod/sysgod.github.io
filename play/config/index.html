@@ -41,6 +41,14 @@
     <div id="empty" class="muted pad">Выберите игру слева или создайте новую.</div>
     <div id="gameView" hidden>
       <div class="ghead"><h2 id="gT"></h2><span class="muted" id="gN"></span></div>
+      <div class="gctl card" id="gCtl">
+        <label class="ctl"><span class="sw"><input type="checkbox" id="fRemote" aria-label="Remote config включён"><span></span></span>
+          <span><b>Remote config включён</b><span class="muted">Выключите, и все версии игры возьмут свой встроенный конфиг (примерно через минуту).</span></span></label>
+        <label class="ctl"><span class="sw"><input type="checkbox" id="fMurka" aria-label="Мурка подстраивает параметры"><span></span></span>
+          <span><b>Мурка подстраивает параметры по аналитике</b><span class="muted">Только ключи с границами tune в schema.json, малыми шагами, каждое изменение в истории с причиной.</span></span></label>
+        <div class="muted" id="fInfo"></div><div class="bad" id="fErr"></div>
+      </div>
+      <div class="offbanner" id="offBanner" hidden>Remote config этой игры выключен: игроки получают встроенный конфиг сборки. Правки ниже сохраняются, но до игр не доходят, пока его не включат.</div>
       <div class="vers"><span class="muted">Версия игры:</span><span id="vList" class="chips"></span>
         <button type="button" id="vAdd" class="ghost small">+ Версия</button></div>
       <form id="vForm" class="mini inline" hidden>

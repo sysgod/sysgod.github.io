@@ -151,7 +151,7 @@
       var ts = el("select", { class: "jt", "aria-label": "тип " + dot(p), "data-jtype": dot(p) });
       TYPES.forEach(function (t) { var op = el("option", { value: t[0], text: t[1] }); if (t[0] === typeOf(v)) op.selected = true; ts.appendChild(op); });
       ts.addEventListener("change", function () { var nt = ts.value; commitStruct(function () { var par = getAt(get(), p.slice(0, -1)); par[p[p.length - 1]] = convert(par[p[p.length - 1]], nt); }); });
-      [tg, key, ts, valueEl(p, v, row), el("span", { class: "was" }), el("span", { class: "err" })].forEach(function (c) { row.appendChild(c); });
+      [tg, key, ts, valueEl(p, v, row), o.tag ? o.tag(dot(p)) : null, el("span", { class: "was" }), el("span", { class: "err" })].forEach(function (c) { if (c) row.appendChild(c); });
       row.addEventListener("click", function (e) { if (e.target.closest("input,select,label,button")) { if (!st.sel || pid(st.sel) !== pid(p)) { st.sel = p; markSel(); } return; } st.sel = p; markSel(); });
       mark(row, p);
       return row;

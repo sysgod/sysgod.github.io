@@ -489,9 +489,9 @@ P.kw = async (q, store, cc, term) => {
   if (j.error) { $('#kR').innerHTML = `<div class="note">${esc(j.error)}</div>`; return; }
   const r = j.result;
   $('#kR').innerHTML = `<div class="card" style="margin-bottom:14px"><div class="kpis">
-      <div class="kpi"><div class="k">Popularity <span class="tag" title="a 0-100 score computed from how early the store autocomplete suggests the phrase">score</span></div><div class="v">${Math.round(r.pop)}</div><div class="s">${r.suggested ? 'the store suggests it' : 'not suggested by the store'}</div></div>
-      <div class="kpi"><div class="k">Difficulty</div><div class="v">${Math.round(r.diff)}</div><div class="s">size of the top 10</div></div>
-      <div class="kpi"><div class="k">Opportunity</div><div class="v" style="color:${color(r.opp)}">${Math.round(r.opp)}</div><div class="s">popularity x (100 - difficulty)</div></div>
+      <div class="kpi"><div class="k">Store autocomplete</div><div class="v" style="font-size:20px">${sugTxt(r.sig)}</div><div class="s">${r.sig && r.sig.suggestPrefix != null ? 'the store offers it while typing' : 'players have to type it in full'}</div></div>
+      <div class="kpi"><div class="k">Top 10 with it in the title</div><div class="v">${r.sig ? r.sig.titleMatches : '-'}</div><div class="s">of the first ${r.sig ? r.sig.topN : 10} results</div></div>
+      <div class="kpi"><div class="k">Top results: median installs</div><div class="v">${r.sig && r.sig.topMedianInstalls != null ? fN(r.sig.topMedianInstalls) : '-'}</div><div class="s">${r.store === 'play' ? 'Google Play counter' + (r.sig && r.sig.top10M ? `, ${r.sig.top10M} with 10M+` : '') : 'the App Store publishes no installs'}</div></div>
       <div class="kpi"><div class="k">Apps ranking</div><div class="v">${r.results.length}</div><div class="s">${r.store === 'play' ? 'Play shows 30' : 'App Store top 200'}</div></div>
       <div class="kpi"><div class="k">Track it</div><div class="v" style="font-size:14px">${r.tracked ? '<span class="tag good">tracked</span>' : `<select id="kFor"><option value="">research (no game)</option>${CFG.apps.map(a => `<option>${esc(a.name)}</option>`).join('')}</select> <button class="btn small" id="kTr">${icon('plus')} Track</button>`}</div><div class="s">daily rank history</div></div></div></div>
     <div class="card" style="margin-bottom:14px"><div class="ch"><h3>Related searches</h3><small>store autocomplete</small></div><div class="cb chips">${r.related.map(t => `<a href="#/kw/${r.store}/${r.country}/${encodeURIComponent(t)}">${esc(t)}</a>`).join('') || '<span class="dim">none</span>'}</div></div>
@@ -512,10 +512,10 @@ P.kwx = async () => {
   let st = S.store; onSeg('xSt', v => { st = v; });
   const draw = R => table($('#xT'), R.rows, [
     { k: 'term', t: 'Keyword', f: x => `<a href="#/kw/${st}/${$('#xC').value}/${encodeURIComponent(x.term)}"><b>${esc(x.term)}</b></a>${x.error ? ` <span class="down">${esc(x.error)}</span>` : ''}` },
-    { k: 'pop', t: 'Popularity', num: 1, f: x => meter(x.pop) }, { k: 'diff', t: 'Difficulty', num: 1, f: x => meter(x.diff, 1) }, { k: 'opp', t: 'Opportunity', num: 1, f: x => meter(x.opp) }, { k: 'results', t: 'Results', num: 1 },
+    ...kwSigCols(), { k: 'results', t: 'Results', num: 1 },
     { k: 'top3', t: 'Top 3', f: x => `<div style="display:flex;gap:4px">${(x.top3 || []).map(t => `<span title="${esc(t.title)}">${appImg(t.icon, 'ic')}</span>`).join('')}</div>`, v: x => (x.top3 || []).map(t => t.title).join(' | ') },
     { k: 'tr', t: '', f: x => x.tracked ? '<span class="tag good">tracked</span>' : `<button class="btn ghost small trk" data-t="${esc(x.term)}">${icon('plus')} Track</button>`, v: x => x.tracked ? 1 : 0 },
-  ], { name: 'explorer', sort: 'opp', after: el => $$('.trk', el).forEach(b => b.onclick = async () => { await post('keyword', { store: st, country: $('#xC').value, term: b.dataset.t, app: null }); b.outerHTML = '<span class="tag good">tracked</span>'; }) });
+  ], { name: 'explorer', sort: 'sugg', after: el => $$('.trk', el).forEach(b => b.onclick = async () => { await post('keyword', { store: st, country: $('#xC').value, term: b.dataset.t, app: null }); b.outerHTML = '<span class="tag good">tracked</span>'; }) });
   $('#xGo').onclick = async () => {
     const seed = $('#xS').value.trim(); if (!seed) return; $('#xGo').disabled = true;
     const { job: id } = await post('explore', { seed, store: st, country: $('#xC').value, deep: $('#xD').checked, max: $('#xM').value });
@@ -531,9 +531,9 @@ P.kwt = async () => {
   table($('#tT'), r, [{ k: 'term', t: 'Keyword', f: x => `<a href="#/kw/${x.store}/${x.country}/${encodeURIComponent(x.term)}"><b>${esc(x.term)}</b></a>` }, { k: 'store', t: 'Store', f: x => x.store === 'play' ? 'Google Play' : 'App Store' },
     { k: 'country', t: 'Country', f: x => x.country.toUpperCase() }, { k: 'game', t: 'For', f: x => x.game ? `<span class="tag acc">${esc(x.game)}</span>` : '<span class="tag">research</span>' },
     { k: 'ourRank', t: 'Our rank', num: 1, f: x => x.ourRank == null ? '-' : x.ourRank ? `<b>#${x.ourRank}</b>` : '<span class="dim">&gt;30</span>', v: x => x.ourRank == null ? null : x.ourRank || 99 },
-    { k: 'pop', t: 'Popularity', num: 1, f: x => meter(x.pop) }, { k: 'diff', t: 'Difficulty', num: 1, f: x => meter(x.diff, 1) }, { k: 'opp', t: 'Opportunity', num: 1, f: x => meter(x.opp) },
+    ...kwSigCols(),
     { k: 'leader', t: 'Ranked #1', f: x => x.leader ? `<a href="${gLink(x.store, x.leader.appId)}">${esc(x.leader.title)}</a>` : '-', v: x => x.leader && x.leader.title }, { k: 'day', t: 'Updated' }],
-    { name: 'tracked_keywords', sort: 'opp' });
+    { name: 'tracked_keywords', sort: 'sugg' });
 };
 
 // ---------- our games (SL-01) ----------
@@ -563,10 +563,10 @@ P.aso = async () => {
     { k: 'rank', t: 'Rank', num: 1, f: x => !x.ours ? '<span class="dim">no app</span>' : x.rank == null ? '<span class="dim">next run</span>' : x.rank ? `<b>#${x.rank}</b>` : '<span class="dim">&gt;30</span>', v: x => x.rank == null ? null : x.rank || 99 },
     { k: 'chg', t: '7 d', num: 1, f: x => x.rank == null || x.rank7 == null ? '<span class="dim">-</span>' : (x.rank7 || 99) > (x.rank || 99) ? `<span class="up">${icon('up')} ${(x.rank7 || 99) - (x.rank || 99)}</span>` : (x.rank7 || 99) < (x.rank || 99) ? `<span class="down">${icon('down')} ${(x.rank || 99) - (x.rank7 || 99)}</span>` : '=', v: x => x.rank7 == null ? null : (x.rank7 || 99) - (x.rank || 99) },
     { k: 'trend', t: 'Trend', f: x => spark(x.history.map(h => h.rank), true), v: x => x.history.length },
-    { k: 'pop', t: 'Popularity', num: 1, f: x => meter(x.pop) }, { k: 'diff', t: 'Difficulty', num: 1, f: x => meter(x.diff, 1) }, { k: 'opp', t: 'Opportunity', num: 1, f: x => meter(x.opp) },
+    ...kwSigCols(),
     { k: 'top3', t: 'Top 3', f: x => `<div style="display:flex;gap:4px">${x.top3.map(t => `<a href="${gLink(x.store, t.appId)}" title="${esc(t.title)}">${appImg(t.icon, 'ic')}</a>`).join('')}</div>`, v: x => x.top3.map(t => t.title).join(' | ') },
     { k: 'x', t: '', f: x => `<button class="btn ghost small del" data-c="${x.country}" data-t="${esc(x.term)}" title="stop tracking">${icon('x')}</button>`, v: () => '' }],
-    { name: 'aso_' + S.game, sort: 'opp', tools: `<input type="text" id="aN" placeholder="add keyword" style="width:200px"><select id="aC">${countries.map(c => `<option value="${c}">${c.toUpperCase()}</option>`).join('')}</select><button class="btn small" id="aAdd">${icon('plus')} Track</button>`,
+    { name: 'aso_' + S.game, sort: 'sugg', tools: `<input type="text" id="aN" placeholder="add keyword" style="width:200px"><select id="aC">${countries.map(c => `<option value="${c}">${c.toUpperCase()}</option>`).join('')}</select><button class="btn small" id="aAdd">${icon('plus')} Track</button>`,
       after: el => $$('.del', el).forEach(b => b.onclick = async () => { await post('unkeyword', { store: S.store, country: b.dataset.c, term: b.dataset.t }); P.aso(); }) });
   $('#aAdd').onclick = async () => { const t = $('#aN').value.trim(); if (!t) return; await post('keyword', { store: S.store, country: $('#aC').value, term: t, app: S.game }); P.aso(); };
 };
@@ -741,6 +741,17 @@ P.articles = async (q, id) => {
   await aiBox($('#arBox'), 'article', () => ({ brief: $('#arB').value, country: $('#arC').value, genre: $('#arG').value, length: fmt, store: S.store, model }), a => { setTimeout(() => bindArticle($('#arBox'), a), 0); return articleView(a); });
 };
 
+
+// SL-06 (owner 2026-12-03 "keywords also should be a real data"): what the store itself shows, no 0-100 score on screen.
+// Autocomplete = after how many typed letters the store offers the phrase, and its place in that list; the top results = Play's own install counter.
+const sugTxt = g => !g ? '<span class="dim">-</span>' : g.suggestPrefix == null ? '<span class="dim" title="the store autocomplete did not offer this phrase">not offered</span>'
+  : `<span title="typed &quot;${esc(g.suggestPrefix)}&quot; (${g.typed} of ${g.termLen} letters): offered as suggestion #${g.suggestPos}">after ${g.typed} letters · #${g.suggestPos}</span>`;
+const sugSort = g => !g || g.suggestPrefix == null ? 999 : g.typed * 10 + g.suggestPos;
+function kwSigCols() {
+  return [{ k: 'sugg', t: 'Store autocomplete', num: 1, f: x => sugTxt(x.sig), v: x => -sugSort(x.sig) },
+    { k: 'titles', t: 'Top 10 with it in the title', num: 1, f: x => x.sig ? `${x.sig.titleMatches} <span class="dim">of ${x.sig.topN}</span>` : '-', v: x => x.sig ? x.sig.titleMatches : -1 },
+    { k: 'topinst', t: 'Top results: median installs', num: 1, f: x => x.sig && x.sig.topMedianInstalls != null ? fN(x.sig.topMedianInstalls) + (x.sig.top10M ? ` <span class="dim">${x.sig.top10M} with 10M+</span>` : '') : '<span class="dim">' + (S.store === 'apple' ? 'not published' : '-') + '</span>', v: x => x.sig ? x.sig.topMedianInstalls ?? -1 : -1 }];
+}
 // ---------- status, search, router ----------
 async function status() {
   try {
