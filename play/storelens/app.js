@@ -8,6 +8,8 @@ const $ = (s, el = document) => el.querySelector(s), $$ = (s, el = document) => 
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 // SL-06: on the team page (window.SL = {api, key} from storelens/key.bin) every call goes to the relay Worker; a GET that is not in the
 // snapshot comes back {pending: id} and is answered by the studio PC within seconds; a POST is an ask (job routes keep their job id).
+// a store icon that fails to load (Google's CDN answers some with ORB / SSL errors) is hidden, never shown broken (SL-06 team page test)
+document.addEventListener('error', e => { const t = e.target; if (t && t.tagName === 'IMG' && !t.dataset.keep) t.style.visibility = 'hidden'; }, true);
 const SL = window.SL || null, ASYNC_POST = new Set(['ai', 'gamereviews', 'kwlookup', 'explore', 'gapcheck', 'crawlpublisher']);
 const sfetch = (p, o = {}) => SL ? fetch(SL.api + p, { ...o, headers: { ...(o.headers || {}), 'X-SL-Read': SL.key } }) : fetch(p, o);
 const fileUrl = p => SL ? `${SL.api}/files/${p.replace(/^\//, '')}?k=${encodeURIComponent(SL.key)}` : '/' + p.replace(/^\//, '');
@@ -178,7 +180,7 @@ P.home = async () => {
         <div class="card"><div class="ch"><h3>Rising mechanics</h3><small>${esc(t.before ? `${t.before} -> ${t.day}` : "in today's charts")}</small><span class="sp"></span><a href="#/trends">All trends</a></div><div class="cb">
           <table><tbody>${(t.mechanics || []).slice(0, 7).map(m => `<tr><td><b>${esc(m.topic)}</b></td><td class="num">${m.games} games</td><td class="num">best #${m.bestRank}</td><td class="num">${m.deltaGames == null ? '' : m.deltaGames > 0 ? `<span class="up">+${m.deltaGames}</span>` : m.deltaGames}</td></tr>`).join('')}</tbody></table></div></div>
         <div class="card"><div class="ch"><h3>Category opportunity</h3><small>${S.country.toUpperCase()}</small><span class="sp"></span><a href="#/opp">All categories</a></div><div class="cb">
-          <table><tbody>${(o.rows || []).slice(0, 6).map(r => `<tr><td><b>${gName(r.cat)}</b></td><td>${verdictTag(r.verdict)}</td><td class="num">${meter(r.score)}</td><td class="num">${fN(r.prize)} <span class="dim">installs/day</span></td></tr>`).join('')}</tbody></table></div></div>
+          <table><tbody>${(o.rows || []).slice(0, 6).map(r => `<tr><td><b>${gName(r.cat)}</b></td><td>${verdictTag(r.verdict)}</td><td class="num">${meter(r.score)}</td><td class="num">${fN(r.prize)} <span class="dim">median installs</span></td></tr>`).join('')}</tbody></table></div></div>
       </div></div>
     <div class="card" style="margin-top:14px"><div class="ch"><h3>New releases scaling</h3><small>last 30 days, by installs per day</small><span class="sp"></span><a href="#/newrel">All new releases</a></div><div id="hN"></div></div>`;
   $('#hkGo').onclick = () => { const v = $('#hk').value.trim(); if (v) location.hash = `#/kw/${S.store}/${S.country}/${encodeURIComponent(v)}`; };
@@ -294,7 +296,7 @@ P.pubs = async () => {
     table($('#pT'), r.rows, [
       { k: 'developer', t: 'Publisher', f: x => `<a href="#/pub/${S.store}/${encodeURIComponent(x.developer)}"><b>${esc(x.developer)}</b></a>${x.hitFactory ? ' <span class="tag hf">hit factory</span>' : ''}` },
       { k: 'games', t: 'Games', num: 1 }, { k: 'new7', t: 'New 7 d', num: 1 }, { k: 'installs', t: 'Installs', num: 1, f: x => fN(x.installs) }, { k: 'ipd', t: 'Installs / day', num: 1, f: x => fN(x.ipd) },
-      { k: 'grossingGames', t: 'Games in a grossing chart', num: 1 }, { k: 'bestGross', t: 'Best grossing rank', num: 1, f: x => x.bestGross ? '#' + x.bestGross : '-', v: x => x.bestGross == null ? null : -x.bestGross }, { k: 'big', t: 'Games 10M+', num: 1 },
+      { k: 'pubrev', t: 'Published revenue', num: 1, f: x => revCell(x.publishedRevenue), v: x => x.publishedRevenue && x.publishedRevenue.length ? x.publishedRevenue[0].value : -1 }, { k: 'grossingGames', t: 'Games in a grossing chart', num: 1 }, { k: 'bestGross', t: 'Best grossing rank', num: 1, f: x => x.bestGross ? '#' + x.bestGross : '-', v: x => x.bestGross == null ? null : -x.bestGross }, { k: 'big', t: 'Games 10M+', num: 1 },
       { k: 'top', t: 'Top game', f: x => x.top ? `<a href="${gLink(S.store, x.top.appId)}">${esc(x.top.title)}</a>` : '', v: x => x.top && x.top.title },
     ], { name: 'publishers', sort: 'ipd' });
   };
@@ -339,6 +341,7 @@ P.game = async (q, store, id) => {
       <div class="card"><div class="ch"><h3>Market performance</h3><small>store data</small></div><div class="kpis">
         <div class="kpi"><div class="k">Total installs</div><div class="v">${store === 'play' ? fN(g.installs) : '<span class="dim" style="font-size:15px">not published</span>'}</div><div class="s">${store === 'play' ? 'Google Play counter' : 'the App Store publishes no installs'}</div></div>
         <div class="kpi"><div class="k">Installs / day</div><div class="v">${ipdCell(g)}</div><div class="s">${g.accel != null ? `acceleration ${fD(g.accel, 2)}x` : num(g.ipd) != null ? 'between the last two crawls' : 'Play counter on two crawl days'}</div></div>
+        <div class="kpi"><div class="k">Revenue (published)</div><div class="v" style="font-size:15px">${g.publishedRevenue && g.publishedRevenue.game.length ? revLine(g.publishedRevenue.game[0]) : g.publishedRevenue && g.publishedRevenue.company.length ? `<span class="dim">this game: not published</span><div class="s">company: ${revLine(g.publishedRevenue.company[0])}</div>` : '<span class="dim">not published</span>'}</div><div class="s">only what the company itself reports</div></div>
         <div class="kpi"><div class="k">Best top-grossing rank</div><div class="v">${g.grossBest ? '#' + g.grossBest.rank : '-'}</div><div class="s">${g.grossBest ? `${g.grossBest.country.toUpperCase()} · ${g.grossBest.chart.endsWith('/GAME') ? 'all games' : gName(g.grossBest.chart.split('/')[1])}` : 'not in a tracked grossing chart'}</div></div>
         <div class="kpi"><div class="k">Best top-free rank</div><div class="v">${g.freeBest ? '#' + g.freeBest.rank : '-'}</div><div class="s">${g.freeBest ? `${g.freeBest.country.toUpperCase()} · ${g.freeBest.chart.endsWith('/GAME') ? 'all games' : gName(g.freeBest.chart.split('/')[1])}` : 'not in a tracked free chart'}</div></div></div></div>
       <div class="card"><div class="ch"><h3>Player signals</h3><small>this game's own store ratings and reviews</small></div><div class="kpis">
@@ -752,6 +755,10 @@ function kwSigCols() {
     { k: 'titles', t: 'Top 10 with it in the title', num: 1, f: x => x.sig ? `${x.sig.titleMatches} <span class="dim">of ${x.sig.topN}</span>` : '-', v: x => x.sig ? x.sig.titleMatches : -1 },
     { k: 'topinst', t: 'Top results: median installs', num: 1, f: x => x.sig && x.sig.topMedianInstalls != null ? fN(x.sig.topMedianInstalls) + (x.sig.top10M ? ` <span class="dim">${x.sig.top10M} with 10M+</span>` : '') : '<span class="dim">' + (S.store === 'apple' ? 'not published' : '-') + '</span>', v: x => x.sig ? x.sig.topMedianInstalls ?? -1 : -1 }];
 }
+// SL-06 published revenue: a company's / game's own published number with its period and source link, else "not published"
+const revMoney = (v, cur) => (cur === 'EUR' ? '€' : cur === 'USD' ? '$' : cur + ' ') + (v >= 1e9 ? (v / 1e9).toFixed(2) + 'B' : (v / 1e6).toFixed(1) + 'M');
+const revLine = r => `<b>${revMoney(r.value, r.currency)}</b> <span class="dim">${esc(r.period)} · ${esc(r.basis)}</span> <a href="${esc(r.url)}" target="_blank" rel="noopener" title="${esc(r.quote)}">${esc(r.source)}</a>`;
+const revCell = list => list && list.length ? `${revMoney(list[0].value, list[0].currency)} <span class="dim">${esc(list[0].period)}</span>` : '<span class="dim">not published</span>';
 // ---------- status, search, router ----------
 async function status() {
   try {
