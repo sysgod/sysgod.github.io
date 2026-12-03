@@ -51,6 +51,7 @@
       <div class="offbanner" id="offBanner" hidden>Remote config этой игры выключен: игроки получают встроенный конфиг сборки. Правки ниже сохраняются, но до игр не доходят, пока его не включат.</div>
       <div class="vers"><span class="muted">Версия игры:</span><span id="vList" class="chips"></span>
         <button type="button" id="vAdd" class="ghost small">+ Версия</button></div>
+      <div id="vStatus" class="vstatus" hidden></div>
       <form id="vForm" class="mini inline" hidden>
         <input id="vName" class="field" placeholder="например 1.0.4" required>
         <label class="muted">копия из <select id="vFrom" class="field"></select></label>
@@ -99,7 +100,7 @@
   <div class="box"><h2 id="mT">Проверка перед публикацией</h2><div id="mBody"></div>
     <label class="note">Что и зачем меняем <textarea id="mNote" class="field" rows="2" placeholder="например: снизили награду за уровень 5"></textarea></label>
     <div class="bad" id="mErr"></div>
-    <div class="row end"><button type="button" class="ghost" id="mBack">Назад</button><button type="button" class="primary" id="mGo">Опубликовать в игры</button></div>
+    <div class="row end"><button type="button" class="ghost" id="mBack">Назад</button><button type="button" class="primary" id="mGo">Отправить на проверку</button></div>
   </div>
 </div>
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>

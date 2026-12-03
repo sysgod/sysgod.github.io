@@ -173,8 +173,9 @@
     var g = gameRec(), box = $("vList"); box.innerHTML = "";
     g.versions.forEach(function (v) {
       var d = S.drafts[S.game + "/" + v.version];
-      box.appendChild(el("button", { type: "button", class: "chip", "aria-pressed": v.version === S.version ? "true" : "false", "data-version": v.version, title: v.last ? "последняя правка: " + v.last.author + ", " + when(v.last.ts) : "", onclick: function () { selectVersion(v.version); } },
-        [v.version, dirty(d) ? el("span", { class: "dot", title: "есть неопубликованные правки" }) : null]));
+      var vs = (v.verify && v.verify.state) || "empty";
+      box.appendChild(el("button", { type: "button", class: "chip", "aria-pressed": v.version === S.version ? "true" : "false", "data-version": v.version, "data-state": vs, title: (VSTATE[vs] || "") + (v.last ? " · последняя правка: " + v.last.author + ", " + when(v.last.ts) : ""), onclick: function () { selectVersion(v.version); } },
+        [el("span", { class: "vdot " + vs, "aria-hidden": "true" }), v.version, dirty(d) ? el("span", { class: "dot", title: "есть неопубликованные правки" }) : null]));
     });
     if (!g.versions.length) box.appendChild(el("span", { class: "muted", text: "версий нет" }));
     var sel = $("vFrom"); sel.innerHTML = "";
@@ -215,7 +216,31 @@
       sortLevels(S.drafts[key]);
     }
     if (S.game !== game || S.version !== ver) return;   // the user moved on while this loaded
-    S.lvlSel = null; showTab(UI.tab && S.tab === "cfg" ? UI.tab : S.tab); UI.tab = null; saveUI();
+    S.lvlSel = null; renderVStatus(); showTab(UI.tab && S.tab === "cfg" ? UI.tab : S.tab); UI.tab = null; saveUI();
+  }
+  // ---------- RC-07 test status of the shown version (from the games list: no extra server call; the run table loads on click) ----------
+  var VSTATE = { live: "зелёный: в играх", candidate: "на проверке: ждёт тестов игры", red: "красный: тесты игры не прошли", empty: "пусто" };
+  function renderVStatus() {
+    var g = gameRec(), v = g && g.versions.find(function (x) { return x.version === S.version; }), box = $("vStatus");
+    if (!v) { box.hidden = true; return; }
+    var st = (v.verify && v.verify.state) || "empty", vf = v.verify || {}; box.hidden = false; box.className = "vstatus " + st; box.innerHTML = "";
+    var line = el("div", { class: "row" }, [el("span", { class: "vdot " + st }), el("b", { text: VSTATE[st] || st })]);
+    if (st === "live") line.appendChild(el("span", { class: "muted", text: "проверил " + (vf.runner || "—") + (vf.liveTs ? ", " + when(vf.liveTs) : "") }));
+    if (st === "candidate") line.appendChild(el("span", { class: "muted", text: (vf.liveSnap ? "игры пока получают прошлый зелёный снимок. " : "игры получают встроенный конфиг сборки. ") + "Мурка запустит тесты игры на студийном ПК (до 10 мин) или: node Tools/RemoteConfig/rc.mjs verify " + S.game + " " + S.version }));
+    if (st === "red") line.appendChild(el("span", { class: "muted", text: "провалы: " + ((vf.lastRun && vf.lastRun.fails) || []).join(", ") + (vf.liveSnap ? ". Игры получают прошлый зелёный снимок." : ". Игры получают встроенный конфиг сборки.") }));
+    if (vf.lastRun || vf.liveSnap) line.appendChild(el("button", { type: "button", class: "ghost small", id: "vRuns", onclick: loadRuns }, ["Прогоны тестов"]));
+    box.appendChild(line); box.appendChild(el("div", { id: "vRunsBox" }));
+  }
+  async function loadRuns() {
+    var box = $("vRunsBox"); box.innerHTML = "<div class='muted'>загрузка…</div>";
+    try {
+      var runs = (await api("GET", "runs?" + q({ game: S.game, version: S.version, limit: 5 }))).runs, tb = el("tbody");
+      runs.forEach(function (r) { r.results.forEach(function (x, i) {
+        tb.appendChild(el("tr", { class: x.ok ? "" : "bad" }, [el("td", { text: i ? "" : when(r.ts) + (r.promoted ? " → в играх" : "") }), el("td", { text: x.name }), el("td", { text: x.ok ? "PASS" : "FAIL" }), el("td", { text: x.sec + " с" }), el("td", {}, [x.ok || !x.out ? null : el("pre", { class: "snip", text: x.out.slice(-1200) })])]));
+      }); });
+      box.innerHTML = ""; box.appendChild(el("table", { class: "h runs" }, [el("thead", {}, [el("tr", {}, ["Когда", "Тест", "Итог", "Время", "Вывод"].map(function (t) { return el("th", { text: t }); }))]), tb]));
+      if (!runs.length) box.appendChild(el("div", { class: "muted", text: "прогонов ещё нет" }));
+    } catch (e) { box.textContent = e.message; }
   }
   function sortLevels(d) { d.levels.sort(function (a, b) { var x = +a, y = +b; return isFinite(x) && isFinite(y) ? x - y : String(a).localeCompare(String(b)); }); }
 
@@ -434,7 +459,7 @@
       c.rec.live = clone(c.rec.work); c.rec.rev = r.rev; c.rec.by = who(); c.rec.ts = r.ts;
       if (c.kind === "level" && D().levels.indexOf(c.id) < 0) { D().levels.push(c.id); sortLevels(D()); }
       $("modal").hidden = true; $("mNote").value = ""; pending = null; showTab(S.tab);
-      toast("Опубликовано: ревизия " + r.rev + ". Игры этой версии получат её при следующем запуске (до минуты кэша).");
+      toast("Отправлено на проверку: ревизия " + r.rev + ". В игры попадёт, когда тесты игры пройдут зелёными (Мурка запускает их на студийном ПК).");
       refreshGamesQuiet();
     } catch (e) {
       if (e.status === 409) return showConflict(c, e.body && e.body.head);
@@ -456,7 +481,7 @@
     c.rec.live = live; c.rec.rev = h.rev; c.rec.work = work; c.rec.by = h.author; c.rec.ts = h.ts;
     showTab(S.tab); openReview(c);
   }
-  async function refreshGamesQuiet() { try { S.games = (await api("GET", "games")).games.filter(function (g) { return g.game !== "SmokeTest"; }); renderGames(); renderVersions(); } catch (e) { } }
+  async function refreshGamesQuiet() { try { S.games = (await api("GET", "games")).games.filter(function (g) { return g.game !== "SmokeTest"; }); renderGames(); renderVersions(); renderVStatus(); } catch (e) { } }
 
   // ---------- levels ----------
   function renderLevels() { renderLevelList(); renderLevel(); }
@@ -544,7 +569,7 @@
         var d = D(), v = JSON.parse(a.body), rec = p === "config.json" ? d.cfg : p === "schema.json" ? null : d.lv[p.slice(7, -5)];
         if (p === "schema.json") { if (same(d.schema.work, d.schema.live || { fields: {} })) d.schema.work = clone(v); d.schema.live = v; d.schema.rev = res.rev; }
         else if (rec) { var dirtyNow = !same(rec.live, rec.work); rec.live = v; rec.rev = res.rev; if (!dirtyNow) rec.work = clone(v); }
-        toast("Откат выполнен: новая ревизия " + res.rev); loadHistory(); refreshGamesQuiet();
+        toast("Откат записан: ревизия " + res.rev + ". В игры попадёт после зелёных тестов игры (аварийно: выключите Remote config игры)."); loadHistory(); refreshGamesQuiet();
       } catch (e) { toast(e.status === 409 ? "Документ уже изменили: обновите историю" : e.message, true); }
     } }, ["Откатить к r" + r.rev])]));
     view.appendChild(card);

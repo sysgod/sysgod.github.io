@@ -365,7 +365,9 @@ P.game = async (q, store, id) => {
         <div class="card"><div class="ch"><h3>Performance</h3><span class="sp"></span>${seg('gP', [['inst', store === 'play' ? 'Installs' : 'Ratings'], ['rank', 'Best chart rank']], 'inst')}</div><div class="cb" id="gChart"></div></div>
         <div class="card"><div class="ch"><h3>Charts today</h3><small>${g.charts.length} chart positions</small></div><div id="gCh"></div></div>
         <div class="card"><div class="ch"><h3>Newest reviews</h3><small>${g.reviews ? `${g.reviews.n} reviews, ${esc(g.reviews.from)} to ${esc(g.reviews.to)}` : 'this game\'s own reviews from the store'}</small><span class="sp"></span><button class="btn ghost small" id="gR">${g.reviews ? 'Refresh' : 'Read newest reviews'}</button></div><div class="cb" id="gRv">${reviewsBlock(g.reviews)}</div></div>
-        <div class="card"><div class="ch"><h3>User acquisition cost (CPI)</h3><small>${g.cpi.genre ? `published quarterly benchmark for ${esc(gName(g.genre))}, not live` : `no published benchmark for ${esc(gName(g.genre))}`}</small><span class="sp"></span><a href="#/cpi">All CPI benchmarks</a></div><div id="gCpi"></div></div>
+        <div class="card"><div class="ch"><h3>User acquisition cost (CPI)</h3><small>real CPI only</small></div><div class="cb">${(() => { const ours = (g.cpi.studio || []).filter(x => x.appId === g.appId || (x.game && g.title && g.title.toLowerCase().includes(x.game.toLowerCase())));
+          return ours.length ? ours.map(x => `<div><b>$${x.cpi.toFixed(2)}</b> ${esc(x.country.toUpperCase())} ${esc(x.platform)} <span class="dim">our campaign · ${esc((g.cpi.sources[x.source] || {}).period || '')}</span></div>`).join('')
+            : '<span class="dim">not published: only the company that buys the installs knows its CPI. StoreLens shows CPI only from our own campaigns.</span>'; })()}</div></div>
         <div class="card"><div class="ch"><h3>About</h3></div><div class="cb"><p style="margin:0 0 8px"><b>${esc(g.summary || '')}</b></p><p class="dim" style="white-space:pre-wrap;margin:0">${esc(g.description || '')}</p></div></div>
         <div class="card"><div class="ch"><h3>More from ${esc(g.developer || 'this publisher')}</h3></div><div class="cb" style="display:flex;gap:10px;flex-wrap:wrap">${g.devGames.map(x => `<a href="${gLink(store, x.app_id)}" title="${esc(x.title)}" style="width:76px;text-align:center;font-size:11px;color:var(--text)">${appImg(x.icon).replace('<img ', '<img style="width:48px;height:48px;border-radius:11px;background:#eef0f3" ')}<br>${esc((x.title || '').slice(0, 18))}</a>`).join('') || '<span class="dim">none in the catalog yet</span>'}</div></div>
       </div></div>`;
@@ -375,7 +377,6 @@ P.game = async (q, store, id) => {
   onSeg('gP', drawC); drawC('inst');
   table($('#gCh'), g.charts, [{ k: 'country', t: 'Country', f: x => x.country.toUpperCase() }, { k: 'chart', t: 'Chart', f: x => `${x.chart.startsWith('GROSSING') ? 'Top grossing' : 'Top free'} · ${gName(x.chart.split('/')[1])}` }, { k: 'rank', t: 'Rank', num: 1, f: x => '#' + x.rank }],
     { name: 'game_charts', sort: 'rank', dir: 1, page: 20, empty: 'Not in a tracked chart today.' });
-  cpiTable($('#gCpi'), g.cpi, g.charts.map(c => c.country));
   $('#gR').onclick = async () => { $('#gR').disabled = true; $('#gRv').innerHTML = '<div class="prog"><i style="width:40%"></i></div>'; const { job: jid } = await post('gamereviews', { store, id, country: (g.freeBest || {}).country || 'us' }); await job(jid); route(); };
   $('#gF').onclick = async () => { await post('follow', { kind: 'app', store, id, off: g.followed }); route(); };
   $('#gB').onclick = () => ideaBrief({ genre: g.genre || 'GAME_PUZZLE', id, country: S.country });
@@ -421,49 +422,15 @@ function cpiTable(el, c, highlight = []) {
 
 P.cpi = async () => {
   const r = await api('cpi');
-  const src = r.sources.appsflyer_q3_2026, st = { genre: 'GAME_PUZZLE', platform: 'android' };
-  const covered = r.coverage.filter(c => c.countries), missing = r.coverage.filter(c => !c.countries);
-  view().innerHTML = ph('CPI', `What an install costs to buy. Genre and game type are separate: a genre is what the game is (Puzzle, Racing...), a game type is the business model (hyper-casual, hybrid-casual, casual F2P, midcore).`) +
+  // owner 2026-12-03: "we cant use data from articles for cpi analisis", "only real info for each game": CPI = what we measured in our own campaigns
+  view().innerHTML = ph('CPI', 'What an install really cost: only CPIs measured in our own campaigns. Market CPIs copied from reports and blog posts are not used.') +
     `<div class="card" style="margin-bottom:14px"><div class="kpis">
-      <div class="kpi"><div class="k">Live CPI (Meta forecast)</div><div class="v" style="font-size:16px">${esc(r.live.status)}</div><div class="s">${r.live.connected ? `at $${r.live.budgetUsd}/day, Android` : 'setup: README "Live CPI"'}</div></div>
-      <div class="kpi"><div class="k">Genres with a published benchmark</div><div class="v">${covered.length} <span class="dim" style="font-size:15px">of ${r.coverage.length}</span></div><div class="s">${esc(src.name)}, ${esc(src.period)}</div></div>
-      <div class="kpi"><div class="k">Genres with no data</div><div class="v">${missing.length}</div><div class="s">${esc(missing.map(m => gName(m.playGenre)).join(', '))}</div></div>
-      <div class="kpi"><div class="k">Our measured CPIs</div><div class="v">${r.studio.length}</div><div class="s">studio UA tests</div></div></div></div>
-    <div class="note">Live = Meta's own install forecast for that genre audience and country, read daily (no money spent). Snapshot = the published quarterly table (${esc(src.period)}, published ${esc(src.published)}), kept for comparison.</div>
-    <div class="bar"><span class="lbl">Genre</span>${seg('cG', r.playGenres.map(g => [g, gName(g)]), st.genre)}<span class="lbl">Platform</span>${seg('cPl', [['android', 'Android'], ['ios', 'iOS']], st.platform)}</div>
-    <div class="grid g2"><div id="cT"></div><div><div class="card" style="margin-bottom:14px"><div class="ch"><h3>All genres in <span id="cCc">US</span></h3><span class="sp"></span>${countrySel('cCs', 'us')}</div><div id="cG2"></div></div>
-    <div class="card" style="margin-bottom:14px"><div class="ch"><h3>By game type</h3><small>business model, not a genre</small></div><div id="cTy"></div></div>
-    <div class="card"><div class="ch"><h3>Our own measured CPIs</h3><small>studio UA tests</small></div><div id="cS"></div></div></div></div>
-    <div class="card" style="margin-top:14px"><div class="ch"><h3>Other published CPI</h3><small>other reports with other scopes (worldwide, all platforms combined, sub-genres, country tiers): shown as published, never mixed into the table above</small></div><div id="cO"></div></div>`;
-  const drawT = () => {
-    const snapRows = r.benchmarks.filter(b => b.axis === 'genre' && b.playGenre === st.genre && b.platform === st.platform);
-    const liveRows = r.live.rows.filter(x => x.genre === st.genre && x.platform === st.platform);
-    const ccs = [...new Set([...snapRows.map(x => x.country), ...liveRows.map(x => x.country)])];
-    const rows = ccs.map(cc => ({ country: cc, cpi: (snapRows.find(x => x.country === cc) || {}).cpi ?? null, live: liveRows.find(x => x.country === cc) || null }));
-    const mx = Math.max(...rows.map(x => Math.max(x.cpi || 0, (x.live && x.live.cpi) || 0)), 1);
-    const bar = (v, c) => v == null ? '<span class="dim">no data</span>' : `<span class="mbar"><i style="width:110px"><b style="width:${100 * v / mx}%;background:${c}"></b></i>$${v.toFixed(2)}</span>`;
-    table($('#cT'), rows, [{ k: 'country', t: 'Country', f: x => `<b>${x.country.toUpperCase()}</b>` },
-      { k: 'live', t: `Live (Meta ${r.live.day || '-'})`, num: 1, f: x => x.live ? (x.live.cpi != null ? bar(x.live.cpi, 'var(--good)') : `<span class="dim">${esc(x.live.status)}</span>`) : `<span class="dim">${r.live.day ? '-' : 'not connected'}</span>`, v: x => x.live && x.live.cpi },
-      { k: 'cpi', t: `Snapshot (${src.period})`, num: 1, f: x => bar(x.cpi, 'var(--acc)') }],
-      { name: `cpi_${st.genre}_${st.platform}`, sort: r.live.day ? 'live' : 'cpi', page: 50, empty: `No ${st.platform === 'ios' ? 'iOS' : 'Android'} CPI for ${gName(st.genre)} yet: no published value${r.live.day ? ' and no Meta forecast' : ', and live CPI is not connected'}.`, tools: `<span class="dim">Live = Meta delivery estimate at $${r.live.budgetUsd}/day · Snapshot = ${esc(src.name)} · USD</span>` });
-  };
-  const drawG = () => {
-    const cc = $('#cCs').value; $('#cCc').textContent = cc.toUpperCase();
-    const val = (g, p) => (r.benchmarks.find(b => b.axis === 'genre' && b.playGenre === g && b.country === cc && b.platform === p) || {}).cpi ?? null;
-    table($('#cG2'), r.playGenres.map(g => ({ genre: g, android: val(g, 'android'), ios: val(g, 'ios') })), [{ k: 'genre', t: 'Genre', f: x => gName(x.genre) }, { k: 'android', t: 'Android', num: 1, f: x => x.android == null ? '<span class="dim">no data</span>' : '$' + x.android.toFixed(2) }, { k: 'ios', t: 'iOS', num: 1, f: x => x.ios == null ? '<span class="dim">no data</span>' : '$' + x.ios.toFixed(2) }], { name: 'cpi_country_' + cc, sort: 'android', page: 20 });
-    const ty = r.benchmarks.filter(b => b.axis === 'type' && b.country === cc), types = r.gameTypes.map(t => ({ type: t, android: (ty.find(b => b.gameType === t && b.platform === 'android') || {}).cpi ?? null, ios: (ty.find(b => b.gameType === t && b.platform === 'ios') || {}).cpi ?? null }));
-    table($('#cTy'), types, [{ k: 'type', t: 'Game type' }, { k: 'android', t: 'Android', num: 1, f: x => x.android == null ? '<span class="dim">no data</span>' : '$' + x.android.toFixed(2) }, { k: 'ios', t: 'iOS', num: 1, f: x => x.ios == null ? '<span class="dim">no data</span>' : '$' + x.ios.toFixed(2) }], { name: 'cpi_types_' + cc });
-  };
-  // SL-06: Adjust 2025 + Singular Q1 2026, each value with its source, period, scope and the sentence it was read from
-  const plat = { android: 'Android', ios: 'iOS', all: 'all platforms' };
-  table($('#cO'), (r.others || []).map(o => ({ ...o, src: r.sources[o.source] })), [{ k: 'genre', t: 'Genre' }, { k: 'country', t: 'Where', f: x => x.country === 'ww' ? 'Worldwide' : x.country.length <= 2 ? x.country.toUpperCase() : esc(x.country) },
-    { k: 'platform', t: 'Platform', f: x => plat[x.platform] || x.platform }, { k: 'cpi', t: 'CPI', num: 1, f: x => '$' + (x.cpi < 1 ? x.cpi.toFixed(3).replace(/0$/, '') : x.cpi.toFixed(2)) },
-    { k: 'src', t: 'Source', f: x => `<a href="${esc(x.src.url)}" target="_blank" rel="noopener" title="&quot;${esc(x.quote)}&quot;">${esc(x.src.name)}</a> <span class="dim">${esc(x.src.period)} · ${esc(x.scope)}</span>`, v: x => x.src.name }],
-    { name: 'cpi_others', sort: 'src', page: 30 });
+      <div class="kpi"><div class="k">Our measured CPIs</div><div class="v">${r.studio.length}</div><div class="s">our UA tests</div></div>
+      <div class="kpi"><div class="k">Facebook (Meta)</div><div class="v" style="font-size:15px">no CPI</div><div class="s">${esc(r.live.status)}</div></div>
+      <div class="kpi"><div class="k">Not used</div><div class="v" style="font-size:15px">${(r.excluded || []).length} reports</div><div class="s">${(r.excluded || []).map(x => esc(x.name.split(',')[0])).join(', ')}: copied figures, not measured</div></div></div></div>
+    <div class="card"><div class="ch"><h3>Our own measured CPIs</h3><small>real spend / real installs</small></div><div id="cS"></div></div>`;
   table($('#cS'), r.studio.map(s => ({ ...s, src: r.sources[s.source] })), [{ k: 'game', t: 'Game' }, { k: 'country', t: 'Country', f: x => x.country.toUpperCase() }, { k: 'platform', t: 'Platform' },
-    { k: 'cpi', t: 'CPI', num: 1, f: x => '$' + x.cpi.toFixed(2) }, { k: 'src', t: 'Test', f: x => `<span class="dim">${esc(x.src.name)} · ${esc(x.src.period)}</span>`, v: x => x.src.name }], { name: 'cpi_studio' });
-  onSeg('cG', v => { st.genre = v; drawT(); }); onSeg('cPl', v => { st.platform = v; drawT(); }); $('#cCs').onchange = drawG;
-  drawT(); drawG();
+    { k: 'cpi', t: 'CPI', num: 1, f: x => '$' + x.cpi.toFixed(2) }, { k: 'src', t: 'Campaign', f: x => `<span class="dim">${esc(x.src.name)} · ${esc(x.src.period)}</span>`, v: x => x.src.name }], { name: 'cpi_studio', sort: 'cpi' });
 };
 
 P.pub = async (q, store, name) => {
