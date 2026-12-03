@@ -433,7 +433,8 @@ P.cpi = async () => {
     <div class="bar"><span class="lbl">Genre</span>${seg('cG', r.playGenres.map(g => [g, gName(g)]), st.genre)}<span class="lbl">Platform</span>${seg('cPl', [['android', 'Android'], ['ios', 'iOS']], st.platform)}</div>
     <div class="grid g2"><div id="cT"></div><div><div class="card" style="margin-bottom:14px"><div class="ch"><h3>All genres in <span id="cCc">US</span></h3><span class="sp"></span>${countrySel('cCs', 'us')}</div><div id="cG2"></div></div>
     <div class="card" style="margin-bottom:14px"><div class="ch"><h3>By game type</h3><small>business model, not a genre</small></div><div id="cTy"></div></div>
-    <div class="card"><div class="ch"><h3>Our own measured CPIs</h3><small>studio UA tests</small></div><div id="cS"></div></div></div></div>`;
+    <div class="card"><div class="ch"><h3>Our own measured CPIs</h3><small>studio UA tests</small></div><div id="cS"></div></div></div></div>
+    <div class="card" style="margin-top:14px"><div class="ch"><h3>Other published CPI</h3><small>other reports with other scopes (worldwide, all platforms combined, sub-genres, country tiers): shown as published, never mixed into the table above</small></div><div id="cO"></div></div>`;
   const drawT = () => {
     const snapRows = r.benchmarks.filter(b => b.axis === 'genre' && b.playGenre === st.genre && b.platform === st.platform);
     const liveRows = r.live.rows.filter(x => x.genre === st.genre && x.platform === st.platform);
@@ -453,6 +454,12 @@ P.cpi = async () => {
     const ty = r.benchmarks.filter(b => b.axis === 'type' && b.country === cc), types = r.gameTypes.map(t => ({ type: t, android: (ty.find(b => b.gameType === t && b.platform === 'android') || {}).cpi ?? null, ios: (ty.find(b => b.gameType === t && b.platform === 'ios') || {}).cpi ?? null }));
     table($('#cTy'), types, [{ k: 'type', t: 'Game type' }, { k: 'android', t: 'Android', num: 1, f: x => x.android == null ? '<span class="dim">no data</span>' : '$' + x.android.toFixed(2) }, { k: 'ios', t: 'iOS', num: 1, f: x => x.ios == null ? '<span class="dim">no data</span>' : '$' + x.ios.toFixed(2) }], { name: 'cpi_types_' + cc });
   };
+  // SL-06: Adjust 2025 + Singular Q1 2026, each value with its source, period, scope and the sentence it was read from
+  const plat = { android: 'Android', ios: 'iOS', all: 'all platforms' };
+  table($('#cO'), (r.others || []).map(o => ({ ...o, src: r.sources[o.source] })), [{ k: 'genre', t: 'Genre' }, { k: 'country', t: 'Where', f: x => x.country === 'ww' ? 'Worldwide' : x.country.length <= 2 ? x.country.toUpperCase() : esc(x.country) },
+    { k: 'platform', t: 'Platform', f: x => plat[x.platform] || x.platform }, { k: 'cpi', t: 'CPI', num: 1, f: x => '$' + (x.cpi < 1 ? x.cpi.toFixed(3).replace(/0$/, '') : x.cpi.toFixed(2)) },
+    { k: 'src', t: 'Source', f: x => `<a href="${esc(x.src.url)}" target="_blank" rel="noopener" title="&quot;${esc(x.quote)}&quot;">${esc(x.src.name)}</a> <span class="dim">${esc(x.src.period)} · ${esc(x.scope)}</span>`, v: x => x.src.name }],
+    { name: 'cpi_others', sort: 'src', page: 30 });
   table($('#cS'), r.studio.map(s => ({ ...s, src: r.sources[s.source] })), [{ k: 'game', t: 'Game' }, { k: 'country', t: 'Country', f: x => x.country.toUpperCase() }, { k: 'platform', t: 'Platform' },
     { k: 'cpi', t: 'CPI', num: 1, f: x => '$' + x.cpi.toFixed(2) }, { k: 'src', t: 'Test', f: x => `<span class="dim">${esc(x.src.name)} · ${esc(x.src.period)}</span>`, v: x => x.src.name }], { name: 'cpi_studio' });
   onSeg('cG', v => { st.genre = v; drawT(); }); onSeg('cPl', v => { st.platform = v; drawT(); }); $('#cCs').onchange = drawG;
