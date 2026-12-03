@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex,nofollow">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StoreLens</title>
+<script>document.write('<link rel="stylesheet" href="style.css?t=' + Date.now() + '">');</script>
+<style>.slgate{max-width:380px;margin:80px auto;padding:24px;border:1px solid #e5e7eb;border-radius:12px;background:#fff}.slgate input[type=password]{width:100%;padding:9px;margin:10px 0;border:1px solid #d1d5db;border-radius:8px}.slerr{color:#b91c1c;margin-top:8px}.slnote{background:#fff7ed;border-bottom:1px solid #fed7aa;padding:8px 20px;font-size:13px}</style>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+</head>
+<body>
+<div class="top">
+  <a class="logo" id="logo" href="#/home"></a>
+  <nav class="menu" id="menu"></nav>
+  <div class="gsearch"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg><input id="gs" type="search" placeholder="Search games, publishers or a keyword" autocomplete="off"><div class="res" id="gsr"></div></div>
+  <div class="ctx" id="ctx"></div>
+</div>
+<div class="status" id="status"></div>
+<section id="slGate" class="slgate" hidden><h2>StoreLens</h2><p>The same password as the team prototypes page.</p>
+<form id="slForm"><input id="slPw" type="password" autocomplete="current-password" placeholder="Team password" required>
+<label><input id="slRem" type="checkbox" checked> Remember on this device</label><button class="btn" type="submit">Open</button><div id="slErr" class="slerr" role="alert"></div></form></section>
+<div class="slnote" id="slPc" hidden></div>
+<main id="view"></main>
+<footer>StoreLens, the studio's own app-store research. Every number comes from a named real source: Google Play pages and charts (installs = Play's own counter; installs per day = that counter on two crawl days), Apple's iTunes Search / RSS, published benchmark reports (named on each table). No modelled revenue, CPI or retention. Crawled nightly: US, GB, DE, JP, BR, IN. Specs SL-01..SL-06.</footer>
+<script src="../pfcrypto.js"></script>
+<script>
+(function () {
+  var C = window.PFCrypto, $ = function (id) { return document.getElementById(id); };
+  function ls(k, v) { try { if (v === undefined) return localStorage.getItem(k); if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { return null; } }
+  async function open(key) {
+    var buf = await (await fetch('key.bin?t=' + Date.now(), { cache: 'no-store' })).arrayBuffer();
+    var j = JSON.parse(new TextDecoder().decode(await C.decrypt(key, buf)));   // throws on a wrong key: nothing is sent anywhere
+    window.SL = { api: String(j.api).replace(/\/$/, ''), key: j.readKey };
+    $('slGate').hidden = true;
+    // the studio PC answers what is not in the snapshot: say so when it is offline
+    fetch(window.SL.api + '/api/bridge', { headers: { 'X-SL-Read': window.SL.key } }).then(function (r) { return r.json(); }).then(function (b) {
+      if (!b.online) { $('slPc').hidden = false; $('slPc').textContent = 'The studio PC is offline: pages already in the snapshot work, new searches and actions wait until it is back.'; } });
+    await import('./app.js?t=' + Date.now());
+  }
+  $('slForm').addEventListener('submit', async function (e) {
+    e.preventDefault(); $('slErr').textContent = '';
+    try { var meta = await (await fetch('../meta.json?t=' + Date.now(), { cache: 'no-store' })).json(), k = await C.deriveKey($('slPw').value, meta);
+      await open(k); if ($('slRem').checked) ls('pf_key', await C.exportKey(k)); } catch (err) { $('slErr').textContent = 'Wrong password'; }
+  });
+  var saved = ls('pf_key');
+  if (saved) C.importKey(saved).then(open).catch(function () { $('slGate').hidden = false; }); else $('slGate').hidden = false;
+})();
+</script>
+</body>
+</html>

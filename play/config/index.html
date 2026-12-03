@@ -72,12 +72,10 @@
         <div id="hList"></div><div id="hView"></div>
       </section>
       <section id="t-json" class="tab" hidden>
-        <div class="grid2">
-          <div class="card"><h3>config.json — то, что получает игра</h3><textarea id="jCfg" class="code" spellcheck="false" aria-label="config.json"></textarea>
-            <div class="row"><button type="button" class="ghost" id="jFmt">Формат</button><button type="button" class="primary" id="jApply">Перенести в форму</button></div><div class="bad" id="jErr"></div></div>
-          <div class="card"><h3>schema.json — типы и подписи (игре не отправляется)</h3><textarea id="jSch" class="code" spellcheck="false" aria-label="schema.json"></textarea>
-            <div class="row"><button type="button" class="ghost" id="sFmt">Формат</button><button type="button" class="primary" id="sPub">Опубликовать схему</button></div><div class="bad" id="sErr"></div></div>
-        </div>
+        <div class="toolbar"><label class="muted">Документ <select id="jDoc" class="field"><option value="config.json">config.json — то, что получает игра</option><option value="schema.json">schema.json — типы и подписи (игре не отправляется)</option></select></label>
+          <span class="grow"></span><button type="button" class="primary" id="sPub" hidden>Опубликовать схему</button></div>
+        <div class="bad" id="sErr"></div>
+        <div id="jHost" class="card"></div>
       </section>
       <section id="t-conn" class="tab" hidden><div id="connBody" class="card"></div></section>
     </div>
@@ -99,5 +97,5 @@
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 </div>
 <script src="../pfcrypto.js"></script>
-<script>(function () { var s = document.createElement("script"); s.src = "config.js?t=" + Date.now(); document.body.appendChild(s); })();</script>
+<script>(function () { var t = Date.now(), j = document.createElement("script"); j.src = "jsoned.js?t=" + t; j.onload = function () { var s = document.createElement("script"); s.src = "config.js?t=" + t; document.body.appendChild(s); }; document.body.appendChild(j); })();</script>
 </body></html>

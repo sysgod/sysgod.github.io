@@ -159,3 +159,38 @@ pre.snip { background: var(--field); border: 1px solid var(--line); border-radiu
 .toast { position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%); z-index: 12; background: var(--good); color: #fff; padding: 10px 18px; border-radius: 10px; font-weight: 600; box-shadow: 0 4px 16px rgba(0,0,0,.25); max-width: calc(100% - 32px); }
 .toast.err { background: var(--critical); }
 .f input[type=number], .f select { max-width: 280px; justify-self: end; }
+
+/* RC-03 JSON editor (jsoned.js): tree + code */
+.jed { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.jtop, .jsel, .jform { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.jsearch { flex: 1 1 200px; min-width: 140px; max-width: 360px; }
+.jsel { padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-0); }
+.jpath { font: 12px ui-monospace, Consolas, monospace; color: var(--text-secondary); margin-right: 6px; word-break: break-all; }
+.jform { padding: 8px; border: 1px dashed var(--accent); border-radius: 8px; }
+.jform .field { min-height: 32px; }
+.jtree { border: 1px solid var(--line); border-radius: 8px; max-height: 70vh; overflow: auto; background: var(--surface-1); }
+.jn { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 36px; padding: 3px 8px 3px 6px; border-bottom: 1px solid var(--grid); cursor: default; }
+.jn.sel { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.jn.hit .jk { background: color-mix(in srgb, var(--accent) 28%, transparent); border-radius: 4px; }
+.jn.changed { box-shadow: inset 3px 0 0 var(--changed); }
+.jn.invalid { box-shadow: inset 3px 0 0 var(--critical); }
+.jtg { width: 24px; height: 24px; flex: none; border: 1px solid var(--line); border-radius: 6px; background: transparent; position: relative; padding: 0; }
+.jtg::after { content: ""; position: absolute; left: 8px; top: 7px; border: 5px solid transparent; border-left: 6px solid var(--text-secondary); }
+.jtg.open::after { left: 7px; top: 9px; border: 5px solid transparent; border-top: 6px solid var(--text-secondary); }
+.jtg.none { border-color: transparent; }
+.jtg.none::after { display: none; }
+.jk { font: 13px ui-monospace, Consolas, monospace; min-width: 40px; padding: 0 2px; }
+.jk.ix { color: var(--text-secondary); }
+.jt { font-size: 12px; padding: 2px 4px; min-height: 28px; border-radius: 6px; border: 1px solid var(--line); background: var(--field); color: var(--text-secondary); }
+.jn input[type=text] { flex: 1 1 140px; min-width: 80px; max-width: 420px; padding: 4px 8px; min-height: 30px; border-radius: 6px; border: 1px solid var(--line); background: var(--field); font: 13px ui-monospace, Consolas, monospace; }
+.jn input[aria-invalid=true] { border-color: var(--critical); }
+.jn .was { font-size: 12px; color: var(--changed); }
+.jn .err { font-size: 12px; color: var(--critical); }
+.jn .was:empty, .jn .err:empty { display: none; }
+.jcodewrap { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--field); }
+.jgut { margin: 0; padding: 10px 6px; min-width: 44px; text-align: right; font: 13px/1.5 ui-monospace, Consolas, monospace; color: var(--text-secondary); background: var(--surface-0); overflow: hidden; user-select: none; max-height: 70vh; }
+.jgut b { color: #fff; background: var(--critical); border-radius: 3px; padding: 0 3px; font-weight: 600; }
+textarea.jcode { border: 0; border-radius: 0; min-height: 420px; height: 70vh; resize: vertical; white-space: pre; overflow: auto; }
+.jerr { text-align: left; background: transparent; border: 1px solid var(--critical); border-radius: 8px; padding: 6px 10px; }
+.typewarn { border-color: var(--changed); }
+@media (max-width: 600px) { .jtree { max-height: none; } }

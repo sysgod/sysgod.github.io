@@ -1,0 +1,32 @@
+// Inline SVG icons (studio rule: never a text glyph or emoji as an icon). 24x24 stroke icons.
+const s = (d, fill = false) => `<svg viewBox="0 0 24 24" fill="${fill ? 'currentColor' : 'none'}" stroke="${fill ? 'none' : 'currentColor'}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+export const I = {
+  logo: s('<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/><path d="M8 13l2-3 2 2 2-4"/>'),
+  overview: s('<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>'),
+  keywords: s('<path d="M4 7h16M4 12h10M4 17h6"/><circle cx="18" cy="16" r="3"/>'),
+  explorer: s('<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>'),
+  competitors: s('<circle cx="9" cy="8" r="3"/><circle cx="17" cy="9" r="2.5"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M15 20c0-2.5 1.2-4.5 4-5"/>'),
+  charts: s('<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'),
+  gap: s('<path d="M4 4h7v7H4zM13 13h7v7h-7z"/><path d="M13 7h4a3 3 0 0 1 3 3v0M11 17H7a3 3 0 0 1-3-3"/>'),
+  reviews: s('<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/>'),
+  audit: s('<path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"/>'),
+  up: s('<path d="M12 19V5M5 12l7-7 7 7"/>'),
+  down: s('<path d="M12 5v14M19 12l-7 7-7-7"/>'),
+  star: s('<path d="M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.4 6.1 20.5l1.2-6.5L2.5 9.4l6.6-.9z"/>', true),
+  download: s('<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>'),
+  plus: s('<path d="M12 5v14M5 12h14"/>'),
+  x: s('<path d="M6 6l12 12M18 6L6 18"/>'),
+  home: s('<path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/>'),
+  flame: s('<path d="M12 2c1 4 5 5 5 10a5 5 0 0 1-10 0c0-2 1-3 2-4 0 2 1 3 2 3 0-3-1-5 1-9z"/>'),
+  sparkle: s('<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/>'),
+  globe: s('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>'),
+  building: s('<rect x="4" y="3" width="10" height="18" rx="1"/><path d="M14 9h6v12h-6M7 7h4M7 11h4M7 15h4"/>'),
+  swap: s('<path d="M7 7h13l-4-4M17 17H4l4 4"/>'),
+  target: s('<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>'),
+  list: s('<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>'),
+  gamepad: s('<rect x="2" y="7" width="20" height="10" rx="5"/><path d="M7 10v4M5 12h4M15 11h.01M18 13h.01"/>'),
+  chev: s('<path d="M6 9l6 6 6-6"/>'),
+  copy: s('<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>'),
+  ext: s('<path d="M14 4h6v6M20 4l-9 9M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/>'),
+};
+export const icon = (n, cls = 'ic16') => I[n].replace('<svg ', `<svg class="${cls}" `);

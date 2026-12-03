@@ -145,7 +145,7 @@
   }
   function dk() { return S.game + "/" + S.version; }
   function D() { return S.drafts[dk()]; }
-  function dirty(d) { if (!d) return false; if (!same(d.cfg.live, d.cfg.work)) return true; for (var id in d.lv) if (lvDirty(d.lv[id])) return true; return false; }
+  function dirty(d) { if (!d) return false; if (d.cfg.bad || !same(d.cfg.live, d.cfg.work)) return true; for (var id in d.lv) if (lvDirty(d.lv[id])) return true; return false; }
   function lvDirty(l) { return l && (l.bad || !same(l.live, l.work)); }
   function renderVersions() {
     var g = gameRec(), box = $("vList"); box.innerHTML = "";
@@ -184,7 +184,7 @@
       if (S.drafts[key]) return;   // loaded meanwhile by a second click
       S.drafts[key] = {
         cfg: { live: live, rev: c ? c.rev : 0, work: clone(live), by: c ? c.author : "", ts: c ? c.ts : 0 },
-        schema: { live: s ? JSON.parse(s.body) : null, rev: s ? s.rev : 0 },
+        schema: { live: s ? JSON.parse(s.body) : null, rev: s ? s.rev : 0, work: s ? JSON.parse(s.body) : { fields: {} } },
         levels: docs.filter(function (d) { return d.path.indexOf("levels/") === 0; }).map(function (d) { return d.path.slice(7, -5); }),
         lv: {},
       };
@@ -305,7 +305,7 @@
     Object.keys(v).forEach(function (k) {
       var p = path ? path + "." + k : k, x = v[k];
       if (isObj(x)) {
-        var det = el("details", { class: "obj", open: true, "data-row": p, "data-search": p.toLowerCase() }, [el("summary", {}, [k + " ", el("span", { class: "muted", text: ((fieldFor(ctx.d.schema.live, p) || {}).label) || "" })])]);
+        var det = el("details", { class: "obj", open: ctx.small !== false, "data-row": p, "data-search": p.toLowerCase() }, [el("summary", {}, [k + " ", el("span", { class: "muted", text: ((fieldFor(ctx.d.schema.live, p) || {}).label) || "" })])]);
         renderNode(ctx, x, p, det); parent.appendChild(det);
       } else if (Array.isArray(x)) parent.appendChild(arrayBlock(ctx, p, k, x));
       else parent.appendChild(fieldRow(ctx, p, k, x));
@@ -318,6 +318,7 @@
     root.querySelectorAll("details[data-row]").forEach(function (d) { if (d.dataset.search.indexOf(f) >= 0) { d.querySelectorAll("[data-row]").forEach(function (r) { r.hidden = false; }); } });
     root.querySelectorAll("details[data-row]").forEach(function (d) { d.hidden = !d.querySelector(".f[data-row]:not([hidden])") && d.dataset.search.indexOf(f) < 0; });
     root.querySelectorAll(".card").forEach(function (c) { c.hidden = !c.querySelector(".f[data-row]:not([hidden])"); });
+    root.querySelectorAll("details[data-row]:not([hidden])").forEach(function (d) { d.open = true; });   // closed groups of a big config open on a match
   }
 
   // ---------- config tab ----------
@@ -328,7 +329,9 @@
   function renderCfg() {
     var d = D(), box = $("cfgForm"); box.innerHTML = "";
     $("cfgInfo").textContent = d.cfg.rev ? "ревизия " + d.cfg.rev + (d.cfg.by ? " · " + d.cfg.by : "") + (d.cfg.ts ? " · " + when(d.cfg.ts) : "") : "конфиг ещё не опубликован";
-    var ctx = cfgCtx(), w = d.cfg.work;
+    var ctx = cfgCtx(), w = d.cfg.work, nodes = 0;
+    (function cnt(v) { nodes++; if (nodes < 600 && v && typeof v === "object") for (var k in v) cnt(v[k]); })(w);
+    ctx.small = nodes < 600;   // RC-03: a big config (DawnVigil 7000 nodes) opens with nested groups closed; search opens what it finds
     if (!isObj(w)) { box.appendChild(el("div", { class: "muted", text: "config.json не объект — правьте во вкладке JSON" })); return; }
     var loose = el("div", { class: "card" }, [el("h3", { text: "Прочее" })]), looseRows = el("div", { class: "rows" }); loose.appendChild(looseRows);
     Object.keys(w).forEach(function (k) {
@@ -354,9 +357,9 @@
   }
   function updateBar() {
     var c = current(), n = 0;
-    if (c && c.rec) n = c.kind === "level" && c.rec.bad ? 1 : diff(c.rec.live || {}, c.rec.work).length + (c.kind === "level" && c.rec.live === undefined ? 1 : 0);
+    if (c && c.rec) n = c.rec.bad ? 1 : diff(c.rec.live || {}, c.rec.work).length + (c.kind === "level" && c.rec.live === undefined ? 1 : 0);
     $("pubBar").hidden = !n;
-    if (n) $("pubCount").textContent = c.kind === "level" ? "Уровень " + c.id + (c.rec.live === undefined ? ": новый" : ": " + n + " " + plural(n)) : n + " " + plural(n) + " в конфиге " + S.game + " " + S.version;
+    if (n) $("pubCount").textContent = (c.kind === "level" ? "Уровень " + c.id + (c.rec.live === undefined ? ": новый" : ": " + n + " " + plural(n)) : n + " " + plural(n) + " в конфиге " + S.game + " " + S.version) + (c.rec.bad ? " · JSON с ошибкой" : "");
     renderVersions();
     if (S.tab === "lvl") renderLevelList();
   }
@@ -367,10 +370,11 @@
     else { c.rec.work = clone(c.rec.live); c.rec.bad = false; }
     showTab(S.tab); toast("Правки отменены");
   };
-  var pending = null;
+  var pending = null, allowType = false;
+  function isTypeErr(e) { return /^тип изменился/.test(e.error || ""); }
   $("pubReview").onclick = function () { openReview(current()); };
   async function openReview(c) {
-    if (!c) return; pending = c;
+    if (!c) return; pending = c; allowType = false;
     var d = D(), body = $("mBody"); body.innerHTML = ""; $("mErr").textContent = ""; $("mGo").disabled = false;
     var ch = diff(c.rec.live || {}, c.rec.work);
     body.appendChild(el("p", { class: "muted", text: S.game + " " + S.version + " · " + c.path + (c.rec.rev ? " · от ревизии " + c.rec.rev : " · новый документ") }));
@@ -378,10 +382,22 @@
     ch.forEach(function (x) { ul.appendChild(el("li", {}, [el("code", { text: x.path }), ": ", el("span", { class: "from", text: short(x.from) }), " → ", el("span", { class: "to", text: short(x.to) })])); });
     if (!ch.length) ul.appendChild(el("li", { text: "новый уровень: " + short(c.rec.work) }));
     body.appendChild(ul);
+    if (c.rec.bad) { $("mErr").textContent = "JSON с ошибкой: исправьте его в режиме «Код» (ошибка подсвечена), потом публикуйте."; $("mGo").disabled = true; $("mT").textContent = "Проверка перед публикацией"; $("modal").hidden = false; return; }
     var errs = c.kind === "config" ? allErrors(d, c.rec.work) : [];
     try { var sv = await api("POST", "check", { game: S.game, version: S.version, path: c.path, value: c.rec.work }); (sv.errors || []).forEach(function (e) { if (!errs.some(function (x) { return x.path === e.path; })) errs.push(e); }); }
     catch (e) { errs.push({ path: "", error: "сервер: " + e.message }); }
-    if (errs.length) { $("mErr").innerHTML = "Исправьте перед публикацией:<br>" + errs.map(function (e) { return esc((e.path || "документ") + ": " + e.error); }).join("<br>"); $("mGo").disabled = true; }
+    // RC-03.2: a deliberate type change (number -> text, ...) is allowed by a tick; the server checks again with allowTypeChange
+    var typeErrs = errs.filter(isTypeErr), hard = errs.filter(function (e) { return !isTypeErr(e); });
+    if (typeErrs.length) {
+      var tick = el("input", { type: "checkbox", id: "mAllowType" });
+      tick.addEventListener("change", function () { allowType = tick.checked; $("mGo").disabled = !!hard.length || !tick.checked || !who(); });
+      body.appendChild(el("div", { class: "conflict typewarn" }, [el("strong", { text: "Смена типа" }),
+        el("div", { class: "muted", text: typeErrs.map(function (e) { return e.path + ": " + e.error; }).join("; ") }),
+        el("div", { class: "muted", text: "Игра, у которой в сборке этот ключ другого типа, проигнорирует новое значение и возьмёт свой дефолт." }),
+        el("label", { class: "row" }, [tick, " Разрешить смену типа"])]));
+      $("mGo").disabled = true;
+    }
+    if (hard.length) { $("mErr").innerHTML = "Исправьте перед публикацией:<br>" + hard.map(function (e) { return esc((e.path || "документ") + ": " + e.error); }).join("<br>"); $("mGo").disabled = true; }
     if (!who()) { $("whoBox").classList.add("need"); $("mErr").innerHTML += (errs.length ? "<br>" : "") + "Впишите своё имя вверху страницы: оно попадёт в историю."; $("mGo").disabled = true; }
     $("mT").textContent = "Проверка перед публикацией"; $("modal").hidden = false;
   }
@@ -389,7 +405,7 @@
   $("mGo").onclick = async function () {
     var c = pending; if (!c) return; $("mGo").disabled = true; $("mErr").textContent = "";
     try {
-      var r = await api("PUT", "doc", { game: S.game, version: S.version, path: c.path, value: c.rec.work, base: c.rec.rev, author: who(), note: $("mNote").value.trim(), source: "web" });
+      var r = await api("PUT", "doc", { game: S.game, version: S.version, path: c.path, value: c.rec.work, base: c.rec.rev, author: who(), note: $("mNote").value.trim(), source: "web", allowTypeChange: allowType || undefined });
       c.rec.live = clone(c.rec.work); c.rec.rev = r.rev; c.rec.by = who(); c.rec.ts = r.ts;
       if (c.kind === "level" && D().levels.indexOf(c.id) < 0) { D().levels.push(c.id); sortLevels(D()); }
       $("modal").hidden = true; $("mNote").value = ""; pending = null; showTab(S.tab);
@@ -453,11 +469,9 @@
         el("button", { type: "button", "aria-pressed": S.lvlMode === "json" ? "true" : "false", onclick: function () { S.lvlMode = "json"; renderLevel(); } }, ["JSON"])]),
       el("button", { type: "button", class: "ghost small", onclick: function () { $("lNew").value = nextId(d); $("lNew").focus(); } }, ["Копия"]), del]));
     if (S.lvlMode === "json" || !isObj(l.work)) {
-      var ta = el("textarea", { class: "code", id: "lJson", spellcheck: "false", "aria-label": "JSON уровня" }); ta.value = canon(l.work);
-      var er = el("div", { class: "bad", id: "lJsonErr" });
-      ta.addEventListener("input", function () { try { l.work = JSON.parse(ta.value); l.bad = false; er.textContent = ""; } catch (e) { l.bad = true; er.textContent = "JSON с ошибкой: " + e.message; } updateBar(); });
-      box.appendChild(ta); box.appendChild(er);
-      box.appendChild(el("div", { class: "row" }, [el("button", { type: "button", class: "ghost small", onclick: function () { if (!l.bad) ta.value = canon(l.work); } }, ["Формат"])]));
+      var host = el("div", { class: "card" }); box.appendChild(host);
+      JsonEd.create({ host: host, mode: "code", rootObject: false, ids: { code: "lJson", err: "lJsonErr" }, get: function () { return l.work; }, set: function (v) { l.work = v; }, live: function () { return l.live; },
+        onChange: updateBar, onBad: function (b) { l.bad = b; updateBar(); }, toast: toast });
     } else { var card = el("div", { class: "card" }), rows = el("div", { class: "rows" }); card.appendChild(rows); renderNode(lvlCtx(l), l.work, "", rows); box.appendChild(card); }
   }
   function nextId(d) { var n = d.levels.map(Number).filter(isFinite); return n.length ? String(Math.max.apply(null, n) + 1) : "1"; }
@@ -503,7 +517,7 @@
       try {
         var res = await api("POST", "rollback", { game: S.game, version: S.version, path: p, rev: r.rev, base: head.rev, author: who(), source: "web" });
         var d = D(), v = JSON.parse(a.body), rec = p === "config.json" ? d.cfg : p === "schema.json" ? null : d.lv[p.slice(7, -5)];
-        if (p === "schema.json") { d.schema.live = v; d.schema.rev = res.rev; }
+        if (p === "schema.json") { if (same(d.schema.work, d.schema.live || { fields: {} })) d.schema.work = clone(v); d.schema.live = v; d.schema.rev = res.rev; }
         else if (rec) { var dirtyNow = !same(rec.live, rec.work); rec.live = v; rec.rev = res.rev; if (!dirtyNow) rec.work = clone(v); }
         toast("Откат выполнен: новая ревизия " + res.rev); loadHistory(); refreshGamesQuiet();
       } catch (e) { toast(e.status === 409 ? "Документ уже изменили: обновите историю" : e.message, true); }
@@ -512,17 +526,23 @@
   }
 
   // ---------- JSON ----------
-  function renderJson() { var d = D(); $("jCfg").value = canon(d.cfg.work); $("jSch").value = d.schema.live ? canon(d.schema.live) : canon({ fields: {} }); $("jErr").textContent = ""; $("sErr").textContent = ""; }
-  $("jFmt").onclick = function () { try { $("jCfg").value = canon(JSON.parse($("jCfg").value)); $("jErr").textContent = ""; } catch (e) { $("jErr").textContent = "JSON с ошибкой: " + e.message; } };
-  $("sFmt").onclick = function () { try { $("jSch").value = canon(JSON.parse($("jSch").value)); $("sErr").textContent = ""; } catch (e) { $("sErr").textContent = "JSON с ошибкой: " + e.message; } };
-  $("jApply").onclick = function () {
-    try { var v = JSON.parse($("jCfg").value); if (!isObj(v)) throw new Error("нужен объект { }"); D().cfg.work = v; $("jErr").textContent = ""; updateBar(); toast("Перенесено. Проверьте и опубликуйте."); }
-    catch (e) { $("jErr").textContent = "JSON с ошибкой: " + e.message; }
-  };
+  function renderJson() {
+    var d = D(), doc = $("jDoc").value; $("sErr").textContent = ""; $("sPub").hidden = doc !== "schema.json";
+    if (doc === "schema.json") {
+      JsonEd.create({ host: $("jHost"), mode: S.jMode || "tree", ids: { code: "jSch", err: "jSchErr" }, get: function () { return d.schema.work; }, set: function (v) { d.schema.work = v; }, live: function () { return d.schema.live || { fields: {} }; },
+        onChange: function () { $("sPub").disabled = d.schema.bad || same(d.schema.work, d.schema.live || { fields: {} }); }, onBad: function (b) { d.schema.bad = b; $("sPub").disabled = b; }, toast: toast, onMode: function (m) { S.jMode = m; } });
+      $("sPub").disabled = same(d.schema.work, d.schema.live || { fields: {} });
+    } else {
+      JsonEd.create({ host: $("jHost"), mode: S.jMode || "tree", ids: { code: "jCfg", err: "jErr" }, get: function () { return d.cfg.work; }, set: function (v) { d.cfg.work = v; }, live: function () { return d.cfg.live; },
+        check: function (p, v) { return fieldError(d, p, v); }, onChange: updateBar, onBad: function (b) { d.cfg.bad = b; updateBar(); }, toast: toast, onMode: function (m) { S.jMode = m; } });   // the mode survives a re-render (a refused switch does not count)
+    }
+    $("jHost").dataset.loaded = S.game + "/" + S.version + "/" + doc;   // the page gate waits for this
+  }
+  $("jDoc").addEventListener("change", renderJson);
   $("sPub").onclick = async function () {
     var d = D(); $("sErr").textContent = "";
     if (!who()) { $("whoBox").classList.add("need"); $("sErr").textContent = "Впишите своё имя вверху страницы"; return; }
-    try { var v = JSON.parse($("jSch").value); var r = await api("PUT", "doc", { game: S.game, version: S.version, path: "schema.json", value: v, base: d.schema.rev, author: who(), note: "схема", source: "web" }); d.schema.live = v; d.schema.rev = r.rev; toast("Схема опубликована: ревизия " + r.rev); }
+    try { var v = clone(d.schema.work); var r = await api("PUT", "doc", { game: S.game, version: S.version, path: "schema.json", value: v, base: d.schema.rev, author: who(), note: "схема", source: "web" }); d.schema.live = v; d.schema.rev = r.rev; $("sPub").disabled = true; toast("Схема опубликована: ревизия " + r.rev); }
     catch (e) { $("sErr").textContent = e.status === 409 ? "Схему уже изменили: обновите страницу" : (e.body && e.body.errors ? e.body.errors.map(function (x) { return x.path + ": " + x.error; }).join("; ") : e.message); }
   };
 
