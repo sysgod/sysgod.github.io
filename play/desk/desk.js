@@ -93,9 +93,20 @@
 
   // ---------- messages ----------
   function atBottom() { var m = $("msgs"); return m.scrollHeight - m.scrollTop - m.clientHeight < 80; }
+  // pictures show inline; any other file (PDF, docs, sheets, archives, 2026-12-04) is a chip that downloads (the relay sends it as attachment)
+  var IMG_T = /^image\/(png|jpeg|webp|gif)$/;
+  var FILE_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z M14 3v5h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>';
+  function mb(n) { return n >= 1048576 ? (n / 1048576).toFixed(1) + " МБ" : Math.max(1, Math.round((n || 0) / 1024)) + " КБ"; }
+  function chip(name, size, href) {
+    var inner = FILE_SVG + '<span class="fn">' + esc(name) + "</span>" + (size ? '<span class="fs">' + mb(size) + "</span>" : "");
+    return href ? '<a class="fchip" href="' + href + '" download="' + esc(name) + '" target="_blank" rel="noopener">' + inner + "</a>" : '<span class="fchip">' + inner + "</span>";
+  }
   function imgs(files) {
     if (!files || !files.length) return "";
-    return '<div class="imgs">' + files.map(function (f) { return '<img loading="lazy" alt="' + esc(f.name) + '" src="' + API + "/v1/file/" + esc(f.id) + "?t=" + encodeURIComponent(TOKEN) + '">'; }).join("") + "</div>";
+    return '<div class="imgs">' + files.map(function (f) {
+      var url = API + "/v1/file/" + esc(f.id) + "?t=" + encodeURIComponent(TOKEN);
+      return IMG_T.test(f.type || "") ? '<img loading="lazy" alt="' + esc(f.name) + '" src="' + url + '">' : chip(f.name, f.size, url);
+    }).join("") + "</div>";
   }
   function newTurn() { turnEl = document.createElement("div"); turnEl.className = "turn"; $("msgs").appendChild(turnEl); stepsEl = null; }
   function render(m) {
@@ -142,23 +153,59 @@
         URL.revokeObjectURL(url);
         var q = 0.85, data = c.toDataURL("image/jpeg", q);
         while (data.length * 0.75 > 1.15 * 1024 * 1024 && q > 0.4) { q -= 0.15; data = c.toDataURL("image/jpeg", q); }
-        ok({ name: (file.name || "image").replace(/\.\w+$/, "") + ".jpg", type: "image/jpeg", data: data.split(",")[1], preview: data });
+        ok({ name: (file.name || "image").replace(/\.\w+$/, "") + ".jpg", type: "image/jpeg", data: data.split(",")[1], preview: data, size: Math.round(data.length * 0.75) });
       };
       img.onerror = function () { URL.revokeObjectURL(url); bad(new Error("не картинка")); };
       img.src = url;
     });
   }
+  // any file type (TB-02.8): pictures are shrunk and sent inline; every other file (<= 20 MB) is uploaded in parts before the message
+  var MAX_FILES = 10, MAX_BYTES = 20 * 1024 * 1024;
   async function addFiles(list) {
-    for (var i = 0; i < list.length && pending.length < 4; i++) { if (/^image\//.test(list[i].type)) { try { pending.push(await resize(list[i])); } catch (e) { } } }
+    var skipped = [];
+    for (var i = 0; i < list.length; i++) {
+      var f = list[i];
+      if (pending.length >= MAX_FILES) { skipped.push(f.name + " (не больше " + MAX_FILES + " файлов)"); continue; }
+      if (IMG_T.test(f.type) || /^image\/(bmp|avif)$/.test(f.type)) { try { pending.push(await resize(f)); continue; } catch (e) { } }
+      if (f.size > MAX_BYTES) { skipped.push(f.name + " (больше 20 МБ)"); continue; }
+      if (!f.size) { skipped.push(f.name + " (пустой)"); continue; }
+      pending.push({ name: f.name || "file", type: f.type || "application/octet-stream", size: f.size, blob: f });
+    }
+    $("sendErr").textContent = skipped.length ? "Не приложено: " + skipped.join(", ") : "";
     drawThumbs();
   }
   function drawThumbs() {
-    $("thumbs").innerHTML = pending.map(function (f, i) { return '<span class="thumb"><img alt="" src="' + f.preview + '"><button type="button" data-i="' + i + '" aria-label="Убрать">×</button></span>'; }).join("");
+    $("thumbs").innerHTML = pending.map(function (f, i) {
+      return '<span class="thumb">' + (f.preview ? '<img alt="" src="' + f.preview + '">' : chip(f.name, f.size)) + '<button type="button" data-i="' + i + '" aria-label="Убрать">×</button></span>';
+    }).join("");
+  }
+  function b64(blob) {
+    return new Promise(function (ok, bad) { var r = new FileReader(); r.onload = function () { ok(String(r.result).split(",")[1] || ""); }; r.onerror = function () { bad(new Error("файл не читается")); }; r.readAsDataURL(blob); });
+  }
+  async function uploadAll() {   // ids are kept on the pending entry, so a failed send is retried without uploading again
+    var total = 0, done = 0;
+    pending.forEach(function (f) { if (f.blob && !f.id) total += f.size; });
+    for (var i = 0; i < pending.length; i++) {
+      var f = pending[i]; if (!f.blob || f.id) continue;
+      var st = await api("POST", "/v1/upload", { name: f.name, type: f.type, size: f.size });
+      for (var k = 0; k < st.parts; k++) {
+        var part = f.blob.slice(k * st.part, Math.min(f.size, (k + 1) * st.part));
+        $("upl").textContent = "Загружаю файлы: " + mb(done) + " из " + mb(total);
+        await api("POST", "/v1/upload/" + st.id + "/" + k, { data: await b64(part) });
+        done += part.size;
+      }
+      f.id = st.id;
+    }
+    $("upl").textContent = "";
   }
   $("thumbs").addEventListener("click", function (e) { var b = e.target.closest("button"); if (b) { pending.splice(+b.dataset.i, 1); drawThumbs(); } });
   $("attach").onclick = function () { $("file").click(); };
   $("file").onchange = function () { addFiles($("file").files); $("file").value = ""; };
   $("text").addEventListener("paste", function (e) { var f = [].slice.call((e.clipboardData || {}).files || []); if (f.length) { e.preventDefault(); addFiles(f); } });
+  // drop files onto the composer (desktop)
+  $("composer").addEventListener("dragover", function (e) { if (e.dataTransfer && [].indexOf.call(e.dataTransfer.types || [], "Files") >= 0) { e.preventDefault(); $("composer").classList.add("drop"); } });
+  $("composer").addEventListener("dragleave", function () { $("composer").classList.remove("drop"); });
+  $("composer").addEventListener("drop", function (e) { $("composer").classList.remove("drop"); var f = [].slice.call((e.dataTransfer || {}).files || []); if (f.length) { e.preventDefault(); addFiles(f); } });
   // desktop: Enter sends (like the CLI); phone: Enter is a new line, the Send button sends (a phone keyboard has no Shift+Enter)
   $("text").addEventListener("keydown", function (e) { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !isPhone()) { e.preventDefault(); $("composer").requestSubmit(); } });
   $("text").addEventListener("input", function () { this.style.height = "auto"; this.style.height = Math.min(this.scrollHeight, window.innerHeight * 0.4) + "px"; });
@@ -168,10 +215,11 @@
     var text = $("text").value; if (!text.trim() && !pending.length) return;
     $("send").disabled = true;
     try {
-      await api("POST", "/v1/chats/" + CUR + "/send", { text: text, files: pending.map(function (f) { return { name: f.name, type: f.type, data: f.data }; }) });
+      await uploadAll();
+      await api("POST", "/v1/chats/" + CUR + "/send", { text: text, files: pending.map(function (f) { return f.id ? { id: f.id } : { name: f.name, type: f.type, data: f.data }; }) });
       $("text").value = ""; $("text").style.height = ""; pending = []; drawThumbs();
       STATE = STATE === "running" ? "running" : "queued"; clearTimeout(timer); poll();
-    } catch (err) { $("sendErr").textContent = err.message === "login" ? "" : "Не отправилось: " + err.message; }
+    } catch (err) { $("upl").textContent = ""; $("sendErr").textContent = err.message === "login" ? "" : "Не отправилось: " + err.message; }
     $("send").disabled = false;
   });
   $("stop").onclick = async function () { try { await api("POST", "/v1/chats/" + CUR + "/stop"); $("state").textContent = "останавливаю…"; } catch (e) { } };
@@ -182,7 +230,7 @@
   function isPhone() { return window.matchMedia("(max-width: 760px)").matches; }
   function mobile() {
     $("side").hidden = !isPhone();
-    $("text").placeholder = isPhone() ? "Что сделать? Можно приложить картинку." : "Что сделать? Enter - отправить, Shift+Enter - новая строка. Картинки можно вставить из буфера.";
+    $("text").placeholder = isPhone() ? "Что сделать? Можно приложить картинку или любой файл." : "Что сделать? Enter - отправить, Shift+Enter - новая строка. Файлы любого типа: скрепка, вставка из буфера или перетащить сюда.";
   }
   window.addEventListener("resize", mobile);
 
