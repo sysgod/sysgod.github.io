@@ -313,7 +313,7 @@
     $("cardBody").innerHTML = (it.shots.length ? '<div class="gal">' + it.shots.map(function (f) { return '<img alt="" src="' + fileUrl(f) + '">'; }).join("") + "</div>" : "") +
       '<div class="im muted">' + esc(it.project) + " · " + esc(it.author || "") + " · " + (PRIO[it.priority] || "обычная") + " · " + (LOG_RU[it.status] || it.status) + "</div>" +
       (it.text ? '<div class="b">' + D.md(it.text) + "</div>" : "") +
-      '<div class="log">' + j.log.map(function (l) { return "<div>" + esc(new Date(l.ts).toLocaleString("ru-RU", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })) + " · " + esc(l.who) + ": " + (l.kind === "status" ? "→ " + esc(LOG_RU[l.text] || l.text) : esc(l.text)) + "</div>"; }).join("") + "</div>";
+      '<div class="log">' + j.log.map(function (l) { return "<div>" + esc(new Date(l.ts).toLocaleString("ru-RU", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })) + " · " + esc(l.who) + ": " + (l.kind === "status" ? "статус: " + esc(LOG_RU[l.text] || l.text) : esc(l.text)) + "</div>"; }).join("") + "</div>";
     var acts = { new: [["send", "Отправить Мурке", "primary"], ["done", "Закрыть без правки", "ghost"]], in_work: [["chat", "Открыть чат", "ghost"]],
       check: [["ok", "Проверено", "primary"], ["no", "Не исправлено", "danger"], ["preview", "Открыть превью", "ghost"]], done: [["reopen", "Вернуть в работу", "ghost"]] }[it.status] || [];
     $("cardAct").innerHTML = acts.map(function (a) { return '<button type="button" class="' + a[2] + '" data-act="' + a[0] + '">' + a[1] + "</button>"; }).join("");
