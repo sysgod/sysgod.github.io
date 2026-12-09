@@ -87,12 +87,14 @@
     sel.value = UI.game; $("fGroup").value = UI.group; $("fDays").value = UI.days; showRange();
     await loadDims();
   }
+  var DIMS = { src: [], build: [] };   // what the Source / Build lists hold now (PL-05: a newer source / build makes the lists reload)
   async function loadDims() {   // sources, builds and countries of this game
     if (!UI.game) return;
     try {
       var s = await q("sources", { game: UI.game }), b = await q("builds", { game: UI.game, showTest: 1 }), a = await q("audience", params({ country: null }));
       var GN = s.groups || {};
-      $("fSrc").innerHTML = "<option value='all'>All sources</option>" + s.sources.map(function (x) { return "<option value='" + esc(x.src) + "'>" + esc(x.src) + " (" + esc(GN[x.group] || x.group) + ", " + n(x.players) + ")</option>"; }).join("");
+      $("fSrc").innerHTML = "<option value='all'>All sources</option>" + s.sources.map(function (x) { return "<option value='" + esc(x.src) + "'>" + esc(x.src) + " (" + esc(GN[x.group] || x.group) + (/-local$/.test(x.src) ? ", local PC" : "") + ", " + n(x.players) + ")</option>"; }).join("");
+      DIMS = { src: s.sources.map(function (x) { return x.src; }), build: b.builds.map(function (x) { return x.build || ""; }) };
       if (UI.src !== "all" && !s.sources.some(function (x) { return x.src === UI.src; })) UI.src = "all";
       $("fSrc").value = UI.src;
       $("fBuild").innerHTML = "<option value=''>All builds</option>" + b.builds.slice().reverse().map(function (x) { return "<option value='" + esc(x.build) + "'>" + esc(x.build || "(none)") + " (" + n(x.players) + ")</option>"; }).join("");
@@ -131,12 +133,14 @@
   });
   function swapView() { var k = key(); if (cache[k]) { $("view").innerHTML = cache[k]; drawCharts(charts[k]); bindView(UI.tab); } else $("view").innerHTML = '<div class="empty">Loading...</div>'; }
   // a filter the tab does not use is disabled and says why (it used to look like "the filter does not refresh")
-  var UNUSED = { realtime: { fDays: "Realtime always shows the last 30 minutes" }, versions: { fDays: "Versions compares whole builds", fBuild: "Versions compares whole builds" } };
+  // PL-05: Errors are stored without a country, so Country is disabled there instead of silently ignored
+  var UNUSED = { realtime: { fDays: "Realtime always shows the last 30 minutes" }, versions: { fDays: "Versions compares whole builds", fBuild: "Versions compares whole builds" },
+    errors: { fCountry: "Errors are stored per build and source, without a country" } };
   function markFilters() {
-    ["fDays", "fBuild"].forEach(function (id) { var why = (UNUSED[UI.tab] || {})[id] || ""; $(id).disabled = !!why; $(id).title = why; $(id).parentNode.classList.toggle("off", !!why); });
+    ["fDays", "fBuild", "fCountry"].forEach(function (id) { var why = (UNUSED[UI.tab] || {})[id] || ""; $(id).disabled = !!why; $(id).title = why; $(id).parentNode.classList.toggle("off", !!why); });
     var why = (UNUSED[UI.tab] || {}).fDays || ""; $("fFrom").disabled = $("fTo").disabled = !!why; $("fRange").title = why; $("fRange").classList.toggle("off", !!why);
   }
-  $("refresh").onclick = function () { refresh(); };
+  $("refresh").onclick = function () { loadDims().then(function () { swapView(); refresh(); }); };   // a manual Refresh also re-reads the lists
   Array.prototype.forEach.call(document.querySelectorAll(".tabs button"), function (b) { b.onclick = function () { show(b.dataset.tab); }; });
 
   function show(tab) {
@@ -146,12 +150,22 @@
     refresh();
   }
   function key() { return [UI.tab, UI.game, UI.group, UI.src, UI.build, UI.days, UI.days === "custom" ? UI.from + ".." + UI.to : "", UI.country, UI.by, UI.sesf, UI.va, UI.vb].join("|"); }
+  var LAST_RT = null;
+  // PL-05: the Source / Build / Country lists used to load only on a game change, so a new build or source never showed up until a reload.
+  // Realtime (60 s): reload them only when its answer names a source / build the lists do not hold (no extra calls otherwise);
+  // other tabs (10 min): reload with every auto refresh.
+  function dimsStale(tab) {
+    if (tab !== "realtime") return true;
+    if (!LAST_RT) return false;
+    return (LAST_RT.bySrc || []).some(function (x) { return DIMS.src.indexOf(x.k) < 0; }) || (LAST_RT.byBuild || []).some(function (x) { return DIMS.build.indexOf(x.k === "(none)" ? "" : x.k) < 0; });
+  }
   var gen = 0;   // only the newest refresh may draw and re-arm the timer (two overlapping ones used to start two polling loops)
   // the auto timer: skipped while hidden (visible again = one refresh) and after IDLE_MS without input (banner + Resume)
   function arm(tab) { clearTimeout(timer); timer = setTimeout(auto, tab === "realtime" ? REFRESH_FAST : REFRESH_SLOW); }
   function auto() {
     if (document.hidden) return;   // visibilitychange restarts it
     if (Date.now() - lastInput > IDLE_MS) { paused = true; $("paused").hidden = false; return; }
+    if (dimsStale(UI.tab)) { var k0 = key(); loadDims().then(function () { if (key() !== k0) swapView(); refresh(); }); return; }
     refresh();
   }
   function wake() { lastInput = Date.now(); if (paused) { paused = false; $("paused").hidden = true; if (API) refresh(); } }
@@ -304,7 +318,7 @@
   var RENDER = {
     realtime: async function () {
       // PL-04 Firebase-like Realtime: KPIs + per-minute bars beside a world map of players, then the last-30-minute breakdowns
-      var r = await q("realtime", params({ from: null, to: null })), now = Date.now();
+      var r = await q("realtime", params({ from: null, to: null })), now = Date.now(); LAST_RT = r;
       var bars = r.bars.map(function (b) { var ago = Math.max(0, Math.round((now - b.t) / 60000)); return { label: ago ? "-" + ago + " min" : "now", value: b.users, tip: hhmm(b.t) + "\nPlayers: " + b.users }; });
       var none = "No players in the last 30 minutes.";
       var kt = function (title, list, head, pre, name) { return card(title, list && list.length ? table([{ t: head }, { t: "Players", num: 1 }], list.map(function (x) { return "<tr><td>" + esc(x.k) + '</td><td class="num">' + v(pre + x.k, n(x.n)) + "</td></tr>"; }), name) : empty(none)); };
@@ -566,7 +580,7 @@
         var box = $("evDetail"); box.innerHTML = "<h3>" + esc(tr.dataset.ev) + "</h3>" + empty("Loading...");
         try {
           var d = await q("event", params({ name: tr.dataset.ev }));
-          box.innerHTML = "<h3>Parameters of " + esc(d.name) + "</h3>" + (d.params.length ? d.params.map(function (p) {
+          box.innerHTML = "<h3>Parameters of " + esc(d.name) + "</h3>" + (UI.country !== "all" ? '<p class="muted">Parameters are stored without a country: Platform, Source and Build apply here, Country does not.</p>' : "") + (d.params.length ? d.params.map(function (p) {
             return "<p class='muted'>" + esc(p.key) + (p.sum ? " (sum " + n(p.sum) + ")" : "") + "</p>" + table([{ t: "Value" }, { t: "Count", num: 1 }], p.values.slice(0, 20).map(function (x) { return "<tr><td>" + esc(x.val) + '</td><td class="num">' + n(x.n) + "</td></tr>"; }), "event_" + d.name + "_" + p.key);
           }).join("") : empty("This event has no parameters in this period."));
         } catch (e) { box.innerHTML = "<h3>Parameters</h3>" + empty("Cannot load: " + e.message); }
