@@ -41,8 +41,8 @@
   function v(key, text) { return '<span data-v="' + esc(key) + '">' + text + "</span>"; }
   function delta(cur, prev, goodUp) {
     if (cur == null || prev == null || prev === 0) return '<span class="delta muted">no earlier data</span>';
-    var d = (cur - prev) / Math.abs(prev) * 100, up = d >= 0, good = goodUp ? up : !up;
-    return '<span class="delta ' + (Math.abs(d) < 0.5 ? "muted" : good ? "good" : "badd") + '">' + (up ? "+" : "") + d.toFixed(1) + "% vs previous period</span>";
+    var d = (cur - prev) / Math.abs(prev) * 100, up = d >= 0, good = goodUp ? up : !up, flat = Math.abs(d) < 0.5;
+    return '<span class="delta ' + (flat ? "muted" : (good ? "good" : "badd") + (up ? " up" : " down")) + '" title="vs the preceding period of the same length">' + (flat ? "0.0" : Math.abs(d).toFixed(1)) + "%</span>";
   }
 
   // ---------- unlock ----------
@@ -51,7 +51,8 @@
     var j = JSON.parse(new TextDecoder().decode(await C.decrypt(key, buf)));   // throws on a wrong key: nothing is sent anywhere
     API = String(j.api).replace(/\/$/, ""); READ = j.readKey;
     $("gate").hidden = true; $("app").hidden = false; $("lock").hidden = false; $("report").hidden = false;
-    await loadGames(); show(UI.tab);
+    readHash();   // PL-06: a shared link (URL hash) wins over the view kept on this device
+    await loadGames(); show(UI.tab, false);
   }
   $("gateForm").addEventListener("submit", async function (e) {
     e.preventDefault(); $("err").textContent = "";
@@ -84,51 +85,84 @@
     var g = (await q("games", {})).games || [];
     var sel = $("fGame"); sel.innerHTML = g.map(function (x) { return "<option>" + esc(x.game) + "</option>"; }).join("") || "<option value=''>(no games yet)</option>";
     if (!g.some(function (x) { return x.game === UI.game; })) UI.game = g.length ? g[0].game : "";
-    sel.value = UI.game; $("fGroup").value = UI.group; $("fDays").value = UI.days; showRange();
-    await loadDims();
+    sel.value = UI.game; syncControls();
+    await loadDims(); syncControls();
   }
-  var DIMS = { src: [], build: [] };   // what the Source / Build lists hold now (PL-05: a newer source / build makes the lists reload)
-  async function loadDims() {   // sources, builds and countries of this game
+  // PL-06 (owner 2026-12-12 "still has filters bugs"): the Source and Build lists offer ONLY what the picked Platform can show. The Source list
+  // used to hold every source (a Debug source under Platform = Android silently overrode the Platform, params() sends src before group), and the
+  // Build list was read with showTest=1 and no Platform, so it offered builds that the numbers could never contain. "(none)" had value "" =
+  // "All builds": an empty build cannot be filtered by the store, so it is listed disabled with the reason.
+  var DIMS = { src: [], build: [] }, GN = {}, NOGROUP = "";   // what the lists hold now (PL-05: a newer source / build makes the lists reload)
+  var GROUP_ORDER = ["proto", "web", "android", "ios", "other", "test"];
+  var GROUPN = { proto: "Prototype (web)", web: "Web portals", android: "Android", ios: "iOS", mobile: "Android + iOS", test: "Debug (Editor / QA)", other: "Other" };
+  function inGroup(g, grp) { return !grp || g === grp || (grp === "mobile" && (g === "android" || g === "ios")); }
+  function scopeP() { var p = { game: UI.game }; if (UI.src !== "all") p.src = UI.src; else if (UI.group) p.group = UI.group; return p; }
+  async function loadDims() {   // sources, builds and countries of this game, read in that order (each one scopes the next)
     if (!UI.game) return;
     try {
-      var s = await q("sources", { game: UI.game }), b = await q("builds", { game: UI.game, showTest: 1 }), a = await q("audience", params({ country: null }));
-      var GN = s.groups || {};
-      $("fSrc").innerHTML = "<option value='all'>All sources</option>" + s.sources.map(function (x) { return "<option value='" + esc(x.src) + "'>" + esc(x.src) + " (" + esc(GN[x.group] || x.group) + (/-local$/.test(x.src) ? ", local PC" : "") + ", " + n(x.players) + ")</option>"; }).join("");
+      var s = await q("sources", { game: UI.game }); GN = s.groups || {};
+      var list = s.sources.filter(function (x) { return inGroup(x.group, UI.group); });
+      // a Platform this game never sent from: say so (zeros alone read like a broken filter; RailEmpire 12-12 had no Android source yet)
+      var seen = s.sources.map(function (x) { return x.group; }).filter(function (g, i, a) { return a.indexOf(g) === i; }).map(function (g) { return GN[g] || GROUPN[g] || g; });
+      NOGROUP = UI.group && !list.length ? UI.game + " has sent no " + (GROUPN[UI.group] || UI.group) + " sessions yet" + (seen.length ? " (sources seen: " + seen.join(", ") + ")" : "") : "";
+      if (UI.src !== "all" && !list.some(function (x) { return x.src === UI.src; })) UI.src = "all";
+      var groups = GROUP_ORDER.concat(list.map(function (x) { return x.group; }).filter(function (g) { return GROUP_ORDER.indexOf(g) < 0; }));
+      $("fSrc").innerHTML = "<option value='all'>" + (UI.group ? "All " + esc(GROUPN[UI.group] || UI.group) + " sources" : "All sources") + "</option>" + groups.filter(function (g, i) { return groups.indexOf(g) === i; }).map(function (g) {
+        var xs = list.filter(function (x) { return x.group === g; }); if (!xs.length) return "";
+        return '<optgroup label="' + esc(GN[g] || GROUPN[g] || g) + '">' + xs.map(function (x) { return "<option value='" + esc(x.src) + "'>" + esc(x.src) + (/-local$/.test(x.src) ? " (local PC)" : "") + " - " + n(x.players) + " players</option>"; }).join("") + "</optgroup>";
+      }).join("");
+      var b = await q("builds", scopeP()), bl = b.builds.slice().reverse();
       DIMS = { src: s.sources.map(function (x) { return x.src; }), build: b.builds.map(function (x) { return x.build || ""; }) };
-      if (UI.src !== "all" && !s.sources.some(function (x) { return x.src === UI.src; })) UI.src = "all";
-      $("fSrc").value = UI.src;
-      $("fBuild").innerHTML = "<option value=''>All builds</option>" + b.builds.slice().reverse().map(function (x) { return "<option value='" + esc(x.build) + "'>" + esc(x.build || "(none)") + " (" + n(x.players) + ")</option>"; }).join("");
       if (UI.build && !b.builds.some(function (x) { return x.build === UI.build; })) UI.build = "";
-      $("fBuild").value = UI.build;
-      var list = (a.country || []).map(function (c) { return c.k; });
-      if (UI.country !== "all" && list.indexOf(UI.country) < 0) list.push(UI.country);
-      $("fCountry").innerHTML = "<option value='all'>All countries</option>" + list.map(function (c) { return "<option>" + esc(c) + "</option>"; }).join("");
-      $("fCountry").value = UI.country;
+      $("fBuild").innerHTML = "<option value=''>All builds</option>" + bl.map(function (x) {
+        return x.build ? "<option value='" + esc(x.build) + "'>" + esc(x.build) + " - " + n(x.players) + " players</option>"
+          : "<option value='__none' disabled title='Sessions sent without a build name: the store cannot filter them'>(no build name) - " + n(x.players) + " players</option>"; }).join("");
+      var a = await q("audience", params({ country: null })), cl = (a.country || []).map(function (c) { return c.k; });
+      if (UI.country !== "all" && cl.indexOf(UI.country) < 0) cl.push(UI.country);
+      $("fCountry").innerHTML = "<option value='all'>All countries</option>" + cl.map(function (c) { return "<option>" + esc(c) + "</option>"; }).join("");
     } catch (e) { }
   }
-  // PL-04.5 (owner 2026-12-02 "fix data refresh on any filter change"): a change swaps the view AT ONCE (cached view of that filter or
-  // Loading - the old numbers never stay under a new filter), reloads the dims first (they may reset src / build, which used to change the
-  // key mid-request so the answer was dropped and nothing redrew until the 30 s / 5 min timer), then reads the data.
+  function setSel(id, val) { var s = $(id); if ([].some.call(s.options, function (o) { return o.value === val && !o.disabled; })) s.value = val; }
+  // every control, the range inputs, the chips and the scope line are drawn FROM UI (never the other way round): the range inputs used to
+  // be shown from the OLD period (a capture listener ran before UI.days changed), so Custom hid them and 28 days showed stale dates
+  function syncControls() {
+    if (UI.game) setSel("fGame", UI.game); $("fGroup").value = UI.group; $("fDays").value = UI.days;
+    setSel("fSrc", UI.src); setSel("fBuild", UI.build); setSel("fCountry", UI.country);
+    showRange(); renderChips(); renderScope();
+  }
+  // PL-04.5: a change swaps the view AT ONCE (cached view of that filter or Loading - the old numbers never stay under a new filter),
+  // reloads the lists first (they may reset src / build), then reads the data. gen++: an answer still on its way may not draw.
+  async function applyFilters(reload, push) {
+    syncControls(); saveUI(); writeHash(push !== false); swapView(); gen++; busy(true);
+    if (reload) await loadDims();
+    syncControls(); saveUI(); writeHash(false); swapView(); refresh();
+  }
   var FMAP = { fGame: "game", fGroup: "group", fSrc: "src", fBuild: "build", fDays: "days", fCountry: "country" };
   Object.keys(FMAP).forEach(function (id) {
-    $(id).addEventListener("change", async function () {
-      UI[FMAP[id]] = this.value; if (id === "fGame") { UI.country = "all"; UI.src = "all"; UI.build = ""; } if (id === "fGroup") UI.src = "all";
-      saveUI(); swapView(); gen++;   // gen++: an answer still on its way for the old filter may not draw
-      if (id === "fGame" || id === "fGroup" || id === "fDays") await loadDims();
-      saveUI(); swapView(); refresh();
+    $(id).addEventListener("change", function () {
+      if (id === "fDays" && this.value === "custom" && !(UI.from && UI.to)) { var r = range(7); UI.from = r.from; UI.to = r.to; }
+      UI[FMAP[id]] = this.value;
+      if (id === "fGame") { UI.country = "all"; UI.src = "all"; UI.build = ""; UI.va = UI.vb = ""; }
+      if (id === "fGroup") UI.src = "all";   // a source of another platform never overrides the Platform
+      if (id === "fDays") pop("datePop", this.value === "custom");
+      applyFilters(id !== "fCountry" && id !== "fBuild");   // Source rescopes the Build list; Game / Platform / Period rescope all lists
     });
   });
-  // custom range: two date inputs shown only for "Custom range"; a change applies when both days are valid (from <= to <= today)
+  // custom range: two date inputs, shown only for "Custom range" on a tab that uses the period; applies when from <= to <= today
   function showRange() {
-    var on = UI.days === "custom", today = utcDay(Date.now()); $("fRange").hidden = !on; $("fFrom").max = $("fTo").max = today;
-    if (on) { $("fFrom").value = UI.from; $("fTo").value = UI.to; }
+    var on = UI.days === "custom" && !(UNUSED[UI.tab] || {}).fDays, today = utcDay(Date.now()); $("fRange").hidden = !on; $("fFrom").max = $("fTo").max = today;
+    if (UI.days === "custom") { $("fFrom").value = UI.from; $("fTo").value = UI.to; } else $("fRangeErr").textContent = "";
+    var rt = UI.tab === "realtime", all = UI.tab === "versions", r = range();
+    $("rtPill").hidden = !rt; $("allTimePill").hidden = !all; $("dateBtn").hidden = rt || all; if (rt || all) pop("", false);
+    $("dateTxt").textContent = (UI.days === "custom" ? "Custom" : periodText()) + "  \u00b7  " + (r.from === r.to ? dshort(r.from) : dshort(r.from) + " - " + dshort(r.to));
+    [].forEach.call($("datePop").querySelectorAll("[data-days]"), function (b) { b.setAttribute("aria-pressed", b.dataset.days === UI.days ? "true" : "false"); });
+    var nf = (UI.src !== "all") + !!UI.build + (UI.country !== "all"); $("addFilter").textContent = nf ? "Filters (" + nf + ")" : "Add filter";
   }
-  $("fDays").addEventListener("change", function () { if (this.value === "custom") { if (!UI.from || !UI.to) { var r = range(7); UI.from = r.from; UI.to = r.to; } } showRange(); }, true);
   ["fFrom", "fTo"].forEach(function (id) {
-    $(id).addEventListener("change", async function () {
+    $(id).addEventListener("change", function () {
       var f = $("fFrom").value, t = $("fTo").value, today = utcDay(Date.now()), bad = !f || !t || f > t || t > today;
       $("fRangeErr").textContent = bad ? (f > t ? "From is after To" : t > today ? "To is in the future" : "Pick both days") : ""; if (bad) return;
-      UI.days = "custom"; UI.from = f; UI.to = t; saveUI(); swapView(); gen++; await loadDims(); swapView(); refresh();
+      UI.days = "custom"; UI.from = f; UI.to = t; applyFilters(true);
     });
   });
   function swapView() { var k = key(); if (cache[k]) { $("view").innerHTML = cache[k]; drawCharts(charts[k]); bindView(UI.tab); } else $("view").innerHTML = '<div class="empty">Loading...</div>'; }
@@ -139,17 +173,106 @@
   function markFilters() {
     ["fDays", "fBuild", "fCountry"].forEach(function (id) { var why = (UNUSED[UI.tab] || {})[id] || ""; $(id).disabled = !!why; $(id).title = why; $(id).parentNode.classList.toggle("off", !!why); });
     var why = (UNUSED[UI.tab] || {}).fDays || ""; $("fFrom").disabled = $("fTo").disabled = !!why; $("fRange").title = why; $("fRange").classList.toggle("off", !!why);
+    showRange(); renderChips(); renderScope();
   }
-  $("refresh").onclick = function () { loadDims().then(function () { swapView(); refresh(); }); };   // a manual Refresh also re-reads the lists
+  // PL-06 chips: one per active filter, its x clears it; a filter this tab cannot apply is shown struck through with the reason
+  var FID = { group: "fGroup", src: "fSrc", build: "fBuild", country: "fCountry", days: "fDays" };
+  function periodText() { return UI.days === "custom" ? UI.from + " .. " + UI.to + " (UTC)" : ({ 1: "Today", 7: "Last 7 days", 28: "Last 28 days", 90: "Last 90 days", 130: "Last 130 days" })[UI.days] || UI.days + " days"; }
+  function renderChips() {
+    var c = [], off = UNUSED[UI.tab] || {};
+    if (UI.group) c.push(["group", "Platform: " + (GROUPN[UI.group] || UI.group)]);
+    if (UI.src !== "all") c.push(["src", "Source: " + UI.src]);
+    if (UI.build) c.push(["build", "Build: " + UI.build]);
+    if (UI.country !== "all") c.push(["country", "Country: " + UI.country]);
+    if (UI.days !== "7") c.push(["days", "Period: " + periodText()]);
+    $("chips").innerHTML = c.map(function (x) { var why = off[FID[x[0]]];
+      return '<span class="chip' + (why ? ' off" title="' + esc(why) + ' - not applied on this tab' : "") + '" data-chipk="' + x[0] + '">' + esc(x[1]) + '<button type="button" class="x" data-chip="' + x[0] + '" aria-label="Clear ' + esc(x[1]) + '"></button></span>'; }).join("") +
+      (c.length ? '<button type="button" class="ghost chipreset" data-chip="all">Reset filters</button>' : "");
+    $("chips").hidden = !c.length;
+  }
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest && e.target.closest("[data-chip]"); if (!b) return;
+    var k = b.dataset.chip, all = k === "all";
+    if (all || k === "group") { UI.group = ""; UI.src = "all"; } if (all || k === "src") UI.src = "all"; if (all || k === "build") UI.build = "";
+    if (all || k === "country") UI.country = "all"; if (all || k === "days") UI.days = "7";
+    applyFilters(true);
+  });
+  // PL-06 scope line: which filters this tab applies, and which part of it ignores which one (the store keeps no such column there)
+  var FN = { group: "Platform", src: "Source", build: "Build", country: "Country", days: "Period" }, ALLF = ["group", "src", "build", "country", "days"];
+  var SCOPE = {
+    realtime: [["group", "src", "build", "country"], "always the last 30 minutes; Top events today = the UTC day"],
+    overview: [ALLF, "days are UTC; today is still filling"],
+    retention: [ALLF, "cohorts = players who installed in the period; Build and Country = the player's first build / country"],
+    levels: [ALLF, ""],
+    behaviour: [ALLF, "the screen trouble table ignores Country and its Buttons column ignores every filter (stored without them); churn uses installs 8+ days old"],
+    sessions: [ALLF, "the newest 200 sessions"],
+    versions: [["group", "src", "country"], "compares whole builds over all time"],
+    benchmarks: [ALLF, "KPIs over at least the last 28 days"],
+    revenue: [ALLF, "LTV / ROAS: installs of the last 90 days; their revenue side ignores Build"],
+    events: [ALLF, "event parameters ignore Country (stored without it)"],
+    audience: [ALLF, ""],
+    errors: [["group", "src", "build", "days"], "errors are stored without a country"] };
+  function renderScope() {
+    var s = SCOPE[UI.tab]; if (!s) { $("scope").textContent = ""; return; }
+    $("scope").innerHTML = (NOGROUP ? '<b class="warnline">' + esc(NOGROUP) + ".</b> " : "") + esc("Applies here: " + s[0].map(function (k) { return FN[k]; }).join(", ") + (s[1] ? ". Note: " + s[1] + "." : "."));
+  }
+  // PL-06 the view lives in the URL hash (tab + filters): a link opens the same view, Back / Forward walk the views. The URL wins over the
+  // view kept in localStorage (a shared link must open what was shared).
+  var HK = ["tab", "game", "group", "src", "build", "country", "days", "from", "to"];
+  function writeHash(push) {
+    var p = new URLSearchParams();
+    HK.forEach(function (k) { var x = UI[k]; if ((k === "from" || k === "to") && UI.days !== "custom") return; if (x == null || x === "" || ((k === "src" || k === "country") && x === "all") || (k === "days" && x === "7")) return; p.set(k, x); });
+    var h = "#" + p.toString(); if (h === location.hash) return;
+    try { history[push ? "pushState" : "replaceState"](null, "", location.pathname + location.search + h); } catch (e) { }
+  }
+  function readHash() {
+    if (!location.hash || location.hash.length < 2) return false;
+    var p = new URLSearchParams(location.hash.slice(1)), tabs = [].map.call(document.querySelectorAll(".tabs button"), function (b) { return b.dataset.tab; });
+    UI.tab = tabs.indexOf(p.get("tab")) >= 0 ? p.get("tab") : UI.tab; if (p.get("game")) UI.game = p.get("game");
+    UI.group = GROUPN[p.get("group")] ? p.get("group") : ""; UI.src = p.get("src") || "all"; UI.build = p.get("build") || ""; UI.country = p.get("country") || "all";
+    var d = p.get("days") || "7", f = p.get("from") || "", t = p.get("to") || "";
+    if (d === "custom" && /^\d{4}-\d{2}-\d{2}$/.test(f) && /^\d{4}-\d{2}-\d{2}$/.test(t) && f <= t) { UI.days = "custom"; UI.from = f; UI.to = t; } else UI.days = d === "custom" || !$("fDays").querySelector('option[value="' + d.replace(/"/g, "") + '"]') ? "7" : d;
+    return true;
+  }
+  addEventListener("popstate", function () {
+    if (!API || !readHash()) return;
+    if (![].some.call($("fGame").options, function (o) { return o.value === UI.game; })) UI.game = $("fGame").value;
+    markTabs(); markFilters(); applyFilters(true, false);
+  });
+  function busy(on) { $("busy").hidden = !on; }
+  $("refresh").onclick = function () { applyFilters(true, false); };   // a manual Refresh also re-reads the lists
   Array.prototype.forEach.call(document.querySelectorAll(".tabs button"), function (b) { b.onclick = function () { show(b.dataset.tab); }; });
+  // arrow keys / Home / End move between the report tabs (role=tab)
+  document.querySelector(".tabs").addEventListener("keydown", function (e) {
+    if (!/^(Arrow(Up|Down|Left|Right)|Home|End)$/.test(e.key)) return;
+    var bs = [].slice.call(this.querySelectorAll("button")), i = bs.indexOf(document.activeElement); if (i < 0) return; e.preventDefault();
+    var j = e.key === "Home" ? 0 : e.key === "End" ? bs.length - 1 : (i + (/Down|Right/.test(e.key) ? 1 : -1) + bs.length) % bs.length;
+    bs[j].focus(); show(bs[j].dataset.tab);
+  });
+  var TITLE = { realtime: "Realtime", overview: "Dashboard", events: "Events", levels: "Levels funnel", behaviour: "Engagement", sessions: "Sessions", retention: "Retention",
+    audience: "Audience", versions: "Releases", revenue: "Revenue", benchmarks: "Benchmarks", errors: "Errors" };
+  // Firebase-style popovers (date range, Add filter): one open at a time, closed by Escape, an outside click or Done
+  function pop(id, open) {
+    ["datePop", "filterPop"].forEach(function (p) { var on = p === id && open; $(p).hidden = !on; var b = $(p === "datePop" ? "dateBtn" : "addFilter"); if (b) b.setAttribute("aria-expanded", on ? "true" : "false"); });
+  }
+  $("dateBtn").onclick = function () { pop("datePop", $("datePop").hidden); };
+  $("addFilter").onclick = function () { pop("filterPop", $("filterPop").hidden); };
+  $("filterDone").onclick = function () { pop("", false); };
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape") pop("", false); });
+  document.addEventListener("pointerdown", function (e) { var t = e.target; if (!t.closest || t.closest(".pop, #dateBtn, #addFilter")) return; if (!$("datePop").hidden || !$("filterPop").hidden) pop("", false); });
+  $("datePop").querySelector(".presets").innerHTML = [].map.call($("fDays").options, function (o) { return '<button type="button" class="preset" data-days="' + o.value + '">' + esc(o.textContent) + "</button>"; }).join("");
+  $("datePop").addEventListener("click", function (e) { var b = e.target.closest && e.target.closest("[data-days]"); if (!b) return; var d = $("fDays"); d.value = b.dataset.days; d.dispatchEvent(new Event("change")); });
+  var MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  function dshort(d) { var p = d.split("-"); return MON[+p[1] - 1] + " " + (+p[2]); }
+  function markTabs() {
+    $("pageTitle").textContent = TITLE[UI.tab] || UI.tab; document.title = (TITLE[UI.tab] || "Analytics") + " - " + (UI.game || "Studio Analytics"); Array.prototype.forEach.call(document.querySelectorAll(".tabs button"), function (b) { var on = b.dataset.tab === UI.tab; b.setAttribute("aria-selected", on ? "true" : "false"); b.tabIndex = on ? 0 : -1; }); }
 
-  function show(tab) {
-    UI.tab = tab; saveUI(); clearInterval(replayTimer); markFilters();
-    Array.prototype.forEach.call(document.querySelectorAll(".tabs button"), function (b) { b.setAttribute("aria-selected", b.dataset.tab === tab ? "true" : "false"); });
+  function show(tab, push) {
+    UI.tab = tab; saveUI(); clearInterval(replayTimer); markTabs(); markFilters(); writeHash(push !== false);
     swapView();
     refresh();
   }
-  function key() { return [UI.tab, UI.game, UI.group, UI.src, UI.build, UI.days, UI.days === "custom" ? UI.from + ".." + UI.to : "", UI.country, UI.by, UI.sesf, UI.va, UI.vb].join("|"); }
+  function key() { return [UI.tab, UI.game, UI.group, UI.src, UI.build, UI.days, UI.days === "custom" ? UI.from + ".." + UI.to : "", UI.country, UI.by, UI.sesf, UI.va, UI.vb, UI.tab === "overview" ? UI.metric : ""].join("|"); }
   var LAST_RT = null;
   // PL-05: the Source / Build / Country lists used to load only on a game change, so a new build or source never showed up until a reload.
   // Realtime (60 s): reload them only when its answer names a source / build the lists do not hold (no extra calls otherwise);
@@ -161,18 +284,30 @@
   }
   var gen = 0;   // only the newest refresh may draw and re-arm the timer (two overlapping ones used to start two polling loops)
   // the auto timer: skipped while hidden (visible again = one refresh) and after IDLE_MS without input (banner + Resume)
-  function arm(tab) { clearTimeout(timer); timer = setTimeout(auto, tab === "realtime" ? REFRESH_FAST : REFRESH_SLOW); }
+  var nextAt = 0;   // when the next auto refresh is due (the header counts down to it; no extra calls)
+  function arm(tab) { clearTimeout(timer); var ms = tab === "realtime" ? REFRESH_FAST : REFRESH_SLOW; nextAt = Date.now() + ms; timer = setTimeout(auto, ms); }
   function auto() {
+    nextAt = 0;
     if (document.hidden) return;   // visibilitychange restarts it
     if (Date.now() - lastInput > IDLE_MS) { paused = true; $("paused").hidden = false; return; }
-    if (dimsStale(UI.tab)) { var k0 = key(); loadDims().then(function () { if (key() !== k0) swapView(); refresh(); }); return; }
+    if (dimsStale(UI.tab)) { var k0 = key(); loadDims().then(function () { syncControls(); saveUI(); writeHash(false); if (key() !== k0) swapView(); refresh(); }); return; }
     refresh();
   }
+  // PL-06 live status, local clock only: "Updated hh:mm - next in N s", and Realtime's "last event" age keeps counting between the 60 s calls
+  var rtGot = 0, rtAge = null;
+  setInterval(function () {
+    if (!lastOk || !API) return;
+    var t = "Updated " + hhmm(lastOk) + (paused ? " - auto-refresh paused" : nextAt > Date.now() && !document.hidden ? " - next in " + secs(Math.ceil((nextAt - Date.now()) / 1000)) : "");
+    if ($("upd").textContent !== t) $("upd").textContent = t;
+    var el = UI.tab === "realtime" && rtAge != null && document.querySelector('#view [data-v="realtime.lastEventAgeS"]');
+    if (el) el.textContent = secs(rtAge + Math.round((Date.now() - rtGot) / 1000));
+  }, 1000);
   function wake() { lastInput = Date.now(); if (paused) { paused = false; $("paused").hidden = true; if (API) refresh(); } }
   ["pointerdown", "keydown", "wheel", "touchstart"].forEach(function (t) { addEventListener(t, wake, { passive: true, capture: true }); });
   async function refresh() {
-    clearTimeout(timer); var my = ++gen;
-    if (!UI.game) { $("view").innerHTML = '<div class="empty">No game sends live data yet. Register one in Telegram: /register &lt;Game&gt;.</div>'; return; }
+    clearTimeout(timer); nextAt = 0; var my = ++gen;
+    if (!UI.game) { busy(false); $("view").innerHTML = '<div class="empty">No game sends live data yet. Register one in Telegram: /register &lt;Game&gt;.</div>'; return; }
+    busy(true);
     var k = key(), tab = UI.tab;
     try {
       SPECS = []; var html = await RENDER[tab](), specs = SPECS;
@@ -184,7 +319,7 @@
       $("stale").hidden = false; $("stale").textContent = lastOk ? "Cannot reach the analytics server - showing numbers from " + hhmm(lastOk) + " (stale since then)." : "Cannot reach the analytics server: " + e.message;
       if (cache[k]) { $("view").innerHTML = cache[k]; drawCharts(charts[k]); bindView(tab); }
     } finally {
-      if (my === gen) arm(tab);
+      if (my === gen) { arm(tab); busy(false); }
     }
   }
 
@@ -290,62 +425,123 @@
     var max = niceMax(Math.max.apply(null, all)), step = (W - L) / Math.max(1, xs.length - 1), X = function (i) { return xs.length === 1 ? L + (W - L) / 2 : L + i * step; }, Y = function (val) { return T + (H - T - B) * (1 - val / max); };
     var s = '<svg class="chart" width="' + W + '" height="' + H + '" role="img" aria-label="' + esc(opt.aria) + '">';
     for (var g = 0; g <= 4; g++) { var y = Y(max * g / 4); s += '<line class="gridl" x1="' + L + '" x2="' + W + '" y1="' + y + '" y2="' + y + '"/><text class="axis" x="' + (L - 6) + '" y="' + (y + 4) + '" text-anchor="end">' + n(Math.round(max * g / 4)) + "</text>"; }
-    series.forEach(function (se) {
-      s += '<polyline fill="none" stroke="' + se.color + '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="' + se.values.map(function (val, i) { return X(i) + "," + Y(val); }).join(" ") + '"/>';
-      if (xs.length <= 31) se.values.forEach(function (val, i) { s += '<circle cx="' + X(i) + '" cy="' + Y(val) + '" r="3" fill="' + se.color + '" stroke="var(--surface-1)" stroke-width="2"/>'; });
+    series.forEach(function (se, si) {   // PL-06: series 2+ dashed, so a line under an equal one stays visible
+      s += '<polyline fill="none" stroke="' + se.color + '" stroke-width="' + (se.dash ? 2 : 2.5) + '" stroke-linejoin="round" stroke-linecap="round"' + (se.dash ? ' stroke-dasharray="5 4" opacity=".8"' : "") + ' points="' + se.values.map(function (val, i) { return X(i) + "," + Y(val); }).join(" ") + '"/>';
+      if (xs.length <= 31 && !se.dash) se.values.forEach(function (val, i) { s += '<circle cx="' + X(i) + '" cy="' + Y(val) + '" r="3.5" fill="' + se.color + '" stroke="var(--surface-1)" stroke-width="1.5"/>'; });
     });
     var every = Math.ceil(xs.length / Math.max(1, Math.floor((W - L) / 60))), hw = xs.length > 1 ? step : W - L;
     xs.forEach(function (x, i) {
-      var tip = x + series.map(function (se) { return "\n" + se.name + ": " + n(se.values[i]); }).join("");
-      s += '<rect class="hit" x="' + (X(i) - hw / 2) + '" y="' + T + '" width="' + hw + '" height="' + (H - T - B) + '" data-tip="' + esc(tip) + '"/>';
-      if (i % every === 0 || i === xs.length - 1) s += '<text class="axis" x="' + X(i) + '" y="' + (H - 6) + '" text-anchor="' + (i === xs.length - 1 && xs.length > 1 ? "end" : i === 0 && xs.length > 1 ? "start" : "middle") + '">' + esc(x.slice(5)) + "</text>";
+      var tip = x + series.map(function (se) { return "\n" + se.name + (se.dates ? " (" + se.dates[i] + ")" : "") + ": " + (se.fmt || n)(se.values[i]); }).join("");
+      // PL-06: hover rects clamped to the plot (the last one stuck out half its width past the card, gate "nothing off screen")
+      var x0 = Math.max(L, X(i) - hw / 2), x1 = Math.min(W, X(i) + hw / 2);
+      s += '<rect class="hit" x="' + x0 + '" y="' + T + '" width="' + Math.max(1, x1 - x0) + '" height="' + (H - T - B) + '" data-tip="' + esc(tip) + '"/>';
+      if ((i % every === 0 && (i === xs.length - 1 || xs.length - 1 - i >= Math.max(1, every * 0.6))) || i === xs.length - 1) s += '<text class="axis" x="' + X(i) + '" y="' + (H - 6) + '" text-anchor="' + (i === xs.length - 1 && xs.length > 1 ? "end" : i === 0 && xs.length > 1 ? "start" : "middle") + '">' + esc(x.slice(5)) + "</text>";
     });
     return s + "</svg>";
   }
-  function legend(series) { return '<div class="legend">' + series.map(function (s) { return '<span><i style="background:' + s.color + '"></i>' + esc(s.name) + "</span>"; }).join("") + "</div>"; }
+  function legend(series) { return '<div class="legend">' + series.map(function (s) { return '<span><i class="' + (s.dash ? "dash" : "") + '" style="' + (s.dash ? "border-color:" : "background:") + s.color + '"></i>' + esc(s.name) + "</span>"; }).join("") + "</div>"; }
   var tblN = 0;
-  function table(head, rows, name) {
-    var id = "t" + (++tblN);
-    return '<div class="tblhead"><button type="button" class="ghost csv" data-csv="' + id + '" data-name="' + esc(name || "table") + '">CSV</button></div><div class="scroll"><table class="tbl" id="' + id + '"><thead><tr>' +
-      head.map(function (h) { return "<th" + (h.num ? ' class="num"' : "") + ">" + esc(typeof h === "string" ? h : h.t) + "</th>"; }).join("") + "</tr></thead><tbody>" + rows.join("") + "</tbody></table></div>";
+  var TABLE_SEARCH_MIN_ROWS = 15;
+  function table(head, rows, name, ps) {
+    var id = "t" + (++tblN), nm = esc(name || "table"); ps = ps == null ? 10 : ps;
+    return '<div class="tblhead">' + (rows.length > TABLE_SEARCH_MIN_ROWS ? '<input type="search" class="tsearch" data-for="' + id + '" placeholder="Search ' + rows.length + ' rows" aria-label="Search this table">' : "") +
+      '<button type="button" class="ghost csv" data-csv="' + id + '" data-name="' + nm + '">CSV</button></div><div class="scroll"><table class="tbl" id="' + id + '" data-name="' + nm + '" data-ps="' + ps + '"><thead><tr>' +
+      head.map(function (h) { var t = typeof h === "string" ? h : h.t; return "<th" + (h.num ? ' class="num"' : "") + (t ? ' aria-sort="none"><button type="button" class="sortb">' + esc(t) + "</button>" : ">") + "</th>"; }).join("") + "</tr></thead><tbody>" + rows.join("") + "</tbody></table></div>" + (ps && rows.length > ps ? '<div class="pager" data-for="' + id + '"></div>' : "");
   }
+  var PAGE = {};
+  function paginate(t) {
+    var ps = +t.dataset.ps || 0, pg = document.querySelector('.pager[data-for="' + t.id + '"]'); if (!ps || !pg || !t.tBodies[0]) return;
+    var all = [].slice.call(t.tBodies[0].rows), rows = all.filter(function (r) { return !r.hidden; }), pages = Math.max(1, Math.ceil(rows.length / ps)), p = Math.min(PAGE[t.dataset.name] || 0, pages - 1);
+    PAGE[t.dataset.name] = p; all.forEach(function (r) { r.classList.remove("pgh"); }); rows.forEach(function (r, i) { if (i < p * ps || i >= (p + 1) * ps) r.classList.add("pgh"); });
+    pg.innerHTML = rows.length > ps ? "<span>" + (p * ps + 1) + "-" + Math.min(rows.length, (p + 1) * ps) + " of " + rows.length + '</span><button type="button" class="pgb prev" data-pg="-1" data-t="' + t.id + '" aria-label="Previous page"' + (p ? "" : " disabled") + '></button><button type="button" class="pgb next" data-pg="1" data-t="' + t.id + '" aria-label="Next page"' + (p < pages - 1 ? "" : " disabled") + "></button>" : "";
+  }
+  document.addEventListener("click", function (e) { var b = e.target.closest && e.target.closest("[data-pg]"); if (!b) return; var t = document.getElementById(b.dataset.t); if (!t) return; PAGE[t.dataset.name] = (PAGE[t.dataset.name] || 0) + +b.dataset.pg; paginate(t); });
+  // PL-06 sort: numbers as numbers ("1,234", "12.5%", "$0.01", "L7", "9 m 44 s"), "-" last; kept per table name across refreshes
+  var SORT = {}, SEARCH = {};
+  function cellKey(td) {
+    var nm = td && td.querySelector(".nm"), t = (nm || td ? (nm || td).textContent : "").replace(/\s+/g, " ").trim(), m; if (t === "" || t === "-" || t === "\u2026") return null;
+    if ((m = /^L?(-?[\d,]*\.?\d+) ?(%|s)?$/.exec(t.replace(/^\$/, "")))) return parseFloat(m[1].replace(/,/g, ""));
+    if (/^(\d+ h ?)?(\d+ m ?)?(\d+ s)?$/.test(t)) { var sec = 0; t.replace(/(\d+) (h|m|s)/g, function (_, x, u) { sec += +x * (u === "h" ? 3600 : u === "m" ? 60 : 1); }); return sec; }
+    return t.toLowerCase();
+  }
+  function sortTable(tbl, col, dir) {
+    var tb = tbl.tBodies[0]; if (!tb || !tbl.tHead) return;
+    var rows = [].slice.call(tb.rows), pin = rows.filter(function (r) { return r.dataset.pin; }), rest = rows.filter(function (r) { return !r.dataset.pin; });
+    rest.sort(function (a, b) { var x = cellKey(a.cells[col]), y = cellKey(b.cells[col]); if (x === y) return 0; if (x == null) return 1; if (y == null) return -1;
+      return (typeof x === typeof y ? (x < y ? -1 : 1) : typeof x === "number" ? -1 : 1) * dir; });
+    pin.concat(rest).forEach(function (r) { tb.appendChild(r); }); PAGE[tbl.dataset.name] = 0; paginate(tbl);
+    [].forEach.call(tbl.tHead.rows[0].cells, function (th, i) { if (th.hasAttribute("aria-sort")) th.setAttribute("aria-sort", i === col ? (dir > 0 ? "ascending" : "descending") : "none"); });
+  }
+  function searchTable(tbl, text) { var w = String(text || "").toLowerCase().trim(); [].forEach.call(tbl.tBodies[0] ? tbl.tBodies[0].rows : [], function (r) { r.hidden = !!w && r.textContent.toLowerCase().indexOf(w) < 0 && !r.dataset.pin; }); PAGE[tbl.dataset.name] = 0; paginate(tbl); }
+  function tablesApply(root) {   // the kept sort / search of each table, after every draw
+    [].forEach.call((root || $("view")).querySelectorAll("table.tbl[data-name]"), function (t) {
+      var nm = t.dataset.name; if (SORT[nm]) sortTable(t, SORT[nm][0], SORT[nm][1]);
+      if (SEARCH[nm]) { searchTable(t, SEARCH[nm]); var i = document.querySelector('.tsearch[data-for="' + t.id + '"]'); if (i) i.value = SEARCH[nm]; }
+      paginate(t); });
+  }
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest && e.target.closest("th > button.sortb"); if (!b) return;
+    var th = b.parentNode, tbl = th.closest("table"), col = [].indexOf.call(th.parentNode.cells, th), cur = th.getAttribute("aria-sort");
+    var dir = cur === "ascending" ? -1 : cur === "descending" ? 1 : th.classList.contains("num") ? -1 : 1;   // numbers start biggest first
+    SORT[tbl.dataset.name] = [col, dir]; sortTable(tbl, col, dir);
+  });
+  document.addEventListener("input", function (e) {
+    if (!e.target.classList || !e.target.classList.contains("tsearch")) return;
+    var t = document.getElementById(e.target.dataset.for); if (!t) return; SEARCH[t.dataset.name] = e.target.value; searchTable(t, e.target.value);
+  });
   function kv(rows, name) { return table([{ t: "Metric" }, { t: "Value", num: 1 }], rows.map(function (r) { return "<tr><td>" + esc(r[0]) + '</td><td class="num">' + r[1] + "</td></tr>"; }), name); }
   function empty(t) { return '<div class="empty">' + esc(t) + "</div>"; }
   function tile(label, keyv, text, extra) { return '<div class="tile"><div class="k">' + esc(label) + '</div><div class="v">' + v(keyv, text) + "</div>" + (extra || "") + "</div>"; }
-  function card(title, body, wide, titleHtml) { return '<div class="card' + (wide ? " wide" : "") + '"><h3>' + (titleHtml ? title : esc(title)) + "</h3>" + body + "</div>"; }
+  function card(title, body, wide, titleHtml) { return '<div class="card' + (wide ? " wide" : "") + '">' + (title ? "<h3>" + (titleHtml ? title : esc(title)) + "</h3>" : "") + body + "</div>"; }
 
   // ---------- reports ----------
   var RENDER = {
     realtime: async function () {
       // PL-04 Firebase-like Realtime: KPIs + per-minute bars beside a world map of players, then the last-30-minute breakdowns
-      var r = await q("realtime", params({ from: null, to: null })), now = Date.now(); LAST_RT = r;
+      var r = await q("realtime", params({ from: null, to: null })), now = Date.now(); LAST_RT = r; rtAge = r.lastEventAgeS; rtGot = now;
       var bars = r.bars.map(function (b) { var ago = Math.max(0, Math.round((now - b.t) / 60000)); return { label: ago ? "-" + ago + " min" : "now", value: b.users, tip: hhmm(b.t) + "\nPlayers: " + b.users }; });
-      var none = "No players in the last 30 minutes.";
-      var kt = function (title, list, head, pre, name) { return card(title, list && list.length ? table([{ t: head }, { t: "Players", num: 1 }], list.map(function (x) { return "<tr><td>" + esc(x.k) + '</td><td class="num">' + v(pre + x.k, n(x.n)) + "</td></tr>"; }), name) : empty(none)); };
+      var none = "No users in the last 30 minutes.";
+      // Firebase realtime cards: name with a share bar under it, the count, top 5 then "1-5 of N" pages
+      var share = function (name, x, tot) { return '<div class="nm">' + esc(name) + '</div><div class="shr"><i style="width:' + (tot ? Math.max(2, 100 * x / tot).toFixed(1) : 0) + '%"></i></div>'; };
+      var kt = function (title, list, head, pre, name) { var tot = r.users30 || (list || []).reduce(function (a, x) { return a + x.n; }, 0);
+        return card(title, list && list.length ? table([{ t: head }, { t: "Users", num: 1 }], list.map(function (x) { return "<tr><td>" + share(x.k, x.n, tot) + '</td><td class="num">' + v(pre + x.k, n(x.n)) + "</td></tr>"; }), name, 5) : empty(none)); };
       var cities = (r.points || []).map(function (p) { return { k: (p.city || "?") + ", " + p.c, n: p.n }; });
-      var overviewCard = card("Realtime overview", '<div class="rt"><div class="rt-kpi"><div class="tiles rt-tiles">' +
-          tile("Players, last 30 min", "realtime.users30", n(r.users30)) + tile("Players, last 5 min", "realtime.users5", n(r.users5)) + tile("New players (first open), 30 min", "realtime.new30", n(r.new30)) + "</div>" +
-          '<p class="muted">Players per minute. Last event ' + v("realtime.lastEventAgeS", r.lastEventAgeS == null ? "never" : secs(r.lastEventAgeS)) + " ago</p>" + barChart(bars, { aria: "Players per minute, last 30 minutes", h: 140 }) + "</div>" +
+      var overviewCard = card("", '<div class="rt"><div class="rt-kpi"><div class="rt-label">Users in last 30 minutes</div><div class="hero">' + v("realtime.users30", n(r.users30)) + "</div>" +
+          '<div class="rt-sub"><span>Last 5 min <b>' + v("realtime.users5", n(r.users5)) + '</b></span><span>New users <b>' + v("realtime.new30", n(r.new30)) + "</b></span></div>" +
+          '<div class="rt-label">Users per minute</div>' + barChart(bars, { aria: "Users per minute, last 30 minutes", h: 120 }) + '<p class="muted">Last event ' + v("realtime.lastEventAgeS", r.lastEventAgeS == null ? "never" : secs(r.lastEventAgeS)) + " ago</p></div>" +
           '<div class="rt-map">' + mapChart(r.points || []) + '<p class="muted">Each dot is a city (about 10 km); its size is the number of players there now. Location comes from the network, never from the game.</p></div></div>', true);
       return '<div class="grid">' + overviewCard +
-        card("Event count by event name (last 30 min)", (r.events30 || []).length ? table([{ t: "Event" }, { t: "Count", num: 1 }], r.events30.map(function (e) { return "<tr><td>" + esc(e.n) + '</td><td class="num">' + v("realtime.ev." + e.n, n(e.c)) + "</td></tr>"; }), "realtime_events") : empty("No events in the last 30 minutes.")) +
-        kt("Players by city (the map as a table)", cities, "City", "realtime.city.", "realtime_cities") +
-        kt("Players by country", (r.countries || []).map(function (c) { return { k: c.c, n: c.n }; }), "Country", "realtime.country.", "realtime_countries") +
-        kt("Players by source", r.bySrc, "Source", "realtime.src.", "realtime_sources") +
-        kt("Players by build", r.byBuild, "Build", "realtime.build.", "realtime_builds") +
-        kt("Players by OS", r.byOs, "OS", "realtime.os.", "realtime_os") +
-        kt("Players by screen now", r.screens, "Screen", "realtime.sc.", "realtime_screens") +
-        card("Top events today (UTC)", r.eventsToday.length ? table([{ t: "Event" }, { t: "Count", num: 1 }], r.eventsToday.map(function (e) { return "<tr><td>" + esc(e.n) + '</td><td class="num">' + n(e.c) + "</td></tr>"; }), "events_today") : empty("No events today.")) + "</div>";
+        kt("Users by country", (r.countries || []).map(function (c) { return { k: c.c, n: c.n }; }), "Country", "realtime.country.", "realtime_countries") +
+        kt("Users by city", cities, "City", "realtime.city.", "realtime_cities") +
+        kt("Users by source", r.bySrc, "Source", "realtime.src.", "realtime_sources") +
+        kt("Users by screen now", r.screens, "Screen", "realtime.sc.", "realtime_screens") +
+        kt("Users by build", r.byBuild, "Build", "realtime.build.", "realtime_builds") +
+        kt("Users by OS", r.byOs, "OS", "realtime.os.", "realtime_os") +
+        (function (ev) { var tot = ev.reduce(function (a, e) { return a + e.c; }, 0);
+          return card("Event count by event name, last 30 min", ev.length ? table([{ t: "Event name" }, { t: "Count", num: 1 }], ev.map(function (e) { return "<tr><td>" + share(e.n, e.c, tot) + '</td><td class="num">' + v("realtime.ev." + e.n, n(e.c)) + "</td></tr>"; }), "realtime_events", 5) : empty("No events in the last 30 minutes.")); })(r.events30 || []) +
+        (function (ev) { var tot = ev.reduce(function (a, e) { return a + e.c; }, 0);
+          return card("Event count today (UTC)", ev.length ? table([{ t: "Event name" }, { t: "Count", num: 1 }], ev.map(function (e) { return "<tr><td>" + share(e.n, e.c, tot) + '</td><td class="num">' + n(e.c) + "</td></tr>"; }), "events_today", 5) : empty("No events today.")); })(r.eventsToday || []) + "</div>";
     },
     overview: async function () {
-      var o = await q("overview", params()), pr = range(span(), span()), prev = await q("overview", params({ from: pr.from, to: pr.to }));
-      var tiles = [["DAU (" + o.to + ")", "overview.dau", o.dau, prev.dau, n, true], ["WAU", "overview.wau", o.wau, prev.wau, n, true], ["MAU", "overview.mau", o.mau, prev.mau, n, true],
-        ["New players", "overview.newPlayers", o.newPlayers, prev.newPlayers, n, true], ["Sessions / player / day", "overview.sessionsPerPlayer", o.sessionsPerPlayer, prev.sessionsPerPlayer, String, true],
-        ["Engagement / player / day", "overview.engagedSPerPlayer", o.engagedSPerPlayer, prev.engagedSPerPlayer, secs, true]];
-      var xs = o.series.map(function (s) { return s.day; }), S = [{ name: "Daily players", color: "var(--series-1)", values: o.series.map(function (s) { return s.dau; }) }, { name: "New players", color: "var(--series-2)", values: o.series.map(function (s) { return s.new; }) }];
-      return '<div class="tiles">' + tiles.map(function (t) { return tile(t[0], t[1], t[4](t[2]), delta(t[2], t[3], t[5])); }).join("") + "</div>" +
-        card("Players per day", legend(S) + lineChart(xs, S, { aria: "Daily and new players per day" }), true) +
-        card("Per day", table([{ t: "Day" }, { t: "Players", num: 1 }, { t: "New", num: 1 }, { t: "Sessions", num: 1 }, { t: "Engaged / player", num: 1 }], o.series.slice().reverse().map(function (s) { return "<tr><td>" + s.day + '</td><td class="num">' + n(s.dau) + '</td><td class="num">' + n(s.new) + '</td><td class="num">' + n(s.sessions) + '</td><td class="num">' + secs(s.dau ? Math.round(s.engagedS / s.dau) : 0) + "</td></tr>"; }), "overview_per_day"), true);
+      // a KPI card click redraws from the answers it already has (no server call); any filter change reads them again
+      var kk = [UI.game, UI.group, UI.src, UI.build, UI.country, UI.days, UI.from, UI.to].join("|"), o, prev;
+      if (OVLOCAL && LAST_OV && LAST_OV.k === kk) { o = LAST_OV.o; prev = LAST_OV.prev; }
+      else { var pr = range(span(), span()); o = await q("overview", params()); prev = await q("overview", params({ from: pr.from, to: pr.to })); LAST_OV = { k: kk, o: o, prev: prev }; }
+      OVLOCAL = false;
+      var MET = { dau: ["Users per day", function (s) { return s.dau; }, n], new: ["New users per day", function (s) { return s.new; }, n], sessions: ["Sessions per day", function (s) { return s.sessions; }, n],
+        eng: ["Engagement time per user (s)", function (s) { return s.dau ? Math.round(s.engagedS / s.dau) : 0; }, secs] }, met = MET[UI.metric] ? UI.metric : "dau", M = MET[met];
+      var xs = o.series.map(function (s) { return s.day; }), off = o.series.length - prev.series.length;
+      var S = [{ name: periodText(), color: "var(--series-1)", values: o.series.map(M[1]), fmt: M[2] },
+        { name: "Preceding period", color: "var(--text-secondary)", dash: true, fmt: M[2], values: o.series.map(function (s, i) { var p = prev.series[i - off]; return p ? M[1](p) : 0; }), dates: o.series.map(function (s, i) { var p = prev.series[i - off]; return p ? p.day : ""; }) }];
+      var tiles = [["Daily active users (" + dshort(o.to) + ")", "overview.dau", o.dau, prev.dau, n, true, "dau"], ["New users", "overview.newPlayers", o.newPlayers, prev.newPlayers, n, true, "new"],
+        ["Engagement time / user / day", "overview.engagedSPerPlayer", o.engagedSPerPlayer, prev.engagedSPerPlayer, secs, true, "eng"], ["Sessions / user / day", "overview.sessionsPerPlayer", o.sessionsPerPlayer, prev.sessionsPerPlayer, String, true, "sessions"],
+        ["Weekly active users", "overview.wau", o.wau, prev.wau, n, true, ""], ["Monthly active users", "overview.mau", o.mau, prev.mau, n, true, ""]];
+      var kpis = '<div class="tiles kpis" role="tablist" aria-label="Chart metric">' + tiles.map(function (t) {
+        var body = '<div class="k">' + esc(t[0]) + '</div><div class="v">' + v(t[1], t[4](t[2])) + "</div>" + delta(t[2], t[3], t[5]);
+        return t[6] ? '<button type="button" role="tab" class="tile kpi" data-metric="' + t[6] + '" aria-selected="' + (met === t[6]) + '">' + body + "</button>" : '<div class="tile">' + body + "</div>"; }).join("") + "</div>" +
+        '<p class="muted cap">Arrows compare with the preceding ' + span() + (span() === 1 ? " day" : " days") + '. Click a card to chart it.</p>';
+      return kpis + card(M[0], legend(S) + lineChart(xs, S, { aria: M[0] + ", this period and the preceding one" }), true) +
+        card("Per day", table([{ t: "Day" }, { t: "Users", num: 1 }, { t: "New users", num: 1 }, { t: "Sessions", num: 1 }, { t: "Engagement / user", num: 1 }], o.series.slice().reverse().map(function (s) { return "<tr><td>" + s.day + (s.day === utcDay(Date.now()) ? ' <span class="muted">(today, partial)</span>' : "") + '</td><td class="num">' + n(s.dau) + '</td><td class="num">' + n(s.new) + '</td><td class="num">' + n(s.sessions) + '</td><td class="num">' + secs(s.dau ? Math.round(s.engagedS / s.dau) : 0) + "</td></tr>"; }), "overview_per_day"), true);
     },
     retention: async function () {
       var all = await q("retention", params({ by: "all" })), r = await q("retention", params({ by: UI.by }));
@@ -357,10 +553,10 @@
       };
       var head = [{ t: "Installs (cohort)" }, { t: "Players", num: 1 }].concat(RET_DAYS.map(function (d) { return { t: "D" + d }; }));
       var a0 = all.rows[0];
-      var top = a0 ? "<tr><td><b>All in range</b></td><td class='num'>" + v("retention.installs", n(a0.installs)) + "</td>" + RET_DAYS.map(function (d) { return cell(a0.d[d], "retention.all.D" + d); }).join("") + "</tr>" : "";
+      var top = a0 ? "<tr data-pin=\"1\"><td><b>All in range</b></td><td class='num'>" + v("retention.installs", n(a0.installs)) + "</td>" + RET_DAYS.map(function (d) { return cell(a0.d[d], "retention.all.D" + d); }).join("") + "</tr>" : "";
       var rows = r.rows.slice().reverse().map(function (x) { return "<tr><td>" + esc(x.cohort) + "</td><td class='num'>" + n(x.installs) + "</td>" + RET_DAYS.map(function (d) { return cell(x.d[d]); }).join("") + "</tr>"; });
       var seg = '<div class="seg" role="group" aria-label="Cohort size">' + ["day", "week", "all"].map(function (b) { return '<button type="button" data-by="' + b + '" aria-pressed="' + (UI.by === b) + '">' + { day: "By day", week: "By week", all: "Total" }[b] + "</button>"; }).join("") + "</div>";
-      return card("Retention: share of players who came back on day N after install (" + all.from + " .. " + all.to + ")", seg + (a0 ? table(head, [top].concat(UI.by === "all" ? [] : rows), "retention") : empty("No installs in this period.")) + '<p class="muted">… = the cohort is not old enough for that day yet.</p>', true);
+      return card("Retention: share of players who came back on day N after install (" + all.from + " .. " + all.to + ")", seg + (a0 ? table(head, [top].concat(UI.by === "all" ? [] : rows), "retention", 0) : empty("No installs in this period.")) + '<p class="muted">… = the cohort is not old enough for that day yet.</p>', true);
     },
     levels: async function () {
       var l = await q("levels", params());
@@ -370,12 +566,12 @@
       var rows = l.rows.map(function (r) {
         return "<tr" + (r.starts < l.minStarts ? ' class="muted"' : "") + "><td>" + esc(r.level) + '</td><td class="num">' + v("levels." + r.level + ".starts", n(r.starts)) + '</td><td class="num">' + n(r.wins) + '</td><td class="num">' + n(r.fails) + '</td><td class="num">' + n(r.quits) + '</td><td class="num">' + pct(r.winPct) + '</td><td class="num">' + v("levels." + r.level + ".failPct", pct(r.failPct)) + '</td><td class="num">' + pct(r.quitPct) + '</td><td class="num">' + dur(r.avgWinMs) + "</td><td>" + (r.spike ? '<span class="flag">jump vs previous level</span>' : "") + "</td></tr>";
       });
-      return card("Starts per level", barChart(bars, { aria: "Level starts" }), true) + card("Level funnel (fail % = fails / (wins + fails); grey rows have fewer than " + l.minStarts + " starts)", table(head, rows, "levels"), true);
+      return card("Starts per level", barChart(bars, { aria: "Level starts" }), true) + card("Level funnel (fail % = fails / (wins + fails); grey rows have fewer than " + l.minStarts + " starts)", table(head, rows, "levels", 25), true);
     },
     behaviour: async function () {
       var b = await q("behaviour", params()), c = await q("churn", params({ from: null, to: null })), ix = await q("interaction", params());
       var fs = b.firstSession;
-      var tiles = '<div class="tiles">' + tile("Sessions", "behaviour.sessions", n(b.sessions)) + tile("Time in front / session", "behaviour.avgEngagedS", secs(b.avgEngagedS)) + tile("Levels / session", "behaviour.levelsPerSession", b.levelsPerSession == null ? "-" : String(b.levelsPerSession)) +
+      var tiles = '<div class="tiles t4col">' + tile("Sessions", "behaviour.sessions", n(b.sessions)) + tile("Time in front / session", "behaviour.avgEngagedS", secs(b.avgEngagedS)) + tile("Levels / session", "behaviour.levelsPerSession", b.levelsPerSession == null ? "-" : String(b.levelsPerSession)) +
         tile("First level after", "behaviour.timeToFirstLevelS", b.timeToFirstLevelS == null ? "-" : b.timeToFirstLevelS + " s") + tile("Quit mid-level", "behaviour.quitMidLevelPct", pct(b.quitMidLevelPct)) + tile("Sessions with no level", "behaviour.noLevelPct", pct(b.noLevelPct)) +
         tile("Sessions with errors", "behaviour.errorSessionsPct", pct(b.errorSessionsPct)) + tile("Sessions with rage taps", "behaviour.rageSessionsPct", pct(b.rageSessionsPct)) + "</div>";
       var lenBars = b.lengthBuckets.map(function (x) { return { label: x.k, value: x.n }; });
@@ -515,7 +711,7 @@
 
   // ---------- CSV + report ----------
   function csvOf(tbl) {
-    return Array.prototype.map.call(tbl.querySelectorAll("tr"), function (tr) { return Array.prototype.map.call(tr.children, function (c) { var t = c.textContent.replace(/\s+/g, " ").trim(); return /[",\n;]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; }).join(","); }).join("\r\n");
+    return Array.prototype.filter.call(tbl.querySelectorAll("tr"), function (tr) { return !tr.hidden; }).map(function (tr) { return Array.prototype.map.call(tr.children, function (c) { var t = c.textContent.replace(/\s+/g, " ").trim(); return /[",\n;]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; }).join(","); }).join("\r\n");
   }
   function download(name, text) {
     var a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["﻿" + text], { type: "text/csv;charset=utf-8" }));
@@ -560,7 +756,10 @@
     $("cOut").innerHTML = out;
   }
 
+  var OVLOCAL = false, LAST_OV = null;
   function bindView(tab) {
+    tablesApply();
+    if (tab === "overview") [].forEach.call(document.querySelectorAll("#view [data-metric]"), function (b) { b.onclick = function () { UI.metric = b.dataset.metric; saveUI(); OVLOCAL = true; swapView(); refresh(); }; });
     if (tab === "benchmarks" && $("bGenre")) $("bGenre").onchange = async function () { if (!this.value) return; await post("/v1/team/genre", { game: UI.game, genre: this.value }); refresh(); };
     if (tab === "revenue" && $("cCpi")) {
       ["cCpi", "cRoas", "cNet"].forEach(function (id) { $(id).oninput = calcRun; }); calcRun();
@@ -572,7 +771,7 @@
     if (tab === "retention") Array.prototype.forEach.call(document.querySelectorAll("[data-by]"), function (b) { b.onclick = function () { UI.by = b.dataset.by; saveUI(); refresh(); }; });
     if (tab === "sessions") {
       Array.prototype.forEach.call(document.querySelectorAll("[data-sesf]"), function (b) { b.onclick = function () { UI.sesf = b.dataset.sesf; saveUI(); refresh(); }; });
-      Array.prototype.forEach.call(document.querySelectorAll("[data-sid]"), function (tr) { tr.onclick = function () { clearTimeout(timer); openReplay(tr.dataset.sid); }; });
+      Array.prototype.forEach.call(document.querySelectorAll("[data-sid]"), function (tr) { tr.onclick = function () { clearTimeout(timer); nextAt = 0; openReplay(tr.dataset.sid); }; });
     }
     if (tab === "versions") { var A = $("vA"), B = $("vB"); if (A && B) A.onchange = B.onchange = function () { UI.va = A.value; UI.vb = B.value; refresh(); }; }
     if (tab === "events") Array.prototype.forEach.call(document.querySelectorAll("[data-ev]"), function (tr) {

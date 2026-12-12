@@ -29,19 +29,46 @@
 </section>
 
 <div id="app" class="layout" hidden>
+  <!-- PL-06 (owner 2026-12-12 "follow best practices of firebase of data representation"): navigation grouped like Firebase Analytics -->
   <nav class="tabs" role="tablist" aria-label="Reports">
-    <button role="tab" data-tab="realtime">Realtime</button><button role="tab" data-tab="overview">Overview</button><button role="tab" data-tab="retention">Retention</button><button role="tab" data-tab="levels">Levels</button><button role="tab" data-tab="behaviour">Behaviour</button><button role="tab" data-tab="sessions">Sessions</button><button role="tab" data-tab="versions">Versions</button><button role="tab" data-tab="benchmarks">Benchmarks</button><button role="tab" data-tab="revenue">Revenue</button><button role="tab" data-tab="events">Events</button><button role="tab" data-tab="audience">Audience</button><button role="tab" data-tab="errors">Errors</button>
+    <span class="navh">Reports</span><button role="tab" data-tab="realtime">Realtime</button><button role="tab" data-tab="overview">Dashboard</button>
+    <span class="navh">Engagement</span><button role="tab" data-tab="events">Events</button><button role="tab" data-tab="levels">Levels funnel</button><button role="tab" data-tab="behaviour">Engagement</button><button role="tab" data-tab="sessions">Sessions</button>
+    <span class="navh">Retention</span><button role="tab" data-tab="retention">Retention</button>
+    <span class="navh">Audience</span><button role="tab" data-tab="audience">Audience</button><button role="tab" data-tab="versions">Releases</button>
+    <span class="navh">Monetization</span><button role="tab" data-tab="revenue">Revenue</button><button role="tab" data-tab="benchmarks">Benchmarks</button>
+    <span class="navh">Quality</span><button role="tab" data-tab="errors">Errors</button>
   </nav>
   <main>
-    <div class="filters" role="group" aria-label="Filters">
-      <label>Game <select id="fGame"></select></label>
-      <label>Platform <select id="fGroup"><option value="">All players (no Debug)</option><option value="proto">Prototype (web, local PC too)</option><option value="web">Web portals</option><option value="android">Android</option><option value="ios">iOS</option><option value="mobile">Android + iOS</option><option value="test">Debug (Editor / QA)</option></select></label>
-      <label>Source <select id="fSrc"><option value="all">All sources</option></select></label>
-      <label>Build <select id="fBuild"><option value="">All builds</option></select></label>
-      <label>Country <select id="fCountry"><option value="all">All countries</option></select></label>
-      <label>Period <select id="fDays"><option value="1">Today</option><option value="7" selected>7 days</option><option value="28">28 days</option><option value="90">90 days</option><option value="130">130 days</option><option value="custom">Custom range</option></select></label>
-      <span id="fRange" class="range" hidden><label>From <input type="date" id="fFrom"></label><label>To <input type="date" id="fTo"></label><span id="fRangeErr" class="rerr" role="alert"></span></span>
+    <!-- Firebase-style toolbar: report title + game on the left, the ONE date control top-right (a "Last 30 minutes" pill on Realtime);
+         Platform as a pill, Source / Build / Country in the "Add filter" panel, active filters as chips below -->
+    <div class="toolbar">
+      <div class="tb-title"><h2 id="pageTitle">Realtime</h2><label class="gamepick"><span class="sr">Game</span><select id="fGame" aria-label="Game"></select></label></div>
+      <div class="tb-date">
+        <span id="rtPill" class="pill static" hidden><i class="livedot"></i>Last 30 minutes</span>
+        <span id="allTimePill" class="pill static" hidden>All time</span>
+        <button type="button" id="dateBtn" class="pill datebtn" aria-haspopup="dialog" aria-expanded="false" aria-controls="datePop"><span id="dateTxt">Last 7 days</span></button>
+        <div id="datePop" class="pop right" role="dialog" aria-label="Date range" hidden>
+          <div class="presets" role="group" aria-label="Date range presets"></div>
+          <label class="sr">Period <select id="fDays"><option value="1">Today</option><option value="7" selected>Last 7 days</option><option value="28">Last 28 days</option><option value="90">Last 90 days</option><option value="130">Last 130 days</option><option value="custom">Custom</option></select></label>
+          <span id="fRange" class="range" hidden><label>From <input type="date" id="fFrom"></label><label>To <input type="date" id="fTo"></label><span id="fRangeErr" class="rerr" role="alert"></span></span>
+          <p class="muted">Days are UTC.</p>
+        </div>
+      </div>
     </div>
+    <div class="filters" role="group" aria-label="Filters">
+      <label class="pill sel">Platform <select id="fGroup"><option value="">All players (no Debug)</option><option value="proto">Prototype (web, local PC too)</option><option value="web">Web portals</option><option value="android">Android</option><option value="ios">iOS</option><option value="mobile">Android + iOS</option><option value="test">Debug (Editor / QA)</option></select></label>
+      <span class="addwrap"><button type="button" id="addFilter" class="pill addf" aria-haspopup="dialog" aria-expanded="false" aria-controls="filterPop">Add filter</button>
+        <div id="filterPop" class="pop" role="dialog" aria-label="Filters" hidden>
+          <label>Source <select id="fSrc"><option value="all">All sources</option></select></label>
+          <label>Build <select id="fBuild"><option value="">All builds</option></select></label>
+          <label>Country <select id="fCountry"><option value="all">All countries</option></select></label>
+          <button type="button" class="primary" id="filterDone">Done</button>
+        </div></span>
+    <!-- PL-06: active filters as chips (x clears one, Reset clears all) and the line that says which filters this tab applies -->
+    <div id="chips" class="chips" role="group" aria-label="Active filters" hidden></div>
+    </div>
+    <p id="scope" class="scope"></p>
+    <div id="busy" class="busy" role="progressbar" aria-label="Loading" hidden></div>
     <div id="stale" class="stale" hidden></div>
     <div id="paused" class="stale" role="status" hidden>Auto-refresh paused after 20 minutes without activity (it saves server calls). Click anywhere or press a key to resume.</div>
     <div id="view" class="view" aria-live="polite"></div>

@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex,nofollow">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ads · AxisGames</title>
+<script>document.write('<link rel="stylesheet" href="style.css?t=' + Date.now() + '">');</script>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+</head>
+<body>
+<header class="top">
+  <a class="logo" href="#/">Ads<span>studio ad service</span></a>
+  <nav class="menu"><a href="#/" data-nav="projects">Projects</a><a href="#/new-idea" data-nav="new-idea">New idea</a><a href="#/jobs" data-nav="jobs">Jobs</a></nav>
+  <div class="who"><input id="author" placeholder="Your name" maxlength="40" autocomplete="nickname"></div>
+  <div class="pc" id="pc" title="The studio PC runs every job">PC: …</div>
+</header>
+<section id="adGate" class="card" hidden style="max-width:380px;margin:80px auto"><h2>Ads</h2><p class="sub">The same password as the team prototypes page.</p>
+<form id="adForm"><input id="adPw" type="password" autocomplete="current-password" placeholder="Team password" required style="width:100%;padding:9px;margin:6px 0 10px;border:1px solid #d0d5dd;border-radius:8px">
+<label class="small"><input id="adRem" type="checkbox" checked> Remember on this device</label><br><br><button class="primary" type="submit">Open</button><div id="adErr" class="err" role="alert"></div></form></section>
+<main id="view"></main>
+<footer>The studio ad service (spec AC-02). Every video and playable is made on the studio PC from the game's own build and checked by the
+studio gates before it shows here. Platform and network rules: formats.json / networks.json with their source pages. Results are only what
+you type in from the ad accounts.</footer>
+<script src="../pfcrypto.js"></script>
+<script>
+(function () {
+  var C = window.PFCrypto, $ = function (id) { return document.getElementById(id); };
+  function ls(k, v) { try { if (v === undefined) return localStorage.getItem(k); if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { return null; } }
+  async function open(key) {
+    var buf = await (await fetch('key.bin?t=' + Date.now(), { cache: 'no-store' })).arrayBuffer();
+    var j = JSON.parse(new TextDecoder().decode(await C.decrypt(key, buf)));   // throws on a wrong key: nothing is sent anywhere
+    window.AD = { api: String(j.api).replace(/\/$/, ''), key: j.readKey };
+    $('adGate').hidden = true;
+    await import('./app.js?t=' + Date.now());
+  }
+  $('adForm').addEventListener('submit', async function (e) {
+    e.preventDefault(); $('adErr').textContent = '';
+    try { var meta = await (await fetch('../meta.json?t=' + Date.now(), { cache: 'no-store' })).json(), k = await C.deriveKey($('adPw').value, meta);
+      await open(k); if ($('adRem').checked) ls('pf_key', await C.exportKey(k)); } catch (err) { $('adErr').textContent = 'Wrong password'; }
+  });
+  var saved = ls('pf_key');
+  if (saved) C.importKey(saved).then(open).catch(function () { $('adGate').hidden = false; }); else $('adGate').hidden = false;
+})();
+</script>
+</body>
+</html>
