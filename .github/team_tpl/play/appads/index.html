@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="color-scheme" content="dark light">
+<title>app-ads.txt</title>
+<!-- app-ads.txt editor (spec Tools/RemoteConfig/Docs/Specs/AA-01). The site is public: no key in clear here. It reads ../config/key.bin
+     = {api, editKey} (AES-GCM, Team space key) - the same RemoteConfig Worker keeps the file and its history; the sync puts the head
+     revision on https://sysgod.github.io/app-ads.txt. Styles = the Config page's (../config/config.css) + appads.css. -->
+<script>document.write('<link rel="stylesheet" href="../config/config.css?t=' + Date.now() + '"><link rel="stylesheet" href="appads.css?t=' + Date.now() + '">');</script>
+</head><body>
+<div class="viz-root">
+<header class="bar">
+  <a class="back" href="../">Team</a>
+  <h1>app-ads.txt</h1>
+  <span class="grow"></span>
+  <label class="who" id="whoBox" hidden>Ваше имя <input id="who" autocomplete="nickname" placeholder="кто правит" maxlength="40"></label>
+  <button type="button" id="lock" class="ghost" hidden>Lock</button>
+</header>
+
+<section id="gate" class="gate" hidden>
+  <h2>Пароль Team</h2>
+  <p class="muted">Тот же пароль, что у страницы прототипов.</p>
+  <form id="gateForm"><input id="pw" type="password" autocomplete="current-password" placeholder="Пароль" required>
+  <label class="rem"><input id="rem" type="checkbox" checked> Запомнить на этом устройстве</label>
+  <button type="submit" class="primary">Открыть</button><div id="err" class="bad" role="alert"></div></form>
+</section>
+
+<main id="app" class="aa" hidden>
+  <div class="card status">
+    <div><b>Файл для рекламных сетей.</b> Сторы и сети читают его по адресу <a id="siteLink" href="https://sysgod.github.io/app-ads.txt" target="_blank" rel="noopener">sysgod.github.io/app-ads.txt</a>.
+      В карточке каждой игры в Google Play и App Store сайт разработчика должен быть <b>https://sysgod.github.io/</b>.</div>
+    <div id="stat" class="muted"></div>
+  </div>
+  <nav class="tabs" role="tablist" aria-label="Разделы">
+    <button role="tab" data-tab="net">Сети</button><button role="tab" data-tab="txt">Текст</button><button role="tab" data-tab="hist">История</button>
+  </nav>
+
+  <section id="t-net" class="tab" hidden>
+    <div class="toolbar">
+      <input id="fSearch" class="field" type="search" placeholder="Найти сеть или id" aria-label="Найти сеть или id">
+      <button type="button" id="addOpen" class="ghost">+ Сеть</button>
+      <button type="button" id="blkOpen" class="ghost">Вставить блок</button>
+    </div>
+    <form id="addForm" class="card mini" hidden>
+      <h3>Новая строка</h3>
+      <div class="addgrid">
+        <label>Домен сети<input id="aDomain" class="field" list="domains" placeholder="например applovin.com" autocomplete="off" required></label>
+        <label>ID аккаунта у сети<input id="aAcc" class="field" placeholder="id издателя в этой сети" autocomplete="off" required></label>
+        <label>Тип<select id="aType" class="field"><option>DIRECT</option><option>RESELLER</option></select></label>
+        <label>Cert ID (TAG-ID)<input id="aCert" class="field" placeholder="необязательно" autocomplete="off"></label>
+        <label class="wide2">Комментарий<input id="aNote" class="field" placeholder="необязательно, например имя сети" autocomplete="off"></label>
+      </div>
+      <datalist id="domains"></datalist>
+      <div class="muted" id="aHint"></div>
+      <div class="row"><button class="primary" type="submit">Добавить</button><button class="ghost" type="button" id="addCancel">Закрыть</button></div>
+      <div class="bad" id="aErr"></div>
+    </form>
+    <form id="blkForm" class="card mini" hidden>
+      <h3>Вставить блок от сети</h3>
+      <p class="muted">Вставьте строки, которые дала сеть или медиация (AppLovin MAX, LevelPlay, ...). Добавятся только новые, повторы пропускаются.</p>
+      <input id="bLabel" class="field" placeholder="Подпись блока, например: AppLovin MAX 2026-12" autocomplete="off">
+      <textarea id="bText" class="code" rows="8" spellcheck="false" aria-label="Строки блока"></textarea>
+      <div id="bPrev"></div>
+      <div class="row"><button class="primary" type="submit" id="bGo" disabled>Добавить новые строки</button><button class="ghost" type="button" id="blkCancel">Закрыть</button></div>
+    </form>
+    <div id="netInfo" class="muted"></div>
+    <div id="netList"></div>
+  </section>
+
+  <section id="t-txt" class="tab" hidden>
+    <div class="muted">Весь файл как есть. Правки здесь и во вкладке «Сети» — один черновик.</div>
+    <textarea id="txt" class="code big" spellcheck="false" aria-label="app-ads.txt"></textarea>
+    <div id="txtErr"></div>
+  </section>
+
+  <section id="t-hist" class="tab" hidden>
+    <div id="hList"></div><div id="hView"></div>
+  </section>
+</main>
+
+<div id="pubBar" class="pubbar" hidden>
+  <span id="pubCount"></span><span class="grow"></span>
+  <button type="button" class="ghost" id="pubUndo">Отменить правки</button>
+  <button type="button" class="primary" id="pubReview">Проверить и опубликовать</button>
+</div>
+<div id="modal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="mT">
+  <div class="box"><h2 id="mT">Проверка перед публикацией</h2><div id="mBody"></div>
+    <label class="note">Что и зачем меняем <textarea id="mNote" class="field" rows="2" placeholder="например: добавили сети AppLovin MAX"></textarea></label>
+    <div class="bad" id="mErr"></div>
+    <div class="row end"><button type="button" class="ghost" id="mBack">Назад</button><button type="button" class="primary" id="mGo">Опубликовать</button></div>
+  </div>
+</div>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</div>
+<script src="../pfcrypto.js"></script>
+<script>(function () { var t = Date.now(), a = document.createElement("script"); a.src = "appads_core.js?t=" + t; a.onload = function () { var s = document.createElement("script"); s.src = "appads.js?t=" + t; document.body.appendChild(s); }; document.body.appendChild(a); })();</script>
+</body></html>

@@ -76,10 +76,30 @@
     for (var k in extra) { if (extra[k] == null) delete p[k]; else p[k] = extra[k]; }
     return p;
   }
+  // PL-09 (owner 2026-12-21 "the site breaks when several people look"): the server answers from a shared cache and, when its database is
+  // busy, with the last good numbers (header X-PL-Stale = their age in s) or 503 + Retry-After. A busy answer / a dropped connection is retried
+  // twice after a short random wait (viewers do not retry in step), every call gives up after 30 s, and a stale answer is said in the header.
+  var FRESH = false, STALE_AT = 0;
+  var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
   async function q(report, p) {
-    var r = await fetch(API + "/v1/q/" + report + "?" + new URLSearchParams(p), { headers: { "X-PL-Read": READ }, cache: "no-store" });
-    if (!r.ok) throw new Error(report + " " + r.status);
-    return r.json();
+    if (FRESH) { p = Object.assign({}, p, { fresh: "1" }); }
+    var url = API + "/v1/q/" + report + "?" + new URLSearchParams(p), last = null;
+    for (var i = 0; i < 3; i++) {
+      var ac = typeof AbortController === "function" ? new AbortController() : null, tm = ac ? setTimeout(function () { ac.abort(); }, 30000) : 0, r = null;
+      try { r = await fetch(url, { headers: { "X-PL-Read": READ }, cache: "no-store", signal: ac ? ac.signal : undefined }); }
+      catch (e) { last = new Error(report + ": " + (e && e.name === "AbortError" ? "timed out" : "no connection")); }
+      finally { clearTimeout(tm); }
+      if (r && r.ok) {
+        var st = +r.headers.get("X-PL-Stale"), at = +r.headers.get("X-PL-At");
+        if (st > 0 && at > 0) STALE_AT = STALE_AT ? Math.min(STALE_AT, at) : at;
+        return r.json();
+      }
+      if (r && [502, 503, 504, 520, 522, 524].indexOf(r.status) < 0) throw new Error(report + " " + r.status);
+      if (r) last = new Error(report + " " + r.status + " (server busy)");
+      if (!r && i >= 1) break;   // no connection at all: one quick retry, then the page says so (it keeps the last numbers)
+      if (i < 2) await sleep((r ? Math.min(5000, (+r.headers.get("Retry-After") || 1.5) * 1000 * (i + 1)) : 1000) * (0.6 + Math.random() * 0.8));
+    }
+    throw last;
   }
   async function loadGames() {
     var g = (await q("games", {})).games || [];
@@ -100,7 +120,9 @@
   async function loadDims() {   // sources, builds and countries of this game, read in that order (each one scopes the next)
     if (!UI.game) return;
     try {
-      var s = await q("sources", { game: UI.game }); GN = s.groups || {};
+      // PL-09: one cached call ("dims") instead of sources + builds + audience; an older server without it answers 404 -> the three calls
+      var D = null; try { D = await q("dims", params({ country: null })); } catch (e) { if (!/ 404$/.test(String(e && e.message))) throw e; }
+      var s = D ? { groups: D.groups, sources: D.sources } : await q("sources", { game: UI.game }); GN = s.groups || {};
       var list = s.sources.filter(function (x) { return inGroup(x.group, UI.group); });
       // a Platform this game never sent from: say so (zeros alone read like a broken filter; RailEmpire 12-12 had no Android source yet)
       var seen = s.sources.map(function (x) { return x.group; }).filter(function (g, i, a) { return a.indexOf(g) === i; }).map(function (g) { return GN[g] || GROUPN[g] || g; });
@@ -111,13 +133,13 @@
         var xs = list.filter(function (x) { return x.group === g; }); if (!xs.length) return "";
         return '<optgroup label="' + esc(GN[g] || GROUPN[g] || g) + '">' + xs.map(function (x) { return "<option value='" + esc(x.src) + "'>" + esc(x.src) + (/-local$/.test(x.src) ? " (local PC)" : "") + " - " + n(x.players) + " players</option>"; }).join("") + "</optgroup>";
       }).join("");
-      var b = await q("builds", scopeP()), bl = b.builds.slice().reverse();
+      var b = D ? { builds: D.builds } : await q("builds", scopeP()), bl = b.builds.slice().reverse();
       DIMS = { src: s.sources.map(function (x) { return x.src; }), build: b.builds.map(function (x) { return x.build || ""; }) };
       if (UI.build && !b.builds.some(function (x) { return x.build === UI.build; })) UI.build = "";
       $("fBuild").innerHTML = "<option value=''>All builds</option>" + bl.map(function (x) {
         return x.build ? "<option value='" + esc(x.build) + "'>" + esc(x.build) + " - " + n(x.players) + " players</option>"
           : "<option value='__none' disabled title='Sessions sent without a build name: the store cannot filter them'>(no build name) - " + n(x.players) + " players</option>"; }).join("");
-      var a = await q("audience", params({ country: null })), cl = (a.country || []).map(function (c) { return c.k; });
+      var a = D ? { country: D.countries } : await q("audience", params({ country: null })), cl = (a.country || []).map(function (c) { return c.k; });
       if (UI.country !== "all" && cl.indexOf(UI.country) < 0) cl.push(UI.country);
       $("fCountry").innerHTML = "<option value='all'>All countries</option>" + cl.map(function (c) { return "<option>" + esc(c) + "</option>"; }).join("");
     } catch (e) { }
@@ -135,7 +157,7 @@
   async function applyFilters(reload, push) {
     syncControls(); saveUI(); writeHash(push !== false); swapView(); gen++; busy(true);
     if (reload) await loadDims();
-    syncControls(); saveUI(); writeHash(false); swapView(); refresh();
+    syncControls(); saveUI(); writeHash(false); swapView(); return refresh();   // PL-09: returned, so a manual Refresh keeps fresh=1 to the end
   }
   var FMAP = { fGame: "game", fGroup: "group", fSrc: "src", fBuild: "build", fDays: "days", fCountry: "country" };
   Object.keys(FMAP).forEach(function (id) {
@@ -240,7 +262,8 @@
     markTabs(); markFilters(); applyFilters(true, false);
   });
   function busy(on) { $("busy").hidden = !on; }
-  $("refresh").onclick = function () { applyFilters(true, false); };   // a manual Refresh also re-reads the lists
+  // a manual Refresh also re-reads the lists; PL-09: and asks the server for fresh numbers (fresh=1), not its shared cache
+  $("refresh").onclick = function () { FRESH = true; applyFilters(true, false).then(function () { FRESH = false; }, function () { FRESH = false; }); };
   Array.prototype.forEach.call(document.querySelectorAll(".tabs button"), function (b) { b.onclick = function () { show(b.dataset.tab); }; });
   // arrow keys / Home / End move between the report tabs (role=tab)
   document.querySelector(".tabs").addEventListener("keydown", function (e) {
@@ -285,12 +308,14 @@
   var gen = 0;   // only the newest refresh may draw and re-arm the timer (two overlapping ones used to start two polling loops)
   // the auto timer: skipped while hidden (visible again = one refresh) and after IDLE_MS without input (banner + Resume)
   var nextAt = 0;   // when the next auto refresh is due (the header counts down to it; no extra calls)
-  function arm(tab) { clearTimeout(timer); var ms = tab === "realtime" ? REFRESH_FAST : REFRESH_SLOW; nextAt = Date.now() + ms; timer = setTimeout(auto, ms); }
+  // PL-09: +-10 % so viewers who opened the page together do not ask the server in the same second forever
+  function arm(tab) { clearTimeout(timer); var ms = Math.round((tab === "realtime" ? REFRESH_FAST : REFRESH_SLOW) * (0.9 + Math.random() * 0.2)); nextAt = Date.now() + ms; timer = setTimeout(auto, ms); }
   function auto() {
     nextAt = 0;
     if (document.hidden) return;   // visibilitychange restarts it
     if (Date.now() - lastInput > IDLE_MS) { paused = true; $("paused").hidden = false; return; }
-    if (dimsStale(UI.tab)) { var k0 = key(); loadDims().then(function () { syncControls(); saveUI(); writeHash(false); if (key() !== k0) swapView(); refresh(); }); return; }
+    // PL-09: Realtime named a source / build the lists lack -> read the lists fresh (the cached ones are what lacks it)
+    if (dimsStale(UI.tab)) { var k0 = key(), fr = UI.tab === "realtime"; if (fr) FRESH = true; loadDims().then(function () { if (fr) FRESH = false; syncControls(); saveUI(); writeHash(false); if (key() !== k0) swapView(); refresh(); }); return; }
     refresh();
   }
   // PL-06 live status, local clock only: "Updated hh:mm - next in N s", and Realtime's "last event" age keeps counting between the 60 s calls
@@ -305,7 +330,7 @@
   function wake() { lastInput = Date.now(); if (paused) { paused = false; $("paused").hidden = true; if (API) refresh(); } }
   ["pointerdown", "keydown", "wheel", "touchstart"].forEach(function (t) { addEventListener(t, wake, { passive: true, capture: true }); });
   async function refresh() {
-    clearTimeout(timer); nextAt = 0; var my = ++gen;
+    clearTimeout(timer); nextAt = 0; var my = ++gen; STALE_AT = 0;
     if (!UI.game) { busy(false); $("view").innerHTML = '<div class="empty">No game sends live data yet. Register one in Telegram: /register &lt;Game&gt;.</div>'; return; }
     busy(true);
     var k = key(), tab = UI.tab;
@@ -314,7 +339,10 @@
       if (my !== gen || k !== key()) return;
       (charts[k] || []).forEach(function (id) { delete SPECMAP[id]; });
       cache[k] = html; charts[k] = specs; $("view").innerHTML = html; drawCharts(specs); bindView(tab);
-      lastOk = Date.now(); $("stale").hidden = true; $("upd").textContent = "Updated " + hhmm(lastOk);
+      lastOk = Date.now(); $("upd").textContent = "Updated " + hhmm(lastOk);
+      // PL-09: the server was busy and gave its last good numbers: say so (they are real, only older)
+      if (STALE_AT) { $("stale").hidden = false; $("stale").textContent = "The analytics server is busy - showing its numbers from " + hhmm(STALE_AT) + "; they update by themselves."; }
+      else $("stale").hidden = true;
     } catch (e) {
       $("stale").hidden = false; $("stale").textContent = lastOk ? "Cannot reach the analytics server - showing numbers from " + hhmm(lastOk) + " (stale since then)." : "Cannot reach the analytics server: " + e.message;
       if (cache[k]) { $("view").innerHTML = cache[k]; drawCharts(charts[k]); bindView(tab); }
@@ -738,6 +766,8 @@
     $("rpBody").innerHTML = html; drawCharts(specs, $("rpBody")); rv.dataset.ready = "1";
   };
 
+  // PL-09: right after a team write the next refresh bypasses the server cache (fresh=1), so the new genre / spend shows at once
+  function freshRefresh() { FRESH = true; refresh().then(function () { FRESH = false; }, function () { FRESH = false; }); }
   async function post(path, p) {
     var r = await fetch(API + path + "?" + new URLSearchParams(p), { method: "POST", headers: { "X-PL-Read": READ } });
     return r.json();
@@ -760,12 +790,12 @@
   function bindView(tab) {
     tablesApply();
     if (tab === "overview") [].forEach.call(document.querySelectorAll("#view [data-metric]"), function (b) { b.onclick = function () { UI.metric = b.dataset.metric; saveUI(); OVLOCAL = true; swapView(); refresh(); }; });
-    if (tab === "benchmarks" && $("bGenre")) $("bGenre").onchange = async function () { if (!this.value) return; await post("/v1/team/genre", { game: UI.game, genre: this.value }); refresh(); };
+    if (tab === "benchmarks" && $("bGenre")) $("bGenre").onchange = async function () { if (!this.value) return; await post("/v1/team/genre", { game: UI.game, genre: this.value }); freshRefresh(); };
     if (tab === "revenue" && $("cCpi")) {
       ["cCpi", "cRoas", "cNet"].forEach(function (id) { $(id).oninput = calcRun; }); calcRun();
       $("spendForm").onsubmit = async function (e) {
         e.preventDefault(); var f = new FormData(this), p = { game: UI.game, by: "team page" }; f.forEach(function (val, k) { if (val) p[k] = val; });
-        try { var r = await post("/v1/team/spend", p); $("spendMsg").textContent = r.ok ? "Saved: CPI $" + r.cpi : "Not saved: " + (r.error || "?"); if (r.ok) setTimeout(refresh, 600); } catch (er) { $("spendMsg").textContent = "Not saved: " + er.message; }
+        try { var r = await post("/v1/team/spend", p); $("spendMsg").textContent = r.ok ? "Saved: CPI $" + r.cpi : "Not saved: " + (r.error || "?"); if (r.ok) setTimeout(freshRefresh, 600); } catch (er) { $("spendMsg").textContent = "Not saved: " + er.message; }
       };
     }
     if (tab === "retention") Array.prototype.forEach.call(document.querySelectorAll("[data-by]"), function (b) { b.onclick = function () { UI.by = b.dataset.by; saveUI(); refresh(); }; });
