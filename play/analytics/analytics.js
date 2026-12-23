@@ -230,7 +230,7 @@
     sessions: [ALLF, "the newest 200 sessions"],
     versions: [["group", "src", "country"], "compares whole builds over all time"],
     benchmarks: [ALLF, "KPIs over at least the last 28 days"],
-    revenue: [ALLF, "LTV / ROAS: installs of the last 90 days; their revenue side ignores Build"],
+    revenue: [ALLF, "LTV projection: installs of the last 90 days. LTV and ROAS revenue ignores Build"],
     events: [ALLF, "event parameters ignore Country (stored without it)"],
     audience: [ALLF, ""],
     errors: [["group", "src", "build", "days"], "errors are stored without a country"] };
@@ -522,6 +522,100 @@
   function tile(label, keyv, text, extra) { return '<div class="tile"><div class="k">' + esc(label) + '</div><div class="v">' + v(keyv, text) + "</div>" + (extra || "") + "</div>"; }
   function card(title, body, wide, titleHtml) { return '<div class="card' + (wide ? " wide" : "") + '">' + (title ? "<h3>" + (titleHtml ? title : esc(title)) + "</h3>" : "") + body + "</div>"; }
 
+  // ---------- PL-10 cohort table, the FreePlay report's method and layout (core/reports_roas.mjs) ----------
+  // The CPI is typed on the page and lives only until the page is closed (owner 2026-12-23: "да не хранить"): cost = CPI x installs.
+  var ROAS_ALWAYS_SHOWN_DAYS = 7, ROAS_CPI = {}, ROAS_REPORTS = {};
+  function typedCpi() { return ROAS_CPI[UI.game] || (ROAS_CPI[UI.game] = { all: "", days: {} }); }
+  // roas-model:start (test/roas_gate.mjs runs this block on FreePlay's own cohorts)
+  function parseCpi(text) { var value = parseFloat(String(text == null ? "" : text).replace(",", ".")); return value > 0 ? value : null; }
+  function roasModel(report, typed, moneyKey) {
+    var percent = function (part, whole) { return part == null || !(whole > 0) ? null : 100 * part / whole; };
+    var rows = report.rows.map(function (cohort) {
+      var cpi = parseCpi(typed.days[cohort.cohort]) || parseCpi(typed.all);
+      var cost = cpi ? cpi * cohort.players : cohort.cost, cells = {};
+      report.days.forEach(function (depth) {
+        var item = cohort.d[depth];
+        cells[depth] = item ? { usd: item[moneyKey], cost: cost, roas: percent(item[moneyKey], cost), returned: item.returned, installs: cohort.players, ret: item.retentionPct } : null;
+      });
+      return { cohort: cohort.cohort, installs: cohort.players, cpi: cpi, cost: cost, cells: cells };
+    });
+    var add = function (cells, field) { return cells.reduce(function (sum, cell) { return sum + (cell[field] || 0); }, 0); };
+    var totals = {};
+    report.days.forEach(function (depth) {   // only finished days; ROAS only over the dates with a cost
+      var finished = rows.map(function (cohort) { return cohort.cells[depth]; }).filter(Boolean), paid = finished.filter(function (cell) { return cell.cost > 0; });
+      var splitKnown = paid.length > 0 && paid.every(function (cell) { return cell.usd != null; });
+      var usd = splitKnown ? add(paid, "usd") : null, cost = add(paid, "cost"), returned = add(finished, "returned"), installs = add(finished, "installs");
+      totals[depth] = { dates: finished.length, usd: usd, cost: cost, roas: percent(usd, cost), returned: returned, installs: installs, ret: depth ? percent(returned, installs) : null };
+    });
+    return { rows: rows, totals: totals, cost: add(rows, "cost") };
+  }
+  // roas-model:end
+  function roasCard(report) {
+    var metric = UI.roasMetric === "ret" ? "ret" : "roas", showRetention = metric === "ret", withIap = !!UI.roasIap, typed = typedCpi();
+    var model = roasModel(report, typed, withIap ? "totalUsd" : "adsUsd");
+    var usd = function (value) { return value == null ? "-" : "$" + value.toFixed(2); };
+    var share = function (value) { return value == null ? "-" : value.toFixed(1) + "%"; };
+    var days = report.days.filter(function (depth) { return depth >= 1 && (depth <= ROAS_ALWAYS_SHOWN_DAYS || model.totals[depth].dates > 0); });
+    var how = function (label, depth, cell) {   // the numerator and the denominator of a cell, as in FreePlay's table
+      var value = label + ", D" + depth + ": " + share(cell[metric]) + " = ";
+      return showRetention ? value + n(cell.returned) + " returned of " + n(cell.installs) + " installs" : value + usd(cell.usd) + " revenue D0-D" + depth + " / " + usd(cell.cost) + " cost";
+    };
+    var button = function (label, depth, cell, inner) { return '<button type="button" class="roas-cell" data-how="' + esc(how(label, depth, cell)) + '">' + inner + "</button>"; };
+    var cpiInput = function (day, value, hint, label) {
+      return '<input class="roas-cpi" data-cpi="' + day + '" inputmode="decimal" autocomplete="off" aria-label="' + esc(label) + '" placeholder="' + esc(hint) + '" value="' + esc(value || "") + '">';
+    };
+    var rows = model.rows.map(function (cohort) {
+      var cells = days.map(function (depth) {
+        var cell = cohort.cells[depth], value = cell && cell[metric];
+        if (value == null) return '<td class="cell muted" title="' + (cell ? "type a CPI for this date" : "this day is not over yet (UTC)") + '">–</td>';
+        var strength = Math.min(0.35, value / (showRetention ? 100 : 250) * 0.45);
+        return '<td class="cell" style="background:rgba(var(--seq-rgb),' + strength.toFixed(3) + ')">' + button(cohort.cohort, depth, cell, share(value)) + "</td>";
+      }).join("");
+      var money = showRetention ? "" : '<td class="num roas-cpi-cell">' + cpiInput(cohort.cohort, typed.days[cohort.cohort], typed.all || "CPI", "CPI " + cohort.cohort) + '</td><td class="num">' + usd(cohort.cost) + "</td>";
+      return '<tr data-cohort="' + esc(cohort.cohort) + '"><td>' + esc(cohort.cohort) + '</td><td class="num">' + n(cohort.installs) + "</td>" + money + cells + "</tr>";
+    });
+    var totals = days.map(function (depth) {
+      var total = model.totals[depth], text = v("roas.D" + depth, share(total[metric]));
+      return '<td class="cell"><b>' + (total[metric] == null ? text : button("Weighted total", depth, total, text)) + "</b></td>";
+    }).join("");
+    rows.push('<tr data-pin="1" data-cohort="total"><td><b>Weighted total</b></td><td class="num"><b>' + n(report.players) + "</b></td>" +
+      (showRetention ? "" : '<td></td><td class="num"><b>' + (model.cost ? usd(model.cost) : "-") + "</b></td>") + totals + "</tr>");
+    var controls = '<div class="filters"><label>Metric <select id="roasMetric"><option value="roas">ROAS</option><option value="ret"' + (showRetention ? " selected" : "") + ">Retention</option></select></label>" +
+      (showRetention ? "" : "<label>CPI for all dates, $ " + cpiInput("all", typed.all, "0.16", "CPI for all dates, $") + "</label>" +
+      '<label class="roas-iap"><input type="checkbox" id="roasIap"' + (withIap ? " checked" : "") + "> With IAP</label>") + "</div>";
+    var hint = showRetention ? "" : '<p class="muted">Cost = CPI x installs. Type one CPI for all dates, or a CPI in the row of a date. It is not saved.</p>';
+    if (report.buildIgnored) hint += '<p class="muted">The Build filter does not apply here: cohort revenue is not stored per build.</p>';
+    var head = [{ t: "Cohort" }, { t: "Installs", num: 1 }].concat(showRetention ? [] : [{ t: "CPI, $", num: 1 }, { t: "Cost", num: 1 }], days.map(function (depth) { return { t: "D" + depth }; }));
+    return card("ROAS and retention by install date (" + report.from + " .. " + report.to + ")", controls + hint + table(head, rows, "roas_cohorts", 0) +
+      '<p id="roasHow" aria-live="polite">Tap a cell to see its numerator and denominator.</p><p class="muted">– = the day is not over yet or has no CPI. ' + esc(report.note) + "</p>", true);
+  }
+  function bindRoasCells() {
+    [].forEach.call(document.querySelectorAll(".roas-cell"), function (button) { button.onclick = function () { $("roasHow").textContent = button.dataset.how; }; });
+  }
+  /** a new CPI: only the numbers are drawn again, the inputs stay, so the typing is never interrupted */
+  function recalcRoas() {
+    var report = ROAS_REPORTS[key()], fresh = document.createElement("div"); if (!report) return;
+    fresh.innerHTML = roasCard(report);
+    [].forEach.call(document.querySelectorAll("#view tr[data-cohort]"), function (row) {
+      var next = fresh.querySelector('tr[data-cohort="' + row.dataset.cohort + '"]'); if (!next || next.cells.length !== row.cells.length) return;
+      [].slice.call(next.cells).forEach(function (cell, column) { if (!cell.querySelector(".roas-cpi")) row.cells[column].replaceWith(cell); });
+    });
+    [].forEach.call(document.querySelectorAll("#view .roas-cpi"), function (input) {
+      var typed = typedCpi(), day = input.dataset.cpi, value = day === "all" ? typed.all : typed.days[day] || "";
+      if (input !== document.activeElement) input.value = value;
+      if (day !== "all") input.placeholder = typed.all || "CPI";
+    });
+    $("roasHow").textContent = "Tap a cell to see its numerator and denominator."; bindRoasCells();
+  }
+  function bindRoas() {
+    $("roasMetric").onchange = function () { UI.roasMetric = this.value; saveUI(); refresh(); };
+    if ($("roasIap")) $("roasIap").onchange = function () { UI.roasIap = this.checked; saveUI(); refresh(); };
+    [].forEach.call(document.querySelectorAll("#view .roas-cpi"), function (input) {
+      input.oninput = function () { if (input.dataset.cpi === "all") typedCpi().all = input.value.trim(); else typedCpi().days[input.dataset.cpi] = input.value.trim(); recalcRoas(); };
+    });
+    recalcRoas();
+  }
+
   // ---------- reports ----------
   var RENDER = {
     realtime: async function () {
@@ -659,7 +753,7 @@
         card("Publisher fit (their published bars, sources in live/benchmarks.json)", table([{ t: "Publisher" }, { t: "Verdict" }, { t: "Bars" }], fit, "publisher_fit"), true);
     },
     revenue: async function () {   // PL-03: only what the ad network / store reports (no estimates); LTV + calculators
-      var r = await q("revenue", params()), l = await q("ltv", params({ from: range(90).from }));
+      var r = await q("revenue", params()), l = await q("ltv", params({ from: range(90).from })), viewKey = key(), roas = await q("roas", params()); ROAS_REPORTS[viewKey] = roas;
       var tiles = '<div class="tiles">' + tile("Revenue", "rev.total", "$" + n(r.totalUsd)) + tile("Ads", "rev.ad", "$" + n(r.adUsd)) + tile("IAP (gross)", "rev.iap", "$" + n(r.iapUsd)) +
         tile("ARPDAU", "rev.arpdau", r.arpdau == null ? "-" : "$" + r.arpdau) + tile("Payers", "rev.payers", n(r.payers) + " (" + pct(r.payerPct) + ")") + tile("ARPPU", "rev.arppu", r.arppu == null ? "-" : "$" + r.arppu) + "</div>";
       var bars = r.days.map(function (d) { return { label: d.day.slice(5), value: Math.round((d.adUsd + d.iapUsd) * 100) / 100, tip: d.day + "\nAds $" + d.adUsd + "\nIAP $" + d.iapUsd + "\nDAU " + d.dau }; });
@@ -669,8 +763,8 @@
         '<label>IAP net share % <input id="cNet" type="number" min="0" max="100" step="1" value="100" title="100 = gross; 70 after a 30 % store fee"></label></div><div id="cOut" class="tiles"></div>' +
         '<p class="muted">' + esc(l.cpiSource ? "CPI from " + l.cpiSource : "No spend recorded: type a CPI, or add spend below / in Telegram (/spend).") + " LTV: " + esc(l.note) + ".</p>";
       var spend = '<form id="spendForm" class="calc"><label>Day <input name="day" type="date" value="' + utcDay(Date.now()) + '"></label><label>Spend $ <input name="usd" type="number" min="0" step="0.01" required></label><label>Installs <input name="installs" type="number" min="0" step="1" required></label><label>Country <input name="country" maxlength="2" placeholder="BR"></label><label>Network <input name="network" placeholder="unity"></label><button type="submit" class="primary">Save spend</button><span id="spendMsg" class="muted"></span></form>';
-      return tiles + card("Revenue per day (" + r.from + " .. " + r.to + ")", barChart(bars, { aria: "Revenue per day" }) + '<p class="muted">' + esc(r.note) + "</p>", true) +
-        '<div class="grid">' + card("LTV per install, ROAS", table([{ t: "Day" }, { t: "LTV", num: 1 }, { t: "" }, { t: "ROAS", num: 1 }], ltvRows, "ltv")) +
+      return tiles + card("Revenue per day (" + r.from + " .. " + r.to + ")", barChart(bars, { aria: "Revenue per day" }) + '<p class="muted">' + esc(r.note) + "</p>", true) + roasCard(roas) +
+        '<div class="grid">' + card("LTV per install, ROAS (projection)", table([{ t: "Day" }, { t: "LTV", num: 1 }, { t: "" }, { t: "ROAS", num: 1 }], ltvRows, "ltv")) +
         card("Revenue by format / product", r.formats.length ? table([{ t: "Kind" }, { t: "Format / product" }, { t: "Count", num: 1 }, { t: "USD", num: 1 }], r.formats.map(function (x) { return "<tr><td>" + esc(x.kind) + "</td><td>" + esc(x.format) + '</td><td class="num">' + n(x.n) + '</td><td class="num">$' + n(x.usd) + "</td></tr>"; }), "revenue_formats") : empty("No revenue events yet.")) + "</div>" +
         card("Calculators: CPI, ARPU, LTV, ROAS, payback, max CPI", calc, true) + card("Add UA spend (from the publisher / network dashboard)", spend, true);
     },
@@ -790,6 +884,7 @@
   function bindView(tab) {
     tablesApply();
     if (tab === "overview") [].forEach.call(document.querySelectorAll("#view [data-metric]"), function (b) { b.onclick = function () { UI.metric = b.dataset.metric; saveUI(); OVLOCAL = true; swapView(); refresh(); }; });
+    if (tab === "revenue" && $("roasMetric")) bindRoas();
     if (tab === "benchmarks" && $("bGenre")) $("bGenre").onchange = async function () { if (!this.value) return; await post("/v1/team/genre", { game: UI.game, genre: this.value }); freshRefresh(); };
     if (tab === "revenue" && $("cCpi")) {
       ["cCpi", "cRoas", "cNet"].forEach(function (id) { $(id).oninput = calcRun; }); calcRun();
