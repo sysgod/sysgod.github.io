@@ -59,9 +59,14 @@ export class BoardTools extends EventTarget {
     listen(view.canvas, "pointerup", this.up);
     listen(view.canvas, "pointercancel", this.cancelAll);
     // After a touch the browser sends a late mouse press. By then the canvas may have moved, the press lands beside the open editor, takes
-    // its focus and closes it, so a new sticky lost its words on phones (2026-12-28). down() itself decides about focus.
-    listen(view.canvas, "touchend", event => event.cancelable && event.preventDefault(), { passive: false });
-    listen(view.canvas, "mousedown", event => event.preventDefault());
+    // its focus and closes it, so a new sticky lost its words on phones (2026-12-28). The press is dropped here and not in "touchend":
+    // Chrome waits for a listener that may cancel a touch on every move of the finger, and panning fell from 60 to 30 frames.
+    listen(window, "pointerdown", () => {
+      this.isLatePressDue = false;
+    }, { capture: true });
+    for (const name of ["mousedown", "mouseup", "click"]) {
+      listen(window, name, this.dropLatePress, { capture: true });
+    }
     listen(view.canvas, "wheel", this.wheel, { passive: false });
     listen(view.canvas, "dblclick", event => event.preventDefault());
     listen(view.canvas, "contextmenu", this.contextMenu);
@@ -150,6 +155,13 @@ export class BoardTools extends EventTarget {
 
   // ---------------------------------------------------------------- pointers
 
+  dropLatePress(event) {
+    if (this.isLatePressDue) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }
+
   down(event) {
     if (this.editing) {
       this.commitText();
@@ -201,6 +213,7 @@ export class BoardTools extends EventTarget {
 
   up(event) {
     clearTimeout(this.longPress);
+    this.isLatePressDue = event.pointerType === "touch";
     if (!this.pointers.delete(event.pointerId) || !this.action) {
       return;
     }
