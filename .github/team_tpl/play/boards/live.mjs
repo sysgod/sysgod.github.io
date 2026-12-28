@@ -1,5 +1,4 @@
-// The page's side of a live room (server: Tools/ServiceKit/rooms.mjs). The same file lies in tracker, boards and wiki: rooms_gate.mjs
-// compares.
+// The page's side of a live room (server: Tools/ServiceKit/rooms.mjs). The same file lies in tracker, boards and wiki: rooms_gate.mjs compares.
 //   const room = openRoom({ api, token, room: "board:12", onMessage(message, fromId), onPeople(people), onState("open" | "closed") });
 //   room.send({ x, y });  room.close();
 // Without the room the page works as before, by polling: every failure here ends in onState("closed") and another try later.
