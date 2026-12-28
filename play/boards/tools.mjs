@@ -58,6 +58,10 @@ export class BoardTools extends EventTarget {
     listen(view.canvas, "pointermove", this.move);
     listen(view.canvas, "pointerup", this.up);
     listen(view.canvas, "pointercancel", this.cancelAll);
+    // After a touch the browser sends a late mouse press. By then the canvas may have moved, the press lands beside the open editor, takes
+    // its focus and closes it, so a new sticky lost its words on phones (2026-12-28). down() itself decides about focus.
+    listen(view.canvas, "touchend", event => event.cancelable && event.preventDefault(), { passive: false });
+    listen(view.canvas, "mousedown", event => event.preventDefault());
     listen(view.canvas, "wheel", this.wheel, { passive: false });
     listen(view.canvas, "dblclick", event => event.preventDefault());
     listen(view.canvas, "contextmenu", this.contextMenu);

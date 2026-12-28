@@ -40,7 +40,11 @@ export async function api(operation, body = {}) {
     throw new ApiError(0, { error: "Нет связи с трекером. Проверь интернет: запись не сохранена." });
   }
   setOffline(false);
-  const data = await response.json().catch(() => ({ error: `Трекер ответил ошибкой ${response.status}` }));
+  const answer = await response.json().catch(() => null);
+  if (!answer && response.ok) {
+    throw new ApiError(0, { error: "Ответ трекера пришёл не целиком. Обнови страницу и проверь, сохранилась ли запись." });
+  }
+  const data = answer || { error: `Трекер ответил ошибкой ${response.status}` };
   if (response.status === 401 && operation !== "login") {
     token.clear();
     location.reload();

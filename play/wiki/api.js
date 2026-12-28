@@ -49,7 +49,11 @@ export async function call(operation, given = {}, requestKey = "") {
     headers["X-Request-Key"] = requestKey;
   }
   const answer = await send(`/v1/${operation}`, { method: "POST", headers, body: JSON.stringify(given) });
-  const payload = await answer.json().catch(() => ({ error: `Сервис ответил ${answer.status}` }));
+  const received = await answer.json().catch(() => null);
+  if (!received && answer.ok) {
+    throw new ApiError("Ответ вики пришёл не целиком", 0);
+  }
+  const payload = received || { error: `Сервис ответил ${answer.status}` };
   if (!answer.ok) {
     const { error, ...details } = payload;
     throw new ApiError(error || `Сервис ответил ${answer.status}`, answer.status, details);

@@ -44,7 +44,11 @@ export async function call(operation, given = {}, { key = newKey(), service = "a
   } catch (error) {
     throw new ApiError(0, "Нет связи с сервисом");
   }
-  const answer = await response.json().catch(() => ({}));
+  const received = await response.json().catch(() => null);
+  if (!received && response.ok) {
+    throw new ApiError(0, "Ответ сервиса пришёл не целиком");
+  }
+  const answer = received || {};
   if (!response.ok) {
     throw new ApiError(response.status, answer.error || `Сервис ответил ошибкой ${response.status}`, answer);
   }
