@@ -2,7 +2,7 @@
 // parts.
 import { PALETTE, votesOf } from "./objects.mjs";
 import { arrowHead, pointAlong, roundedPath, routeConnector, strokePoints } from "./geometry.mjs";
-import { fitText, LINE_HEIGHT, measureText, wrapClamped, wrapText } from "./text.mjs";
+import { CONNECTOR_TEXT, fitText, labelPlate, LINE_HEIGHT, measureText, wrapClamped, wrapText } from "./text.mjs";
 
 export const THEMES = {
   light: { board: "#f4f5f7", dot: "#d3d7dd", ink: "#1f2329", muted: "#667080", sheet: "#ffffff", sheetLine: "#cfd4db", card: "#ffffff",
@@ -181,11 +181,9 @@ function drawConnector(object, { objects, theme }) {
     parts.push({ path: arrowHead([...route.points].reverse(), headSize), ...line });
   }
   if (object.text) {
-    const size = object.textSize || 16;
-    const [x, y] = pointAlong(route.points);
-    const lines = wrapClamped(object.text, 200, size, 3);
-    const labelWidth = Math.max(...lines.map(entry => measureText(entry, size))) + 12;
-    const labelHeight = lines.length * size * LINE_HEIGHT + 4;
+    const size = object.textSize || CONNECTOR_TEXT;
+    const [x, y] = pointAlong(route.points, object.textAt || 0.5);
+    const { lines, width: labelWidth, height: labelHeight } = labelPlate(object.text, size);
     const top = y - labelHeight / 2;
     parts.push({ path: roundedBox(x - labelWidth / 2, top, labelWidth, labelHeight, 6), fill: theme.card, stroke: theme.sheetLine,
       strokeWidth: 1 });

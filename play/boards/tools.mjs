@@ -10,6 +10,7 @@ import {
 import { carriedWith, frameAt, shiftChanges, tidyPlaces } from "./shared/layout.mjs";
 import { strongColor, textHeight } from "./shared/draw.mjs";
 import { FONT_FAMILY, LINE_HEIGHT } from "./shared/text.mjs";
+import { layPictures, picturesIn } from "./pictures.mjs";
 
 const DRAG_STARTS_AT = { mouse: 3, pen: 4, touch: 8 };
 const HANDLE_REACH = { mouse: 10, pen: 14, touch: 22 };
@@ -391,7 +392,7 @@ export class BoardTools extends EventTarget {
     if (isDouble) {
       if (!object) {
         this.create("text", point.world);
-      } else if (["card", "wiki", "link"].includes(object.type)) {
+      } else if (["card", "wiki", "link", "picture"].includes(object.type)) {
         this.emit("openlink", { object });
       } else {
         this.select([object.id], { isAlone: true });
@@ -656,7 +657,7 @@ export class BoardTools extends EventTarget {
       move: ({ world }) => {
         const other = connector[end === "from" ? "toId" : "fromId"];
         this.target = this.solidAt(world, other);
-        set = { ...this.endSet(end, world, this.target), ...(connector.bends ? { bends: null } : {}) };
+        set = { ...this.endSet(end, world, this.target), ...(connector.bends ? { bends: null, textAt: null } : {}) };
         this.store.preview([{ id: connector.id, set }]);
       },
       finish: () => {
@@ -687,6 +688,26 @@ export class BoardTools extends EventTarget {
       this.edit(object.id, { isNew: true });
     }
     return object;
+  }
+
+  // Uploaded pictures appear together: one undo takes all of them back. Several look for free room near the point.
+  addPictures(pictures, point = null) {
+    if (!this.store.canEdit || !pictures.length) {
+      return;
+    }
+    const { places, ...block } = layPictures(pictures, BOARD_RULES.gap);
+    const [middleX, middleY] = point && pictures.length === 1 ? point : this.freePoint("picture", block, point);
+    const layer = topLayer(this.store.objects.values());
+    const objects = pictures.map(({ file, name, url }, index) => {
+      const { x, y, width, height } = places[index];
+      const object = createObject("picture", { file, name, ...(url ? { url } : {}), width, height, z: layer + index + 1,
+        x: Math.round(middleX - block.width / 2 + x), y: Math.round(middleY - block.height / 2 + y) });
+      const frame = frameAt(boundsOf(object), this.store.objects);
+      return frame ? { ...object, frame: frame.id } : object;
+    });
+    this.store.add(objects);
+    this.setTool("select");
+    this.select(objects.map(object => object.id), { isAlone: true });
   }
 
   place(object) {
@@ -1029,13 +1050,13 @@ export class BoardTools extends EventTarget {
       return;
     }
     event.preventDefault();
-    const files = [...event.clipboardData.files].filter(file => file.type.startsWith("image/"));
+    const pictures = picturesIn(event.clipboardData);
     const own = event.clipboardData.getData(COPY_TYPE);
     const text = event.clipboardData.getData("text/plain").trim();
     if (own) {
       this.pasteObjects(own);
-    } else if (files.length) {
-      this.emit("pictures", { files, world: this.pastePoint() });
+    } else if (pictures.length) {
+      this.emit("pictures", { pictures, world: this.pastePoint() });
     } else if (text) {
       this.pasteText(text);
     }

@@ -111,3 +111,11 @@ export function clampLines(lines, count) {
 export function wrapClamped(text, width, size, count, bold = false) {
   return clampLines(wrapText(text, width, size, bold).lines, count);
 }
+
+export const CONNECTOR_TEXT = 16;
+
+// The plate with the words of a connector: drawing and the automatic layout must agree about its size.
+export function labelPlate(text, size = CONNECTOR_TEXT) {
+  const lines = wrapClamped(text, 200, size, 3);
+  return { lines, width: Math.max(...lines.map(line => measureText(line, size))) + 12, height: lines.length * size * LINE_HEIGHT + 4 };
+}

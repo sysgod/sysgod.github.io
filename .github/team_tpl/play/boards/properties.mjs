@@ -107,7 +107,7 @@ export class PropertyBar {
     const colored = chosen.filter(object => !["picture", "card", "wiki", "link", "comment"].includes(object.type));
     const isLine = all("connector", "pen", "text");
     return [
-      all("card", "wiki", "link") && isOne ? this.button("arrow_line", "Открыть", () => screen.openLink(first)) : null,
+      all("card", "wiki", "link", "picture") && isOne ? this.button("arrow_line", "Открыть", () => screen.openLink(first)) : null,
       colored.length ? this.colorButton(colored, isLine) : null,
       all("shape") ? this.menuButton("shape", "Форма",
         () => SHAPES.map(shape => ({ name: shape, label: SHAPE_LABEL[shape], run: () => tools.change({ shape }) }))) : null,
@@ -172,7 +172,7 @@ export class PropertyBar {
     return [
       ...Object.entries(LINE_STYLE)
         .map(([style, label]) => ({ name: style, icon: (first.style || "elbow") === style ? "check" : "", label,
-        run: () => tools.change({ style, bends: null }) })),
+        run: () => tools.change({ style, bends: null, textAt: null }) })),
       { name: "to_end", icon: toEnd === "arrow" ? "check" : "", label: "Стрелка в конце",
         run: () => tools.change({ toEnd: toEnd === "arrow" ? "none" : "arrow" }) },
       { name: "from_end", icon: fromEnd === "arrow" ? "check" : "", label: "Стрелка в начале",

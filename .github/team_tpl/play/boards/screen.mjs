@@ -5,7 +5,8 @@ import { freePlace, shiftChanges, topBlocks } from "./shared/layout.mjs";
 import { renderSvg } from "./shared/svg.mjs";
 import { toJsonCanvas } from "./shared/canvas_format.mjs";
 import { buildTemplate, listTemplates } from "./shared/templates.mjs";
-import { blobToAddress, call, hasService, readPicture, uploadPicture } from "./api.mjs";
+import { blobToAddress, call, hasService, readPicture } from "./api.mjs";
+import { hostOf, PICTURE_ADDRESS, PICTURE_WIDTH, picturesIn, trackerPictures, uploadAll } from "./pictures.mjs";
 import { BoardStore } from "./store.mjs";
 import { BoardView, personColor } from "./view.mjs";
 import { BoardTools } from "./tools.mjs";
@@ -101,7 +102,10 @@ export class BoardScreen {
     this.properties = new PropertyBar(this.propertyNode, this);
     this.side = new SidePanel(this.sideNode, this);
 
-    const listen = (target, name, run) => target.addEventListener(name, event => run(event.detail ?? event), { signal });
+    // Only our own events carry their message in detail: a mouse or drag event has a number there (0), and `event.detail ?? event`
+    // gave that number to the handlers, so dropping files and the minimap did nothing (2026-12-28).
+    const listen = (target, name, run) => target.addEventListener(name, event => run(event instanceof CustomEvent ? event.detail : event),
+      { signal });
     listen(store, "status", () => this.showStatus());
     listen(store, "people", () => this.showPeople());
     listen(store, "board", () => this.showTop());
@@ -125,7 +129,7 @@ export class BoardScreen {
     listen(this.tools, "comment", details => (details.thread
       ? this.side.open("comments", { thread: details.thread }) : this.side.open("comments", { draft: details })));
     listen(this.tools, "openlink", ({ object }) => this.openLink(object));
-    listen(this.tools, "pictures", ({ files, world }) => this.addPictures(files, world));
+    listen(this.tools, "pictures", ({ pictures, world }) => this.addPictures(pictures, world));
     listen(this.tools, "contextmenu", ({ object, world, ...point }) => this.openContextMenu(point, object, world));
     listen(this.minimap, "pointerdown", event => this.jump(event));
     listen(this.minimap, "pointermove", event => event.buttons && this.jump(event));
@@ -359,7 +363,7 @@ export class BoardScreen {
     const tool = name => ({ name, icon: name, label: TOOL_LABEL[name].replace(/ \(.\)$/, ""), run: () => tools.setTool(name) });
     return [
       ...(isPhone ? [tool("frame"), tool("hand")] : []), tool("marker"), tool("eraser"), tool("vote"),
-      { icon: "picture", label: "Картинка", run: async () => this.addPictures(await pickFiles("image/*", true)) },
+      { icon: "picture", label: "Картинка", run: async () => this.addPictures((await pickFiles("image/*", true)).map(file => ({ file }))) },
       { icon: "card", label: "Карточка трекера", run: () => this.openCardForm() },
       { icon: "wiki", label: "Страница вики", run: () => this.openWikiForm() },
       { icon: "link", label: "Ссылка", run: () => this.openLinkForm() },
@@ -398,9 +402,26 @@ export class BoardScreen {
         ? { name: "split", icon: "sticky", label: "Разделить по строкам", run: () => tools.splitLines() } : null,
       selected.length === 1 && first.item ? { name: "item", icon: "task", label: `Открыть ${first.item}`,
         run: () => this.openLink({ type: "card", code: first.item }) } : null,
+      ...(selected.length === 1 ? this.pictureMenu(first) : []),
       { icon: "link", label: "Ссылка на это место", run: () => this.copyLink(first.id) },
       { icon: "export", label: "Скачать выбранное", run: () => this.openExport() },
       store.canEdit && first.type === "frame" ? { icon: "play", label: "Показ с этой рамки", run: () => this.present(first.id) } : null,
+    ];
+  }
+
+  pictureMenu(object) {
+    const { type, url, code } = object;
+    const { canEdit } = this.store;
+    if (type === "picture") {
+      return [{ name: "open-picture", icon: "fit", label: "Открыть крупно", run: () => this.openPicture(object) },
+        url ? { name: "source", icon: "arrow_line", label: `Источник: ${hostOf(url)}`, run: () => this.openLink({ type: "link", url }) } : null,
+        canEdit ? { name: "replace", icon: "picture", label: "Заменить картинку", run: () => this.replacePicture(object) } : null];
+    }
+    return [
+      canEdit && type === "link" ? { name: "page-picture", icon: "picture", label: "Взять картинку со страницы",
+        run: () => this.addPictures([{ url }], this.besideOf(object)) } : null,
+      canEdit && type === "card" && hasService("tracker") ? { name: "item-pictures", icon: "picture", label: `Картинки из ${code}`,
+        run: () => this.unpackCard(object) } : null,
     ];
   }
 
@@ -437,6 +458,10 @@ export class BoardScreen {
   }
 
   openLink(object) {
+    if (object.type === "picture") {
+      this.openPicture(object);
+      return;
+    }
     const address = object.type === "link" ? object.url : object.type === "wiki"
       ? `../wiki/#/page/${encodeURIComponent(object.path)}` : `../tracker/#/item/${object.code}`;
     if (object.type === "link" && !/^https?:\/\//i.test(address)) {
@@ -495,11 +520,15 @@ export class BoardScreen {
   }
 
   openLinkForm() {
-    formDialog("Ссылка", [field("Адрес", element("input", { name: "url", type: "url", placeholder: "https://", required: true })),
+    formDialog("Ссылка", [field("Адрес страницы или картинки", element("input", { name: "url", type: "url", placeholder: "https://", required: true })),
       field("Подпись", element("input", { name: "text", maxlength: 200 }))],
       "Добавить", ({ url, text }) => {
         if (!/^https?:\/\/\S+$/i.test(url.trim())) {
           throw new Error("Нужен адрес, который начинается с https://");
+        }
+        if (!text.trim() && PICTURE_ADDRESS.test(url.trim())) {
+          this.addPictures([{ url: url.trim() }]);
+          return;
         }
         this.tools.create("link", this.tools.freePoint("link"), { url: url.trim(), text: text.trim() }, { isTyped: false });
       });
@@ -566,41 +595,94 @@ export class BoardScreen {
 
   async drop(event) {
     event.preventDefault();
-    const files = [...event.dataTransfer.files];
+    const { files } = event.dataTransfer;
     const world = this.view.toWorld(event.clientX, event.clientY);
-    const pictures = files.filter(file => file.type.startsWith("image/"));
+    const pictures = picturesIn(event.dataTransfer);
+    const canvas = [...files].find(file => file.name.endsWith(".canvas"));
     if (!this.store.canEdit) {
       return;
     }
     if (pictures.length) {
       this.addPictures(pictures, world);
-    } else if (files.some(file => file.name.endsWith(".canvas"))) {
-      this.loadCanvas(files.find(file => file.name.endsWith(".canvas")));
-    } else if (!files.length) {
+    } else if (canvas) {
+      this.loadCanvas(canvas);
+    } else if (files.length) {
+      toast("На доску можно положить картинки и файлы .canvas", { isBad: true });
+    } else {
       this.store.cursor = world;
       this.tools.pasteText(event.dataTransfer.getData("text/plain").trim() || "…");
     }
   }
 
-  // place: where the pictures were dropped; without it every picture finds free room by itself.
-  async addPictures(files, place = null) {
-    let shift = 0;
-    for (const file of files) {
-      this.say(`Загружаю «${file.name || "картинка"}»`, true);
-      try {
-        const picture = await uploadPicture(this.boardId, file,
-          share => this.say(`Загружаю «${file.name || "картинка"}»: ${Math.round(share * 100)} %`, true));
-        const width = Math.min(picture.width, 640);
-        const height = Math.round(width * picture.height / picture.width);
-        const point = place ? [place[0] + shift, place[1]] : this.tools.freePoint("picture", { width, height });
-        this.tools.create("picture", point, { file: picture.file, name: picture.name, width, height });
-        shift += width + 24;
-      } catch (error) {
-        toast(`Картинка не загружена: ${error.message}`, { isBad: true, action: "Повторить",
-          onAction: () => this.addPictures([file], place) });
-      }
+  // sources: [{ file, url }]. place: where they were dropped; without it they find free room by themselves.
+  async addPictures(sources, place = null) {
+    if (!sources.length) {
+      return;
     }
+    const what = sources.length === 1 ? "картинку" : `картинки: ${sources.length}`;
+    this.say(`Загружаю ${what}`, true);
+    const { uploaded, failed } = await uploadAll(this.boardId, sources,
+      share => this.say(`Загружаю ${what}, ${Math.round(share * 100)} %`, true));
     this.hint.hidden = true;
+    this.tools.addPictures(uploaded, place);
+    if (failed.length) {
+      toast(`Не загружено: ${failed.length}. ${failed[0].message}`, { isBad: true, action: "Повторить",
+        onAction: () => this.addPictures(failed.map(entry => entry.source), place) });
+    }
+  }
+
+  async replacePicture(object) {
+    const [file] = await pickFiles("image/*");
+    if (!file) {
+      return;
+    }
+    const { uploaded: [picture], failed } = await uploadAll(this.boardId, [{ file }],
+      share => this.say(`Загружаю картинку, ${Math.round(share * 100)} %`, true));
+    this.hint.hidden = true;
+    if (!picture) {
+      toast(`Картинка не загружена: ${failed[0].message}`, { isBad: true });
+      return;
+    }
+    const height = Math.max(1, Math.round(object.width * picture.height / picture.width));
+    this.store.edit([{ id: object.id, set: { file: picture.file, name: picture.name, height, url: null } }]);
+  }
+
+  async openPicture(object) {
+    try {
+      const blob = await readPicture(object.file);
+      const address = URL.createObjectURL(blob);
+      const source = object.url && hostOf(object.url);
+      const extension = blob.type.split("/")[1].replace("jpeg", "jpg");
+      const name = object.name || "картинка";
+      openDialog(shortText(object), [element("img", { class: "bigpicture", src: address, alt: name }),
+        element("div", { class: "actions" },
+          element("button", { type: "button", class: "primary", "data-action": "save-picture",
+            onclick: () => saveFile(/[.]\w{3,4}$/.test(name) ? name : `${name}.${extension}`, blob) }, "Скачать"),
+          source ? element("a", { class: "ghost", href: object.url, target: "_blank", rel: "noopener noreferrer" }, `Источник: ${source}`) : null)],
+      { wide: true, onClose: () => URL.revokeObjectURL(address) });
+    } catch (error) {
+      toast(`Не открылась: ${error.message}`, { isBad: true });
+    }
+  }
+
+  // The pictures of a tracker item (ideas are often references) next to its card.
+  async unpackCard(object) {
+    try {
+      this.say(`Беру картинки ${object.code}`, true);
+      const sources = await trackerPictures(object.code);
+      this.hint.hidden = true;
+      if (!sources.length) {
+        toast(`У ${object.code} нет картинок`);
+      }
+      this.addPictures(sources, this.besideOf(object));
+    } catch (error) {
+      this.hint.hidden = true;
+      toast(`Не получилось: ${error.message}`, { isBad: true });
+    }
+  }
+
+  besideOf(object) {
+    return [object.x + object.width + PICTURE_WIDTH / 2 + 40, object.y + object.height / 2];
   }
 
   // ---------------------------------------------------------------- files

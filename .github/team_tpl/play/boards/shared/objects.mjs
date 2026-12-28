@@ -92,6 +92,13 @@ const webAddress = value => {
 const identifier = matching(OBJECT_ID, "o_12ab34cd56ef");
 const trackerCode = matching(/^[A-Z]-\d+(\.\d+)?$/, "B-12");
 
+const share = value => {
+  if (typeof value !== "number" || !(value >= 0 && value <= 1)) {
+    throw new Error("нужно число от 0 до 1");
+  }
+  return Math.round(value * 10000) / 10000;
+};
+
 const FIELDS = {
   type: oneOf(OBJECT_TYPES), x: coordinate, y: coordinate, width: length, height: length,
   z: value => {
@@ -103,7 +110,7 @@ const FIELDS = {
   text: string(5000), color, textColor: color, textSize: whole(6, 400), bold: flag, align: oneOf(["left", "center", "right"]),
   shape: oneOf(SHAPES), style: oneOf(LINE_STYLES), dash: flag, lineWidth: whole(1, 60), fromEnd: oneOf(["none", "arrow"]),
   toEnd: oneOf(["none", "arrow"]), fromId: identifier, toId: identifier, fromSide: oneOf(SIDES), toSide: oneOf(SIDES), fromX: coordinate,
-  fromY: coordinate, toX: coordinate, toY: coordinate, bends: numbers(60), points: numbers(6000), pen: oneOf(["pen", "marker"]),
+  fromY: coordinate, toX: coordinate, toY: coordinate, bends: numbers(60), textAt: share, points: numbers(6000), pen: oneOf(["pen", "marker"]),
   file: matching(/^[0-9a-f]{16,64}$/, "номер файла"), name: string(200), url: webAddress, code: trackerCode, path: string(400),
     frame: identifier,
   group: identifier, locked: flag, order: whole(0, 100000), item: trackerCode, thread: identifier, target: identifier, resolved: flag,
@@ -220,7 +227,8 @@ export function framesInOrder(objects) {
 }
 
 export function shortText(object, limit = 60) {
-  const text = String(object.text || object.code || object.path || object.url || object.name || TYPE_LABEL[object.type])
+  const said = object.type === "picture" ? object.text || object.name : object.text;
+  const text = String(said || object.code || object.path || object.url || object.name || TYPE_LABEL[object.type])
     .replace(/\s+/g, " ").trim();
   return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
 }

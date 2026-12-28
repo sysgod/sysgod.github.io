@@ -51,8 +51,8 @@ export async function call(operation, given = {}, { key = newKey(), service = "a
   return answer;
 }
 
-export async function readPicture(id) {
-  const response = await fetch(`${config.api}/v1/file/${id}`, { headers: { Authorization: `Bearer ${readToken()}` } });
+export async function readPicture(id, { service = "api" } = {}) {
+  const response = await fetch(`${config[service]}/v1/file/${id}`, { headers: { Authorization: `Bearer ${readToken()}` } });
   if (!response.ok) {
     throw new ApiError(response.status, "Картинка не загрузилась");
   }

@@ -1,7 +1,7 @@
 // Automatic places: nobody who adds things through an operation has to count pixels. Everything here returns places that do not overlap.
 import { BOARD_RULES, createObject, isSolid } from "./objects.mjs";
 import { boundsOf, touches, uniteBounds } from "./geometry.mjs";
-import { LINE_HEIGHT, measureText, wrapText } from "./text.mjs";
+import { LINE_HEIGHT, labelPlate, measureText, wrapText } from "./text.mjs";
 
 const { gap: GAP, framePadding: PADDING } = BOARD_RULES;
 const TITLE_ROOM = 60;
@@ -10,8 +10,10 @@ const WIDEST_BOARD = 5200;
 const NODE_TEXT = 18;
 const NODE_TEXT_WIDTH = 190;
 const LAYER_GAP = 90;
-const LAYER_GAP_SIDEWAYS = 150;
 const LANE = 26;
+const TRACK = 16;        // between two lines that run side by side in one gap
+const SHAPE_MARGIN = 30; // from a shape to the nearest line across: room for the turn and the head of the arrow
+const LABEL_MARGIN = 14; // the same for the words of a line
 const SWEEPS = 10;
 const SHAPE_ROOM = { diamond: 1.75, ellipse: 1.35, cloud: 1.5, triangle: 2, cylinder: 1.25 };
 const ARROW = /\s*(<-->|<->|-->|->|→|---|--)\s*/;
@@ -62,6 +64,7 @@ export function shiftChanges(ids, shiftX, shiftY, objects) {
         set.bends = object.bends.map((value, index) => Math.round(value + (index % 2 ? shiftY : shiftX)));
       } else if (any) {
         set.bends = null;
+        set.textAt = null;
       }
     }
     if (Object.keys(set).length) {
@@ -250,13 +253,14 @@ export function arrangeFrame(frame, objects, how) {
     relative = plan.places;
     extent = plan;
     for (const connector of connectors) {
-      const { bends, sides } = plan.routes.get(connector.id);
+      const { bends, sides, textAt } = plan.routes.get(connector.id);
       const settled = bends && bends.map((value, index) => Math.round(value + (index % 2 ? frame.y : frame.x) + PADDING));
-      changes.push({ id: connector.id, set: { bends: settled || null, fromSide: sides[0] || null, toSide: sides[1] || null } });
+      changes.push({ id: connector.id, set: { bends: settled || null, fromSide: sides[0] || null, toSide: sides[1] || null, textAt } });
     }
   } else {
     relative = tidyPlaces(movable, how);
-    changes.push(...connectors.filter(connector => connector.bends).map(connector => ({ id: connector.id, set: { bends: null } })));
+    changes.push(...connectors.filter(connector => connector.bends || connector.textAt)
+      .map(connector => ({ id: connector.id, set: { bends: null, textAt: null } })));
   }
   const placed = movable.map(object => ({ id: object.id, bounds: { ...boundsOf(object), ...relative.get(object.id) } }));
   const all = uniteBounds(placed.map(entry => entry.bounds));
@@ -347,8 +351,9 @@ function nodeSize({ text, shape }) {
   const { lines } = wrapText(text, NODE_TEXT_WIDTH, NODE_TEXT);
   const room = SHAPE_ROOM[shape] || 1;
   const textWidth = Math.max(...lines.map(line => measureText(line, NODE_TEXT)));
-  return { width: Math.round(Math.max(150, (textWidth + 44) * room)),
-    height: Math.round(Math.max(70, (lines.length * NODE_TEXT * LINE_HEIGHT + 40) * room)) };
+  const even = value => Math.ceil(value / 2) * 2;
+  return { width: even(Math.max(150, (textWidth + 44) * room)),
+    height: even(Math.max(70, (lines.length * NODE_TEXT * LINE_HEIGHT + 40) * room)) };
 }
 
 // Back edges are turned round for the layering, so cycles are allowed.
@@ -401,9 +406,11 @@ function longestLayers(nodes, arcs) {
 
 const average = values => values.reduce((sum, value) => sum + value, 0) / values.length;
 
+const distanceBetween = (first, second) => (first.room + second.room) / 2 + (first.isLane || second.isLane ? LANE : GAP * 2);
+
 // Wishes become places with the needed distance between neighbours: the mean of "pushed right" and "pushed left" keeps every distance.
 function separate(row, wishes) {
-  const distance = index => (row[index - 1].across + row[index].across) / 2 + (row[index].isLane || row[index - 1].isLane ? LANE : GAP * 2);
+  const distance = index => distanceBetween(row[index - 1], row[index]);
   const right = [];
   const left = [];
   row.forEach((_, index) => {
@@ -417,11 +424,62 @@ function separate(row, wishes) {
   });
 }
 
+// Which of two groups of lines in one gap goes above the other. A line that comes down at some place must turn before a stranger that leaves
+// downwards at the same place, otherwise both lie on each other. Returns the number of tracks; every group gets its `track`.
+function assignTracks(groups) {
+  const near = (first, second) => first.some(value => second.some(other => Math.abs(value - other) < TRACK / 2));
+  const before = new Map(groups.map(group => [group, groups.filter(other => other !== group && near(other.comesDown, group.goesDown))]));
+  const tracks = [];
+  const waiting = [...groups].sort((first, second) => first.left - second.left);
+  while (waiting.length) {
+    const free = waiting.findIndex(group => !before.get(group).some(other => waiting.includes(other)));
+    const [group] = waiting.splice(Math.max(0, free), 1);
+    let track = Math.max(0, ...before.get(group).filter(other => other.track !== undefined).map(other => other.track + 1));
+    while ((tracks[track] || []).some(other => other.left < group.right + TRACK && group.left < other.right + TRACK)) {
+      track += 1;
+    }
+    tracks[track] = [...(tracks[track] || []), group];
+    group.track = track;
+  }
+  return tracks.length;
+}
+
+// Where on a way made of straight pieces a point lies, 0 to 1.
+function shareOf(points, [x, y]) {
+  let length = 0;
+  let best = { distance: Infinity, at: 0 };
+  for (let i = 1; i < points.length; i++) {
+    const [startX, startY] = points[i - 1];
+    const step = Math.hypot(points[i][0] - startX, points[i][1] - startY);
+    const along = step ? Math.min(1, Math.max(0, ((x - startX) * (points[i][0] - startX) + (y - startY) * (points[i][1] - startY)) / step ** 2)) : 0;
+    const distance = Math.hypot(startX + (points[i][0] - startX) * along - x, startY + (points[i][1] - startY) * along - y);
+    if (distance < best.distance - 0.01) {
+      best = { distance, at: length + step * along };
+    }
+    length += step;
+  }
+  return length ? best.at / length : 0.5;
+}
+
 // nodes: [{ key, width, height }], edges: [{ id, from, to, label }].
-// Returns places relative to 0, 0, the way of every edge and the size with the outer tracks. Lines turn only in the gaps between layers.
+// Returns places relative to 0, 0, the way of every edge ({ bends, sides, textAt }) and the size with the outer tracks.
+// Nothing lies on anything: the words of an edge stand in a row of their own between the layers, lines turn only in the gaps between rows,
+// and lines of different origin have different tracks there (2026-12-28: every line ran through the middle, the words covered each other).
 export function layerNodes(nodes, edges, direction) {
   const sideways = direction === "right";
-  const layerGap = sideways ? LAYER_GAP_SIDEWAYS : LAYER_GAP;
+  const across = size => (sideways ? size.height : size.width);
+  const along = size => (sideways ? size.width : size.height);
+  const plates = new Map(edges.filter(edge => edge.label).map(edge => [edge.id, labelPlate(edge.label)]));
+  const acrossOf = edge => (plates.has(edge.id) ? across(plates.get(edge.id)) : 0);
+  // Lines from a shape to itself stand beside it, one outside of the other; loopSide = how far from the shape.
+  const loops = new Map();
+  const loopSide = new Map();
+  for (const edge of edges.filter(entry => entry.from === entry.to)) {
+    const reached = loops.get(edge.from) || 0;
+    const half = acrossOf(edge) / 2;
+    loopSide.set(edge.id, reached + Math.max(LANE, half + 10));
+    loops.set(edge.from, loopSide.get(edge.id) + half);
+  }
   const real = edges.filter(edge => edge.from !== edge.to);
   const back = backEdges(nodes, real);
   const arcs = real.map((edge, index) => {
@@ -429,28 +487,44 @@ export function layerNodes(nodes, edges, direction) {
     return { from: isBack ? edge.to : edge.from, to: isBack ? edge.from : edge.to, edge, isBack };
   });
   const layerOf = longestLayers(nodes, arcs);
-  const rows = [];
-  const entries = new Map();
-  function enter(entry, layer) {
-    rows[layer] = rows[layer] || [];
-    rows[layer].push({ ...entry, above: [], below: [], layer });
-    entries.set(entry.key, rows[layer][rows[layer].length - 1]);
+
+  // Shapes stand in the even rows, words in the odd ones; an odd row without words does not exist.
+  const wordsIn = new Map();
+  for (const arc of arcs.filter(entry => !entry.isBack && plates.has(entry.edge.id))) {
+    const [first, last] = [layerOf.get(arc.from) * 2 + 1, layerOf.get(arc.to) * 2 - 1];
+    const cost = row => (wordsIn.get(row) || 0) * 10 + Math.abs(row - (first + last) / 2);
+    arc.wordsRow = first;
+    for (let row = first + 2; row <= last; row += 2) {
+      arc.wordsRow = cost(row) < cost(arc.wordsRow) ? row : arc.wordsRow;
+    }
+    wordsIn.set(arc.wordsRow, (wordsIn.get(arc.wordsRow) || 0) + 1);
   }
+  const numbers = [...new Set([...[...layerOf.values()].map(layer => layer * 2), ...wordsIn.keys()])].sort((first, second) => first - second);
+  const rowNumber = new Map(numbers.map((number, index) => [number, index]));
+  const rows = numbers.map(() => []);
+  const entries = new Map();
+  const enter = (entry, row) => {
+    const full = { room: entry.across, ...entry, above: [], below: [], row };
+    rows[row].push(full);
+    entries.set(entry.key, full);
+  };
   for (const node of nodes) {
-    const { key, width, height } = node;
-    enter({ key, across: sideways ? height : width, along: sideways ? width : height }, layerOf.get(key));
+    const room = across(node) + 2 * (loops.get(node.key) || 0);
+    enter({ key: node.key, across: across(node), along: along(node), room }, rowNumber.get(layerOf.get(node.key) * 2));
   }
   arcs.forEach((arc, index) => {
     arc.chain = [arc.from];
-    if (!arc.isBack) {
-      for (let layer = layerOf.get(arc.from) + 1; layer < layerOf.get(arc.to); layer++) {
-        const key = `lane ${index} ${layer}`;
-        enter({ key, across: 4, along: 0, isLane: true }, layer);
-        arc.chain.push(key);
-      }
+    const [first, last] = [rowNumber.get(layerOf.get(arc.from) * 2), rowNumber.get(layerOf.get(arc.to) * 2)];
+    for (let row = first + 1; row < last && !arc.isBack; row++) {
+      const isWords = arc.wordsRow !== undefined && rowNumber.get(arc.wordsRow) === row;
+      const plate = isWords && plates.get(arc.edge.id);
+      const key = `lane ${index} ${row}`;
+      enter({ key, across: isWords ? across(plate) : 4, along: isWords ? along(plate) : 0, isLane: true, isWords }, row);
+      arc.chain.push(key);
+      arc.wordsKey = isWords ? key : arc.wordsKey;
     }
     arc.chain.push(arc.to);
-    if (!arc.isBack || layerOf.get(arc.to) === layerOf.get(arc.from) + 1) {
+    if (!arc.isBack || last === first + 1) {
       for (let i = 1; i < arc.chain.length; i++) {
         entries.get(arc.chain[i - 1]).below.push(arc.chain[i]);
         entries.get(arc.chain[i]).above.push(arc.chain[i - 1]);
@@ -458,66 +532,125 @@ export function layerNodes(nodes, edges, direction) {
     }
   });
   orderRows(rows, entries);
-  const leftmost = Math.min(...rows.flat().map(entry => entry.center - entry.across / 2));
-  const starts = [];
-  let along = 0;
-  for (const [layer, row] of rows.entries()) {
-    const thickness = Math.max(...row.map(entry => entry.along));
-    starts[layer] = { top: along, bottom: along + thickness };
-    row.forEach(entry => {
-      entry.center = Math.round(entry.center - leftmost);
-      entry.middle = Math.round(along + thickness / 2);
-    });
-    along += thickness + layerGap;
-  }
-  const places = new Map(nodes.map(node => {
-    const entry = entries.get(node.key);
-    const corner = [Math.round(entry.center - entry.across / 2), Math.round(entry.middle - entry.along / 2)];
-    return [node.key, sideways ? { x: corner[1], y: corner[0] } : { x: corner[0], y: corner[1] }];
-  }));
-  const point = (across, alongLine) => (sideways ? [Math.round(alongLine), Math.round(across)] : [Math.round(across),
-    Math.round(alongLine)]);
-  const [exit, entrance, outer] = sideways ? ["right", "left", "bottom"] : ["bottom", "top", "right"];
-  const routes = new Map(edges.map(edge => [edge.id, { bends: null, sides: [outer, outer] }]));
-  for (const arc of arcs.filter(entry => !entry.isBack)) {
-    const bends = [];
-    if (arc.chain.length > 2) {
-      for (let i = 1; i < arc.chain.length; i++) {
-        const [before, after] = [entries.get(arc.chain[i - 1]), entries.get(arc.chain[i])];
-        if (Math.abs(before.center - after.center) > 1) {
-          const line = starts[before.layer].bottom + layerGap / 2;
-          bends.push(...point(before.center, line), ...point(after.center, line));
-        }
-      }
-    }
-    routes.set(arc.edge.id, { bends: bends.length ? bends : null, sides: [exit, entrance] });
-  }
-  // A way back goes round the outside on its own track: straight out when nothing stands beside the node, otherwise through the gap.
-  const widest = Math.max(...rows.flat().map(entry => entry.center + entry.across / 2));
+  const everything = rows.flat();
+  const leftmost = Math.min(...everything.map(entry => entry.center - entry.room / 2));
+  everything.forEach(entry => {
+    entry.center = Math.round(entry.center - leftmost - entry.across / 2) + entry.across / 2;
+  });
+
+  // A way back goes round the outside on its own track: straight out when nothing stands beside the shape, otherwise through the gap.
+  const widest = Math.max(...everything.map(entry => entry.center + entry.room / 2));
   const returning = arcs.filter(arc => arc.isBack)
     .sort((first, second) => (layerOf.get(first.to) - layerOf.get(first.from)) - (layerOf.get(second.to) - layerOf.get(second.from)));
+  const usedSides = new Set(loops.keys());
+  const leavesAside = entry => {
+    const isFree = rows[entry.row][rows[entry.row].length - 1] === entry && !usedSides.has(entry.key);
+    usedSides.add(entry.key);
+    return isFree;
+  };
+  let outside = widest;
+  for (const arc of returning) {
+    const half = acrossOf(arc.edge) / 2;
+    arc.outer = outside + LANE + half;
+    outside = arc.outer + half;
+    arc.source = entries.get(arc.edge.from);
+    arc.target = entries.get(arc.edge.to);
+    arc.isSourceAside = leavesAside(arc.source);
+    arc.isTargetAside = leavesAside(arc.target);
+  }
+
+  // Everything that runs across in a gap. Gap 0 lies above the first row. Lines of one origin share a track, like a trunk with branches.
+  const gaps = Array.from({ length: rows.length + 1 }, () => new Map());
+  const run = (gap, name, start, end, comesDown, goesDown) => {
+    const group = gaps[gap].get(name) || { left: Infinity, right: -Infinity, comesDown: [], goesDown: [] };
+    group.left = Math.min(group.left, start, end);
+    group.right = Math.max(group.right, start, end);
+    group.comesDown.push(...comesDown);
+    group.goesDown.push(...goesDown);
+    gaps[gap].set(name, group);
+    return group;
+  };
+  for (const arc of arcs.filter(entry => !entry.isBack)) {
+    arc.runs = arc.chain.slice(1).map((key, index) => {
+      const [before, after] = [entries.get(arc.chain[index]), entries.get(key)];
+      return Math.abs(before.center - after.center) <= 0.5 ? null
+        : { before, after, group: run(after.row, before.key, before.center, after.center, [before.center], [after.center]) };
+    }).filter(Boolean);
+  }
   returning.forEach((arc, index) => {
-    const track = widest + LANE * (index + 1.6);
-    const [source, target] = [entries.get(arc.edge.from), entries.get(arc.edge.to)];
-    const isLast = entry => rows[entry.layer][rows[entry.layer].length - 1] === entry;
-    const share = 0.2 + (index % 3) * 0.08;
-    const bends = [];
-    if (isLast(source)) {
-      bends.push(...point(track, source.middle));
-    } else {
-      const line = starts[source.layer].bottom + layerGap * share;
-      bends.push(...point(source.center, line), ...point(track, line));
-    }
-    if (isLast(target)) {
-      bends.push(...point(track, target.middle));
-    } else {
-      const line = starts[target.layer].top - layerGap * share;
-      bends.push(...point(track, line), ...point(target.center, line));
-    }
-    routes.set(arc.edge.id, { bends, sides: [isLast(source) ? outer : exit, isLast(target) ? outer : entrance] });
+    arc.leaving = arc.isSourceAside ? null : run(arc.source.row + 1, `back ${index}`, arc.source.center, arc.outer, [arc.source.center], []);
+    arc.arriving = arc.isTargetAside ? null : run(arc.target.row, `return ${index}`, arc.target.center, arc.outer, [], [arc.target.center]);
   });
-  const size = point(widest + (returning.length ? LANE * (returning.length + 1.6) : 0), along - layerGap);
-  return { places, routes, width: size[0], height: size[1] };
+
+  // Now the heights: a gap is as high as its tracks need.
+  const isWordsRow = row => numbers[row] % 2 === 1;
+  const marginOf = row => (isWordsRow(row) ? LABEL_MARGIN : SHAPE_MARGIN);
+  let line = 0;
+  gaps.forEach((groups, index) => {
+    const count = assignTracks([...groups.values()]);
+    const [isFirst, isLast] = [index === 0, index === rows.length];
+    const above = isFirst ? 0 : marginOf(index - 1);
+    const below = isLast ? 0 : marginOf(index);
+    const needed = count ? above + below + (count - 1) * TRACK : 0;
+    const least = isFirst || isLast ? 0 : (isWordsRow(index - 1) || isWordsRow(index) ? SHAPE_MARGIN + LABEL_MARGIN : LAYER_GAP);
+    const height = Math.max(needed, least);
+    groups.forEach(group => {
+      group.line = Math.round(line + above + (height - needed) / 2 + group.track * TRACK);
+    });
+    line += height;
+    if (!isLast) {
+      const thickness = Math.max(...rows[index].map(entry => entry.along));
+      rows[index].forEach(entry => {
+        entry.middle = Math.round(line + thickness / 2);
+      });
+      line += thickness;
+    }
+  });
+
+  const point = (acrossLine, alongLine) => (sideways ? [alongLine, acrossLine] : [acrossLine, alongLine]);
+  const places = new Map(nodes.map(node => {
+    const entry = entries.get(node.key);
+    const [x, y] = point(entry.center - entry.across / 2, Math.round(entry.middle - entry.along / 2));
+    return [node.key, { x, y }];
+  }));
+  const [exit, entrance, outer] = sideways ? ["right", "left", "bottom"] : ["bottom", "top", "right"];
+  const ending = (entry, side) => ({ [exit]: point(entry.center, entry.middle + entry.along / 2),
+    [entrance]: point(entry.center, entry.middle - entry.along / 2), [outer]: point(entry.center + entry.across / 2, entry.middle) }[side]);
+  const routes = new Map();
+  const settle = (edge, corners, sides, words) => {
+    const way = [ending(entries.get(edge.from), sides[0]), ...corners, ending(entries.get(edge.to), sides[1])];
+    routes.set(edge.id, { bends: corners.length ? corners.flat().map(Math.round) : null, sides,
+      textAt: plates.has(edge.id) && words ? shareOf(way, words) : null });
+  };
+  for (const arc of arcs.filter(entry => !entry.isBack)) {
+    const corners = arc.runs.flatMap(({ before, after, group }) => [point(before.center, group.line), point(after.center, group.line)]);
+    const words = entries.get(arc.wordsKey);
+    settle(arc.edge, corners, [exit, entrance], words && point(words.center, words.middle));
+  }
+  const lineOf = (group, entry) => (group ? group.line : entry.middle);
+  returning.forEach((arc, index) => {
+    const [start, end] = [lineOf(arc.leaving, arc.source), lineOf(arc.arriving, arc.target)];
+    const corners = [...(arc.leaving ? [point(arc.source.center, start)] : []), point(arc.outer, start), point(arc.outer, end),
+      ...(arc.arriving ? [point(arc.target.center, end)] : [])];
+    // The lines of the outer neighbours pass this track: the words stand where none of them does.
+    const passing = returning.slice(index + 1).flatMap(other => [lineOf(other.leaving, other.source), lineOf(other.arriving, other.target)]);
+    const half = plates.has(arc.edge.id) ? along(plates.get(arc.edge.id)) / 2 + 6 : 0;
+    const isClear = value => passing.every(other => Math.abs(other - value) > half);
+    const candidates = [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74, 0.18, 0.82].map(share => start + (end - start) * share);
+    const middle = candidates.find(isClear) || candidates[0];
+    settle(arc.edge, corners, [arc.isSourceAside ? outer : exit, arc.isTargetAside ? outer : entrance], point(arc.outer, middle));
+  });
+  for (const edge of edges.filter(entry => entry.from === entry.to)) {
+    const entry = entries.get(edge.from);
+    const side = entry.center + entry.across / 2 + loopSide.get(edge.id);
+    const top = entry.middle - entry.along / 2 - 20;
+    // Long words must not stick out into the gap, other lines run there.
+    const half = plates.has(edge.id) ? along(plates.get(edge.id)) / 2 : 0;
+    const middle = Math.min(entry.middle, Math.max((entry.middle + top) / 2, top + 6 + half));
+    settle(edge, [point(side, entry.middle), point(side, top), point(entry.center, top)], [outer, entrance], point(side, middle));
+  }
+  const [width, height] = point(outside, line);
+  return { places, routes, width: Math.ceil(width), height: Math.ceil(height) };
 }
 
 function orderRows(rows, entries) {
@@ -548,6 +681,22 @@ function orderRows(rows, entries) {
       }));
     }
   }
+  // Small steps in a line look like a mistake: what has one neighbour stands exactly under or over it, when there is room.
+  const straighten = (row, down) => row.forEach((entry, index) => {
+    const neighbours = neighboursOf(entry, down);
+    if (neighbours.length !== 1) {
+      return;
+    }
+    const [previous, next] = [row[index - 1], row[index + 1]];
+    const lowest = previous ? previous.center + distanceBetween(previous, entry) : -Infinity;
+    const highest = next ? next.center - distanceBetween(entry, next) : Infinity;
+    entry.center = Math.min(highest, Math.max(lowest, neighbours[0].center));
+  });
+  for (let sweep = 0; sweep < 4; sweep++) {
+    rows.forEach(row => straighten(row, true));
+    [...rows].reverse().forEach(row => straighten(row, false));
+  }
+  rows.forEach(row => straighten(row, true));
 }
 
 // Text -> a frame with shapes and connectors, ready to be added at x, y.
@@ -570,7 +719,7 @@ export function buildDiagram({ text, title = "", direction = "", x = 0, y = 0, z
       frame: frame.id, z: z + index + 1,
   })]));
   const connectors = edges.map((edge, index) => {
-    const { bends, sides } = routes.get(edge.id);
+    const { bends, sides, textAt } = routes.get(edge.id);
     const connector = createObject("connector", {
       fromId: shapes.get(edge.from).id, toId: shapes.get(edge.to).id, fromSide: sides[0], toSide: sides[1], style: "elbow",
       fromEnd: edge.arrow.startsWith("<") ? "arrow" : "none", toEnd: ["--", "---"].includes(edge.arrow) ? "none" : "arrow",
@@ -578,6 +727,7 @@ export function buildDiagram({ text, title = "", direction = "", x = 0, y = 0, z
     });
     if (edge.label) {
       connector.text = edge.label;
+      connector.textAt = textAt;
     }
     if (bends) {
       connector.bends = bends.map((value, position) => value + (position % 2 ? y : x) + PADDING);
