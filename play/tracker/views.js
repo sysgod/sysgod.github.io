@@ -1,11 +1,20 @@
 // The views of the tracker: list, board, calendar, timeline, gallery, overview and the special pages. Every function returns safe HTML.
-import { addDays, ago, dayNumber, fromIso, fullTime, html, icon, isoDate, markdown, plural, raw, shortDate } from "tracker/base";
+import { addDays, ago, durationText, fromIso, fullTime, html, icon, isoDate, markdown, plural, raw, shortDate } from "tracker/base";
 import { gameView } from "tracker/games";
 import { canEdit, isClosed, isOwner, label, personName, projectTitle, state, statusesOf, vocabulary } from "tracker/api";
 
 export const PRIORITY_LABEL = { blocker: "Блокер", high: "Важно", normal: "Обычно", low: "Потом" };
 export const SUBTYPE_LABEL = { "": "обычная", milestone: "веха", approval: "согласование", art: "графика" };
-export const REPEAT_LABEL = { "": "не повторять", daily: "каждый день", weekly: "каждую неделю", monthly: "каждый месяц" };
+export const REPEAT_LABEL = { "": "не повторять", daily: "каждый день", weekdays: "по рабочим дням", weekly: "каждую неделю", monthly: "каждый месяц", yearly: "каждый год" };
+export const WEEKDAYS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
+
+export function repeatText(rule) {
+  const every = rule.match(/^every (\d+) (\w+)$/);
+  const week = rule.match(/^week (.+)$/);
+  const units = { days: ["день", "дня", "дней"], weeks: ["неделю", "недели", "недель"], months: ["месяц", "месяца", "месяцев"] };
+  return every ? `раз в ${plural(Number(every[1]), ...units[every[2]])}` : week ? `по дням: ${week[1].split(",").map(day => WEEKDAYS[day - 1]).join(", ")}` : REPEAT_LABEL[rule];
+}
+
 export const HEALTH_LABEL = { good: "всё по плану", risk: "есть риск", bad: "плохо", paused: "на паузе", finished: "закончен" };
 export const VERSION_LABEL = { known: "упомянута", in_work: "в работе", released: "вышла", cancelled: "отменена" };
 export const FIELD_LABEL = {
@@ -15,6 +24,7 @@ export const FIELD_LABEL = {
   device: "устройство", reference: "референс", link: "ссылка", verdict: "оценка", prototype: "прототип", production: "продакшен",
   proof: "доказательство", cover: "обложка", tags: "метки", also_in: "ещё в проектах", blocked_by: "ждёт", followers: "следят", brief: "бриф",
   custom: "свои поля", created: "создано", trashed: "корзина", duplicate_of: "дубликат", claimed_by: "делает", reopened: "открыта снова", file: "файл",
+  estimate: "оценка", due_time: "время срока",
 };
 export const TYPE_PLURAL = { bug: "Баги", change: "Правки", task: "Задачи", idea: "Идеи" };
 const GROUPS = { status: "по статусу", section: "по разделам", priority: "по приоритету", assignee: "по людям", type: "по типу", project: "по проектам",
@@ -45,8 +55,10 @@ function marks(item) {
     ${(item.tags || []).map(tag => html`<span class="mark tag">#${tag}</span>`)}
     ${item.fixed_in && isClosed(item.status) ? html`<span class="mark" title="Исправлено в версии">✓ ${item.fixed_in}</span>` : ""}
     ${item.target && !isClosed(item.status) ? html`<span class="mark" title="Сделать к версии">→ ${item.target}</span>` : ""}
-    ${item.repeat_rule ? html`<span class="mark" title="${REPEAT_LABEL[item.repeat_rule]}">${icon("repeat", 13)}</span>` : ""}
-    ${item.due_date ? html`<span class="mark ${late ? "late" : ""}" title="Срок">${shortDate(item.due_date)}</span>` : ""}`;
+    ${item.likes ? html`<span class="mark" title="Нравится">${icon("heart", 13)} ${item.likes}</span>` : ""}
+    ${item.estimate ? html`<span class="mark" title="Оценка${item.spent ? ` и сколько уже ушло` : ""}">${item.spent ? `${durationText(item.spent)} / ` : ""}${durationText(item.estimate)}</span>` : ""}
+    ${item.repeat_rule ? html`<span class="mark" title="${repeatText(item.repeat_rule)}">${icon("repeat", 13)}</span>` : ""}
+    ${item.due_date ? html`<span class="mark ${late ? "late" : ""}" title="Срок">${shortDate(item.due_date)}${item.due_time ? ` ${item.due_time}` : ""}</span>` : ""}`;
 }
 
 export function row(item, { project = true, pick = true } = {}) {
@@ -150,53 +162,14 @@ export function calendarView(items, month) {
     <h2>${MONTHS[first.getMonth()]} ${first.getFullYear()}</h2>
     <button type="button" class="ghost" data-act="month" data-step="1" aria-label="Следующий месяц">›</button>
     <button type="button" class="ghost" data-act="month" data-step="0">Сегодня</button>
-    <span class="muted">${without ? `Без срока: ${without}` : ""}</span></div>
+    <span class="muted">${without ? `Без срока: ${without}` : ""}</span><span class="grow"></span>
+    <button type="button" class="ghost" data-act="ics-save" title="Файл для Google Calendar, Outlook и телефона">Файл .ics</button></div>
     <div class="calendar">${["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].map(name => html`<b class="weekday">${name}</b>`)}
     ${days.slice(0, weeks * 7).map(day => html`<div class="day ${day.slice(0, 7) === month ? "" : "other"} ${day === today ? "today" : ""}"
       data-drop-field="due_date" data-drop-value="${day}"><button type="button" class="daynumber" data-act="new" data-due="${day}"
       title="Новая запись на ${shortDate(day)}">${Number(day.slice(8))}</button>
       ${items.filter(item => item.due_date === day).map(item => html`<a class="chip t-${item.type} ${isClosed(item.status) ? "closed" : ""}"
         href="#/item/${item.code}" data-drag="${item.code}" title="${item.title}">${item.title}</a>`)}</div>`)}</div>`;
-}
-
-const DAY_WIDTH = 28;
-const LINE_HEIGHT = 34;
-
-export function timelineView(items) {
-  const dated = items.filter(item => item.due_date || item.start_date)
-    .map(item => ({ ...item, from: item.start_date || item.due_date, to: item.due_date && item.due_date >= (item.start_date || "") ? item.due_date
-      : item.start_date }))
-    .sort((left, right) => left.from.localeCompare(right.from) || left.to.localeCompare(right.to));
-  if (!dated.length) {
-    return empty("Нет записей со сроками", "Поставь в карточке «Начало» и «Срок»: запись появится полосой на этой шкале.");
-  }
-  const today = isoDate(new Date());
-  const begin = addDays([today, ...dated.map(item => item.from)].sort()[0], -3);
-  const end = addDays([today, ...dated.map(item => item.to)].sort().at(-1), 14);
-  const filled = Math.ceil(innerWidth / DAY_WIDTH);
-  const count = Math.min(Math.max(dayNumber(end) - dayNumber(begin) + 1, filled), 730);
-  const left = day => (dayNumber(day) - dayNumber(begin)) * DAY_WIDTH;
-  const place = new Map(dated.map((item, index) => [item.code, { index, start: left(item.from), stop: left(item.to) + DAY_WIDTH }]));
-  const arrows = dated.flatMap(item => (item.waits_for || []).filter(code => place.has(code)).map(code => {
-    const source = place.get(code);
-    const target = place.get(item.code);
-    const startY = source.index * LINE_HEIGHT + LINE_HEIGHT / 2;
-    const stopY = target.index * LINE_HEIGHT + LINE_HEIGHT / 2;
-    return `<path d="M${source.stop} ${startY} h8 V${stopY} H${target.start - 2}" marker-end="url(#arrow)" class="${source.stop > target.start ? "bad" : ""}"/>`;
-  }));
-  const days = Array.from({ length: count }, (_, index) => addDays(begin, index));
-  return html`<div class="timeline" data-today="${left(today)}"><div class="timebody" style="width:${count * DAY_WIDTH}px">
-    <div class="timehead">${days.map((day, index) => html`<span class="${day === today ? "today" : ""} ${[0, 6].includes(fromIso(day).getDay()) ? "weekend" : ""}"
-      style="left:${index * DAY_WIDTH}px">${day.endsWith("-01") || index === 0 ? html`<b>${MONTHS[Number(day.slice(5, 7)) - 1]}</b>` : ""}
-      ${Number(day.slice(8))}</span>`)}</div>
-    <div class="timelines" style="height:${dated.length * LINE_HEIGHT + 20}px">
-      <i class="now" style="left:${left(today) + DAY_WIDTH / 2}px"></i>
-      <svg width="${count * DAY_WIDTH}" height="${dated.length * LINE_HEIGHT + 20}" aria-hidden="true"><defs><marker id="arrow" viewBox="0 0 8 8" refX="7"
-        refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z"/></marker></defs>${raw(arrows.join(""))}</svg>
-      ${dated.map((item, index) => html`<a class="bar t-${item.type} ${isClosed(item.status) ? "closed" : ""} ${item.subtype === "milestone" ? "milestone" : ""}"
-        href="#/item/${item.code}" title="${item.title}: ${shortDate(item.from)} – ${shortDate(item.to)}"
-        style="top:${index * LINE_HEIGHT + 4}px;left:${left(item.from)}px;width:${left(item.to) - left(item.from) + DAY_WIDTH - 2}px"><span>${item.title}</span></a>`)}
-    </div></div></div>`;
 }
 
 export function galleryView(items) {
@@ -240,7 +213,12 @@ export function overviewView(data) {
       ${updates.length ? "" : html`<p class="muted">Ещё никто не писал.</p>`}
       ${canEdit() ? html`<form data-form="project-update" class="stack"><select name="health" aria-label="Состояние">
         ${Object.entries(HEALTH_LABEL).map(([key, name]) => html`<option value="${key}">${name}</option>`)}</select>
-        <textarea name="text" rows="2" required placeholder="Что сделано, что мешает, что дальше"></textarea><button class="ghost">Написать</button></form>` : ""}</section>
+        <textarea name="text" rows="3" required placeholder="Что сделано, что мешает, что дальше"></textarea><div class="actions"><button class="primary">Написать</button>
+        <button type="button" class="ghost" data-act="status-draft">Заполнить из записей</button></div></form>` : ""}
+      ${updates.length > 2 ? html`<button type="button" class="ghost small" data-act="status-all">Вся история</button>` : ""}</section>
+    <section class="panelbox"><h3>Формы и файлы</h3><div class="actions"><a class="ghost" href="#/forms?project=${encodeURIComponent(project.key)}">${icon("form", 16)} Формы</a>
+      <a class="ghost" href="#/files?project=${encodeURIComponent(project.key)}">${icon("files", 16)} Все файлы проекта</a>
+      ${canEdit() ? html`<button type="button" class="ghost" data-act="setup-copy">Взять настройки другого проекта</button>` : ""}</div></section>
     <section class="panelbox"><h3>Версии</h3><table class="table"><thead><tr><th>Версия</th><th>Состояние</th><th>Исправлено</th><th>Найдено багов</th>
       <th>Осталось</th></tr></thead><tbody>${versions.map(version => html`<tr><td><a href="#/project/${encodeURIComponent(project.key)}/list?version=${encodeURIComponent(version.name)}&status=all">
       ${version.name}</a></td><td>${canEdit() ? html`<select data-version="${version.name}" aria-label="Состояние версии ${version.name}">
@@ -268,20 +246,28 @@ function block(title, items, hint) {
     ${hint ? html`<p class="muted">${hint}</p>` : ""}${items.map(item => row(item, { pick: false }))}</section>` : "";
 }
 
-export function myView({ todo, check, answer, blockers }) {
+export function myView({ todo, check, answer, blockers, sections }) {
   const ready = todo.filter(item => !item.waits_for);
+  const mine = title => {
+    const items = ready.filter(item => item.my_place === title);
+    return html`<section class="group" data-drop-field="my_place" data-drop-value="${title}"><h3>${title} <span class="count">${items.length || ""}</span></h3>
+      ${items.map(item => row(item, { pick: false }))}</section>`;
+  };
   const waiting = todo.filter(item => item.waits_for);
   const nothing = !todo.length && !check.length && !answer.length && !blockers.length;
   return html`${nothing ? empty("Дел нет", "Тебе ничего не назначено. Свободные записи: «Все записи», фильтр «Никому».") : ""}
-    <div class="list">${block("Делать", ready)}${block("Проверить", check, "Посмотри и нажми «Готово» или «Не исправлено».")}
+    <div class="list">${ready.length ? html`${sections.map(mine)}<p><button type="button" class="ghost small" data-act="my-sections">Мои разделы…</button></p>` : ""}${block("Проверить", check, "Посмотри и нажми «Готово» или «Не исправлено».")}
     ${block("Ждут твоего ответа", answer)}${block("Ждут других", waiting)}${block("Блокеры студии", blockers)}</div>`;
 }
 
-export function inboxView(notices) {
+const NOTICE_KINDS = [["", "Всё"], ["assigned", "Назначили"], ["mention,comment", "Написали"], ["due", "Сроки"], ["check", "Проверить"], ["status,free", "Изменилось"], ["blocker", "Блокеры"]];
+
+export function inboxView(notices, chosen = "") {
+  const chips = html`<div class="filters flat">${NOTICE_KINDS.map(([kind, title]) => html`<a class="chipbutton ${kind === chosen ? "on" : ""}" href="#/inbox${kind ? `?kind=${kind}` : ""}">${title}</a>`)}</div>`;
   if (!notices.length) {
-    return empty("Входящих нет", "Сюда приходит то, что касается тебя: назначили, позвали через @, ответили, закрыли.");
+    return html`${chips}${empty(chosen ? "Такого нет" : "Входящих нет", "Сюда приходит то, что касается тебя: назначили, позвали через @, ответили, закрыли, подошёл срок.")}`;
   }
-  return html`<div class="list"><p><button type="button" class="ghost" data-act="seen-all">Отметить всё прочитанным</button></p>
+  return html`${chips}<div class="list"><p><button type="button" class="ghost" data-act="seen-all">Отметить всё прочитанным</button></p>
     ${notices.map(notice => html`<a class="notice ${notice.seen ? "seen" : ""}" href="#/item/${notice.item}" data-notice="${notice.id}">
     <span class="code">${notice.item}</span><span class="noticetext">${notice.text}</span><span class="muted">${notice.author}, ${ago(notice.created)}</span></a>`)}</div>`;
 }
@@ -355,14 +341,19 @@ export function rulesView(rules, templates) {
     ${templates.length ? "" : html`<p class="muted">Шаблонов пока нет.</p>`}</section></div>`;
 }
 
-export const EVENT_LABEL = { added: "запись создана", status: "сменился статус", assigned: "запись назначили", priority: "сменился приоритет" };
+export const EVENT_LABEL = { added: "запись создана", status: "сменился статус", assigned: "запись назначили", priority: "сменился приоритет", section: "запись сменила раздел",
+  due: "сменился срок", field: "изменилось своё поле", comment: "написали комментарий", file: "добавили файл", unblocked: "всё, чего ждала запись, закрыто", due_soon: "срок завтра",
+  overdue: "срок прошёл вчера" };
 
 function ruleText(rule) {
   const value = (name, text) => ({ status: label, priority: key => PRIORITY_LABEL[key], assignee: personName, type: key => vocabulary().types[key] })[name]?.(text) || text;
-  const condition = Object.entries(rule.condition).map(([name, text]) => `${FIELD_LABEL[name] || "метка"} = ${value(name, text)}`).join(", ");
+  const nameOf = name => ({ tag: "метка", text: "есть слово" })[name] || FIELD_LABEL[name] || name;
+  const condition = Object.entries(rule.condition).map(([name, text]) => `${nameOf(name)} = ${value(name, text)}`).join(", ");
+  const listed = (name, words) => rule.action[name]?.length ? [`${words} ${rule.action[name].join(", ")}`] : [];
   const action = [
     ...Object.entries(rule.action.set || {}).map(([name, text]) => `поставить ${FIELD_LABEL[name] || name} = ${value(name, text)}`),
     ...(rule.action.comment ? [`написать «${rule.action.comment}»`] : []), ...(rule.action.notify ? [`позвать ${rule.action.notify.map(personName).join(", ")}`] : []),
+    ...listed("subtasks", "добавить подзадачи:"), ...listed("add_tags", "добавить метки"), ...listed("add_followers", "подписать"), ...listed("add_projects", "показать и в проектах"),
   ].join(", ");
   return `если ${EVENT_LABEL[rule.event]}${condition ? ` и ${condition}` : ""}: ${action}`;
 }
@@ -392,6 +383,12 @@ export function helpView() {
       <li>Удалённое лежит в корзине, его можно вернуть. Любое изменение поля можно отменить в истории карточки.</li></ul></section>
     <section class="panelbox"><h3>Приоритеты</h3><ul><li><b>Блокер</b>: играть или выпускать нельзя. Владелец узнаёт сразу.</li><li><b>Важно</b>: в ближайшую версию.</li>
       <li><b>Обычно</b>: по очереди.</li><li><b>Потом</b>: когда будет время.</li></ul></section>
+    <section class="panelbox"><h3>Планы и люди</h3><ul><li><b>Таблица</b>: нажми на клетку, чтобы изменить. Под числами стоит сумма, столбцы выбираются.</li>
+      <li><b>Сроки</b>: тяни полосу или её край мышью. Кто ждёт эту запись, сдвинется сам.</li><li><b>Загрузка</b>: часы людей по неделям. Нужна оценка в карточке.</li>
+      <li><b>Цели</b>: к какому числу идём. <b>Портфель</b>: несколько проектов рядом.</li><li><b>Графики</b>: у проекта и у всей студии, можно собрать свои.</li></ul></section>
+    <section class="panelbox"><h3>Чтобы не делать руками</h3><ul><li><b>Правила</b>: случилось одно, трекер сам делает другое.</li>
+      <li><b>Форма</b>: страница с вопросами, ответ становится записью.</li><li><b>Шаблон проекта</b>: у проекта «Изменить» → «это шаблон». Новый проект возьмёт из него всё, сроки сдвинутся.</li>
+      <li><b>CSV</b>: таблица из Asana или Excel загружается во вкладке «Таблица».</li></ul></section>
     <section class="panelbox"><h3>Что с игрой</h3><p>Вкладка «Обзор» проекта показывает игроков, ошибки, магазин, сборки, настройки, проверки, документы и доски.
       Ошибку оттуда можно завести одной кнопкой.</p></section>
     <section class="panelbox"><h3>Из Telegram</h3><ul><li>Замечания из тем «Прототипы», «Правки» и «Идеи» Мурка заводит сама.</li>

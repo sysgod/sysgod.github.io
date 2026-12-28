@@ -1,7 +1,9 @@
 // The card of one item: every field, files, subtasks, comments and history. It opens over the list and never loses typed text.
-import { ago, fullTime, html, icon, markdown, raw, toast } from "tracker/base";
-import { api, attempt, canEdit, fileUrl, isClosed, isOwner, label, personName, projectTitle, showPictures, state, statusesOf, upload, vocabulary } from "tracker/api";
-import { FIELD_LABEL, PRIORITY_LABEL, REPEAT_LABEL, SUBTYPE_LABEL, avatar, statusPill, typeMark } from "tracker/views";
+import { ago, durationText, fullTime, html, icon, markdown, parseDuration, plural, raw, shortDate, toast } from "tracker/base";
+import { api, attempt, canEdit, fileUrl, isClosed, isOwner, label, loadStart, personName, projectTitle, showPictures, state, statusesOf, upload, vocabulary } from "tracker/api";
+import { FIELD_LABEL, PRIORITY_LABEL, REPEAT_LABEL, SUBTYPE_LABEL, WEEKDAYS, avatar, repeatText, statusPill, typeMark } from "tracker/views";
+import { numberText } from "tracker/table";
+import { askTime } from "tracker/plans";
 import { ask, askCheck, askClose, askReopen, openNewItem, option, peopleOptions, projectOptions } from "tracker/dialogs";
 
 const layer = document.getElementById("layer");
@@ -85,7 +87,19 @@ function customFields(item) {
     if (field.type === "flag") {
       return line(field.name, html`<input type="checkbox" data-custom="${field.name}" ${value ? raw("checked") : ""}>`);
     }
-    return line(field.name, html`<input type="${field.type === "text" ? "text" : field.type}" data-custom="${field.name}" value="${value}">`);
+    if (field.type === "formula") {
+      const result = item.formulas?.[field.name];
+      return line(field.name, html`<output title="${field.formula}">${result === null || result === undefined ? "–" : numberText(result, "")}</output>`);
+    }
+    if (field.type === "multi") {
+      return html`<div class="cardfield"><span>${field.name}</span><span class="checks">${field.options.map(name => html`<label class="flag"><input type="checkbox" data-custom-multi="${field.name}"
+        value="${name}" ${(value || []).includes(name) ? raw("checked") : ""}> ${name}</label>`)}</span></div>`;
+    }
+    if (field.type === "link" && /^https?:/.test(value)) {
+      return line(field.name, html`<span class="linkline"><input data-custom="${field.name}" value="${value}"><a href="${value}" target="_blank" rel="noopener noreferrer">открыть</a></span>`);
+    }
+    const input = { date: "date", number: "number", money: "number", percent: "number" }[field.type] || "text";
+    return line(`${field.name}${{ money: ", $", percent: ", %" }[field.type] || ""}`, html`<input type="${input}" step="any" data-custom="${field.name}" value="${value}">`);
   });
 }
 
@@ -104,6 +118,9 @@ function actions(item) {
     return canEdit() ? html`${button("to-task", "Сделать задачу из идеи", "primary")}${button("close", "Закрыть")}` : "";
   }
   const codex = item.subtype === "art" && !["queued", "drawing"].includes(item.custom?.codex) && canEdit() ? button("codex", "Отправить в Codex", "primary") : "";
+  if (item.subtype === "approval") {
+    return html`${button("approve", "Принять", "primary")}${button("ask-changes", "Попросить изменить")}${button("decline", "Отклонить", "danger")}`;
+  }
   if (item.status === "check") {
     return html`${button("close", "Готово", "primary")}${button("reopen", "Не исправлено", "danger")}`;
   }
@@ -160,7 +177,7 @@ function filesBlock(files) {
 function linksBlock({ item, subtasks, blocks, duplicates, similar }) {
   const entry = (other, extra = "") => html`<div class="linkline"><a href="#/item/${other.code}"><span class="code">${other.code}</span> ${other.title}</a>
     ${statusPill(other.status)}${extra}</div>`;
-  return html`${item.parent ? "" : html`<section><h3>Подзадачи ${subtasks.length ? html`<span class="count">${subtasks.filter(child => isClosed(child.status)).length}/${subtasks.length}</span>` : ""}</h3>
+  return html`${html`<section><h3>Подзадачи ${subtasks.length ? html`<span class="count">${subtasks.filter(child => isClosed(child.status)).length}/${subtasks.length}</span>` : ""}</h3>
     ${subtasks.map(child => entry(child, child.assignee ? avatar(child.assignee) : ""))}
     ${canEdit() ? html`<form data-cardform="subtask" class="quick"><input name="title" placeholder="+ Подзадача и Enter" aria-label="Новая подзадача" autocomplete="off"></form>` : ""}</section>`}
     ${item.waits_for ? html`<section><h3>Ждёт</h3>${item.waits_for.map(blocker => entry(blocker))}</section>` : ""}
@@ -169,6 +186,32 @@ function linksBlock({ item, subtasks, blocks, duplicates, similar }) {
       ${copy.comments.map(comment => html`<p><b>${comment.author}</b>: ${comment.text}</p>`)}</div>`)}</section>` : ""}
     ${similar.length ? html`<section class="similar"><h3>Похоже на это</h3>${similar.map(other => entry(other, canEdit() ? html`<button type="button" class="ghost small"
       data-merge="${other.code}">Это одно и то же</button>` : ""))}</section>` : ""}`;
+}
+
+// Asana calls it proofing: a remark that stands on its place of a picture.
+function pinsOf(fileId) {
+  return card.comments.filter(comment => comment.file === fileId);
+}
+
+function timeBlock({ item, time }) {
+  const running = state.start.timer?.item === item.code;
+  const spent = item.spent ? html`<b class="${item.estimate && item.spent > item.estimate ? "late" : ""}">${durationText(item.spent)}</b>` : "ещё не писали";
+  return html`<section><h3>Время</h3><p>Ушло: ${spent}${item.estimate ? html` <span class="muted">из ${durationText(item.estimate)}</span>` : ""}</p>
+    <div class="actions">${running ? html`<button type="button" class="primary" data-card="time-stop">${icon("clock", 16)} Остановить, идёт с ${fullTime(state.start.timer.started).slice(-5)}</button>`
+      : html`<button type="button" class="ghost" data-card="time-start">${icon("clock", 16)} Начать</button>`}<button type="button" class="ghost" data-card="time-add">Вписать время</button></div>
+    ${time.length ? html`<details><summary>Записи времени: ${time.length}</summary>${time.map(entry => html`<div class="change">${shortDate(entry.day)} ${personName(entry.person)}:
+      ${entry.minutes ? durationText(entry.minutes) : "идёт сейчас"} <span class="muted">${entry.note}</span>${entry.person === state.start.me.person || isOwner()
+      ? html` <button type="button" class="ghost small" data-time-remove="${entry.id}">Убрать</button>` : ""}</div>`)}</details>` : ""}</section>`;
+}
+
+const repeatOptions = rule => [...Object.keys(REPEAT_LABEL).map(name => option(name, REPEAT_LABEL[name], rule)), ...(rule && !(rule in REPEAT_LABEL) ? [option(rule, repeatText(rule), rule)] : []),
+  option("custom", "по-своему…", "")];
+
+async function askRepeat() {
+  const values = await ask({ title: "Повторять", fields: [{ name: "count", title: "Раз в", type: "number", value: 2 },
+    { name: "unit", title: "", options: [["days", "дней"], ["weeks", "недель"], ["months", "месяцев"]], value: "weeks" },
+    { name: "days", title: "Или по дням недели", type: "checks", options: WEEKDAYS.map((name, index) => [String(index + 1), name]) }] });
+  return values && (values.days.length ? `week ${values.days.join(",")}` : `every ${Math.round(Number(values.count))} ${values.unit}`);
 }
 
 function valueText(change, side) {
@@ -202,6 +245,8 @@ function render() {
       <select data-set="status" aria-label="Статус" class="statusselect s-${item.status}" ${item.trashed || item.status === "duplicate" ? raw("disabled") : ""}>
         ${statusesOf(item.type).filter(name => name !== "duplicate" || item.status === "duplicate").map(name => option(name, label(name), item.status))}</select>
       ${item.claimed_by && item.status === "in_work" ? html`<span class="muted claimed">делает ${item.claimed_by}</span>` : ""}<span class="grow"></span>
+      <button type="button" class="ghost ${(item.liked_by || []).includes(state.start.me.person) ? "liked" : ""}" data-like="${item.code}" title="${(item.liked_by || []).map(personName).join(", ") || "Нравится"}"
+        aria-label="Нравится">${icon("heart")}${item.liked_by?.length || ""}</button>
       <button type="button" class="ghost icon" data-card="copy" title="Скопировать ссылку" aria-label="Скопировать ссылку">${icon("link")}</button>
       <button type="button" class="ghost icon" data-card="hide" aria-label="Закрыть">${icon("close")}</button></header>
     <div class="cardbody">
@@ -214,7 +259,8 @@ function render() {
         ${line("Кому", html`<select data-set="assignee">${peopleOptions(item.assignee)}</select>`)}
         ${line("Приоритет", html`<select data-set="priority">${vocabulary().priorities.map(name => option(name, PRIORITY_LABEL[name], item.priority))}</select>`)}
         ${line("Проект", html`<select data-set="project">${projectOptions(item.project)}</select>`)}
-        ${line("Срок", textInput("due_date", item.due_date, "", "date"))}${versions}
+        ${line("Срок", textInput("due_date", item.due_date, "", "date"))}
+        ${line("Сколько займёт", html`<input data-set-time="estimate" value="${durationText(item.estimate)}" placeholder="1.5 ч" autocomplete="off">`)}${versions}
         ${item.type === "bug" ? html`${line("Где", textInput("place", item.place, "экран, уровень"))}${line("Устройство", textInput("device", item.device, "Pixel 7, Chrome"))}` : ""}
         ${item.type === "idea" ? html`${line("Прототип", textInput("prototype", item.prototype, "имя папки"))}${line("Ссылка", textInput("link", item.link, "https://"))}` : ""}
         ${customFields(item)}
@@ -225,21 +271,24 @@ function render() {
         ${line("Тип", html`<select data-set="type">${Object.entries(vocabulary().types).map(([type, name]) => option(type, name, item.type))}</select>`)}
         ${item.type === "task" ? line("Вид", html`<select data-set="subtype">${vocabulary().subtypes.map(name => option(name, SUBTYPE_LABEL[name], item.subtype))}</select>`) : ""}
         ${line("Начало", textInput("start_date", item.start_date, "", "date"))}
-        ${line("Повтор", html`<select data-set="repeat_rule">${vocabulary().repeats.map(name => option(name, REPEAT_LABEL[name], item.repeat_rule))}</select>`)}
+        ${line("Повтор", html`<select data-repeat>${repeatOptions(item.repeat_rule || "")}</select>`)}
+        ${line("Время срока", textInput("due_time", item.due_time, "", "time"))}
         ${line("Метки", listInput("tags", item.tags, "релиз, звук"))}${line("Ждёт записи", listInput("blocked_by", item.blocked_by, "B-12, T-3"))}
         ${line("Ещё в проектах", listInput("also_in", item.also_in, "DigDrop"))}${line("Следят", listInput("followers", item.followers, "alena, me"))}
         ${line("Главная запись", textInput("parent", item.parent, "T-3"))}${line("Доказательство", textInput("proof", item.proof))}
         ${item.type === "idea" ? line("Референс", html`<input type="checkbox" data-set-flag="reference" ${item.reference ? raw("checked") : ""}>`) : ""}</div></details>
-      ${details(item)}${brief(item)}${filesBlock(card.files)}${linksBlock(card)}
+      ${details(item)}${brief(item)}${filesBlock(card.files)}${linksBlock(card)}${item.type === "idea" ? "" : timeBlock(card)}
       <section><h3>Комментарии</h3>${card.comments.map(comment => html`<article class="comment">${avatar(comment.author.split("@")[0].split("/")[0])}
         <div><b>${comment.author.includes("@") ? comment.author : personName(comment.author)}</b> <span class="muted" title="${fullTime(comment.created)}">${ago(comment.created)}${comment.edited ? ", исправлено" : ""}</span>
-        <div class="text">${markdown(comment.text)}</div>${comment.author === state.start.me.person || isOwner() ? html`<button type="button" class="ghost small"
+        ${comment.file ? html`<button type="button" class="ghost small" data-view="${comment.file}" data-pin="${comment.id}">Место на картинке</button>` : ""}
+        <div class="text">${markdown(comment.text)}</div><button type="button" class="ghost small" data-like="c${comment.id}" aria-label="Нравится">${icon("heart", 14)} ${comment.likes || ""}</button>${comment.author === state.start.me.person || isOwner() ? html`<button type="button" class="ghost small"
           data-comment-edit="${comment.id}">Изменить</button>` : ""}</div></article>`)}
         <form data-cardform="comment" class="stack"><textarea id="comment" name="text" rows="2" placeholder="Комментарий. @имя позовёт человека">${drafts.get(item.code) || ""}</textarea>
         <button class="primary">Отправить</button></form></section>
       ${historyBlock(card.history)}
       <p class="muted">Завёл ${personName(item.author)} ${fullTime(item.created)}</p>
       <div class="actions"><button type="button" class="ghost" data-card="template">Сделать шаблоном</button>
+        ${canEdit() && !item.trashed ? html`<button type="button" class="ghost" data-card="duplicate">Сделать копию</button>` : ""}
         ${canEdit() && !item.trashed ? html`<button type="button" class="ghost" data-card="merge">Это дубликат…</button>
         <button type="button" class="ghost danger" data-card="trash">Удалить в корзину</button>` : ""}</div>
     </div></aside>`.text;
@@ -274,6 +323,14 @@ async function act(operation, body, done = "") {
   return answer;
 }
 
+// The timer is part of the start answer: the card is drawn again only after it is known.
+async function turnTimer(operation, body) {
+  if (await attempt(() => api(operation, body))) {
+    await loadStart();
+    window.dispatchEvent(new CustomEvent("tracker:refresh"));
+  }
+}
+
 const change = changes => act("set", { rev: card.item.rev, changes });
 
 const CARD_ACTIONS = {
@@ -285,6 +342,35 @@ const CARD_ACTIONS = {
   take: () => act("take", {}),
   release: () => act("release", {}),
   restore: () => act("restore", {}, "Запись вернулась"),
+  approve: () => act("decide", { decision: "approved" }, "Принято"),
+  "time-start": () => turnTimer("time_start", { code: card.item.code }),
+  "time-stop": () => turnTimer("time_stop", {}),
+  async "time-add"() {
+    const values = await askTime();
+    if (values) {
+      await act("time_add", { minutes: values.minutes, day: values.day, note: values.note });
+    }
+  },
+  async "ask-changes"() {
+    const values = await ask({ title: "Что изменить", button: "Отправить", fields: [{ name: "text", title: "Что изменить", type: "area", required: true }] });
+    if (values) {
+      await act("decide", { decision: "changes", text: values.text });
+    }
+  },
+  async decline() {
+    const values = await ask({ title: `Отклонить ${card.item.code}?`, button: "Отклонить", danger: true, fields: [{ name: "text", title: "Почему", type: "area" }] });
+    if (values) {
+      await act("decide", { decision: "rejected", text: values.text });
+    }
+  },
+  async duplicate() {
+    const answer = await attempt(() => api("copy", { code: card.item.code, title: `${card.item.title} (копия)`.slice(0, 300) }));
+    if (answer) {
+      window.dispatchEvent(new CustomEvent("tracker:changed"));
+      toast(`Копия готова: ${plural(answer.copied, "запись", "записи", "записей")}`);
+      location.hash = `#/item/${answer.item.code}`;
+    }
+  },
   unmerge: () => act("unmerge", {}),
   codex: () => act("codex_send", {}, "Задача стоит в очереди Codex"),
   async close() {
@@ -343,7 +429,7 @@ const CARD_ACTIONS = {
     const { item } = card;
     const values = await ask({ title: "Сделать шаблоном", fields: [{ name: "title", title: "Название шаблона", required: true, value: item.title }] });
     if (values) {
-      const names = ["type", "title", "body", "priority", "project", "assignee", "steps", "place", "subtype", "tags", "brief"];
+      const names = ["type", "title", "body", "priority", "project", "assignee", "steps", "place", "subtype", "tags", "brief", "estimate", "custom", "due_time", "repeat_rule"];
       const content = Object.fromEntries(names.filter(name => item[name]).map(name => [name, item[name]]));
       if (await attempt(() => api("template_save", { title: values.title, content }))) {
         toast("Шаблон сохранён: он в разделе «Правила и шаблоны»");
@@ -421,15 +507,35 @@ async function editComment(id) {
   }
 }
 
-export async function viewPicture(id) {
+export async function viewPicture(id, chosen = 0) {
   const url = await attempt(() => fileUrl(id));
   if (!url) {
     return;
   }
   const window_ = document.createElement("dialog");
   window_.className = "viewer";
-  window_.innerHTML = html`<img src="${url}" alt=""><button type="button" class="ghost icon" aria-label="Закрыть">${icon("close")}</button>`.text;
-  window_.addEventListener("click", () => window_.close());
+  const pins = pinsOf(id);
+  const { code } = card.item;
+  window_.innerHTML = html`<div class="stage"><img src="${url}" alt="">${pins.map((pin, index) => html`<i class="pin ${pin.id === chosen ? "on" : ""}" style="left:${pin.x * 100}%;top:${pin.y * 100}%"
+    title="${personName(pin.author)}: ${pin.text}">${index + 1}</i>`)}</div>
+    <p class="viewhint">Нажми на место картинки, чтобы написать замечание к нему</p><button type="button" class="ghost icon" aria-label="Закрыть">${icon("close")}</button>`.text;
+  window_.addEventListener("click", async event => {
+    const picture = window_.querySelector("img");
+    if (event.target !== picture) {
+      if (!event.target.closest(".pin")) {
+        window_.close();
+      }
+      return;
+    }
+    const box = picture.getBoundingClientRect();
+    const [placeX, placeY] = [(event.clientX - box.left) / box.width, (event.clientY - box.top) / box.height];
+    const values = await ask({ title: "Замечание к этому месту", button: "Отправить", fields: [{ name: "text", title: "Что здесь не так", type: "area", required: true }] });
+    if (values && await attempt(() => api("comment", { code, text: values.text, file: id, x: placeX, y: placeY }))) {
+      window_.close();
+      await openCard(code, { quiet: true });
+      viewPicture(id);
+    }
+  });
   window_.addEventListener("close", () => window_.remove());
   document.body.append(window_);
   window_.showModal();
@@ -454,7 +560,7 @@ layer.addEventListener("click", event => {
   if (dataset.card) {
     attempt(async () => CARD_ACTIONS[dataset.card]());
   } else if (dataset.view) {
-    viewPicture(dataset.view);
+    viewPicture(dataset.view, Number(dataset.pin));
   } else if (dataset.download) {
     download(dataset.download, dataset.name);
   } else if (dataset.removeFile) {
@@ -463,6 +569,10 @@ layer.addEventListener("click", event => {
     act("merge", { into: dataset.merge });
   } else if (dataset.revert) {
     act("revert", { change: Number(dataset.revert) });
+  } else if (dataset.like) {
+    attempt(() => api("like", { target: dataset.like })).then(() => openCard(card.item.code, { quiet: true }));
+  } else if (dataset.timeRemove) {
+    attempt(() => api("time_remove", { id: Number(dataset.timeRemove) })).then(() => openCard(card.item.code, { quiet: true }));
   } else if (dataset.commentEdit) {
     editComment(Number(dataset.commentEdit));
   }
@@ -483,6 +593,13 @@ layer.addEventListener("change", event => {
     change({ [dataset.setList]: target.value.split(",").map(entry => entry.trim()).filter(Boolean) });
   } else if (dataset.setFlag) {
     change({ [dataset.setFlag]: target.checked });
+  } else if (dataset.setTime) {
+    attempt(async () => change({ [dataset.setTime]: parseDuration(target.value) }));
+  } else if (dataset.repeat !== undefined) {
+    (target.value === "custom" ? askRepeat() : Promise.resolve(target.value)).then(rule => rule === null ? render() : change({ repeat_rule: rule }));
+  } else if (dataset.customMulti) {
+    const chosen = [...layer.querySelectorAll("[data-custom-multi]:checked")].filter(box => box.dataset.customMulti === dataset.customMulti).map(box => box.value);
+    change({ custom: { ...(card.item.custom || {}), [dataset.customMulti]: chosen } });
   } else if (dataset.custom) {
     change({ custom: { ...(card.item.custom || {}), [dataset.custom]: target.type === "checkbox" ? target.checked : target.value } });
   }

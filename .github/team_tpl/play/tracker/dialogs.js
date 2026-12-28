@@ -1,7 +1,7 @@
 // Dialogs: one general form window and the «new item» window with live duplicate search and pasted pictures.
-import { debounce, html, icon, raw, toast } from "tracker/base";
+import { debounce, durationText, html, icon, parseDuration, raw, toast } from "tracker/base";
 import { api, attempt, canEdit, label, personName, projectTitle, state, upload, vocabulary } from "tracker/api";
-import { PRIORITY_LABEL, SUBTYPE_LABEL, avatar, statusPill } from "tracker/views";
+import { EVENT_LABEL, PRIORITY_LABEL, SUBTYPE_LABEL, avatar, statusPill } from "tracker/views";
 
 const layer = () => document.getElementById("layer");
 
@@ -23,6 +23,10 @@ export function peopleOptions(chosen, none = "Никому") {
 function field({ name, title, type = "text", value = "", options, required, hint, rows = 3 }) {
   const attributes = required ? raw("required") : "";
   let control;
+  if (type === "checks") {
+    return html`<fieldset class="fieldline checks"><legend>${title}</legend>${options.map(([key, text]) => html`<label class="flag"><input type="checkbox" name="${name}" value="${key}"
+      ${(value || []).includes(key) ? raw("checked") : ""}> ${text}</label>`)}</fieldset>`;
+  }
   if (options) {
     control = html`<select name="${name}">${options.map(([key, text]) => option(key, text, value))}</select>`;
   } else if (type === "area") {
@@ -30,7 +34,7 @@ function field({ name, title, type = "text", value = "", options, required, hint
   } else if (type === "flag") {
     return html`<label class="flag"><input type="checkbox" name="${name}" ${value ? raw("checked") : ""}> ${title}</label>`;
   } else {
-    control = html`<input type="${type}" name="${name}" value="${value}" ${attributes} autocomplete="off">`;
+    control = html`<input type="${type}" name="${name}" value="${value ?? ""}" ${attributes} ${type === "number" ? raw("step=\"any\"") : ""} autocomplete="off">`;
   }
   return html`<label class="fieldline"><span>${title}</span>${control}${hint ? html`<small>${hint}</small>` : ""}</label>`;
 }
@@ -48,7 +52,7 @@ export function ask({ title, text = "", fields = [], button = "Сохранит�
     window_.querySelectorAll("[data-close]").forEach(close => close.addEventListener("click", () => window_.close()));
     window_.querySelector("form").addEventListener("submit", event => {
       const data = new FormData(event.target);
-      result = Object.fromEntries(fields.map(({ name, type }) => [name, type === "flag" ? data.has(name) : String(data.get(name) ?? "").trim()]));
+      result = Object.fromEntries(fields.map(({ name, type }) => [name, type === "flag" ? data.has(name) : type === "checks" ? data.getAll(name) : String(data.get(name) ?? "").trim()]));
     });
     window_.addEventListener("close", () => {
       window_.remove();
@@ -93,8 +97,9 @@ export function openNewItem(given = {}) {
         <label class="flag"><input type="checkbox" name="reference" ${values.reference ? raw("checked") : ""}> Это референс</label>`
       : html`<div class="two"><label class="fieldline"><span>Кому</span><select name="assignee">${peopleOptions(values.assignee)}</select></label>
         <label class="fieldline"><span>Срок</span><input type="date" name="due_date" value="${values.due_date || ""}"></label></div>`}
-      ${values.type === "task" ? html`<label class="fieldline"><span>Вид</span><select name="subtype">${vocabulary().subtypes.map(name =>
-        option(name, SUBTYPE_LABEL[name], values.subtype))}</select></label>` : ""}
+      ${values.type === "task" ? html`<div class="two"><label class="fieldline"><span>Вид</span><select name="subtype">${vocabulary().subtypes.map(name =>
+        option(name, SUBTYPE_LABEL[name], values.subtype))}</select></label><label class="fieldline"><span>Сколько займёт</span><input name="estimate" placeholder="1.5 ч"
+        value="${typeof values.estimate === "number" ? durationText(values.estimate) : values.estimate || ""}"></label></div>` : ""}
       <label class="drop">${icon("clip")} <span id="fileNames">Снимок или видео: выбери, перетащи или вставь Ctrl+V</span><input type="file" multiple hidden></label>
       <footer><button type="button" class="ghost" data-close>Отмена</button><button class="primary" id="create">Создать</button></footer></form>`.text;
     bind(values);
@@ -151,7 +156,10 @@ export function openNewItem(given = {}) {
     button.disabled = true;
     const values = Object.fromEntries(Object.entries(draftText(form)).filter(([, value]) => value.trim()));
     const reference = form.elements.reference?.checked;
-    const extra = Object.fromEntries(["parent", "status", "section", "tags", "brief"].filter(name => given[name] !== undefined).map(name => [name, given[name]]));
+    const extra = Object.fromEntries(["parent", "status", "section", "tags", "brief", "custom", "due_time", "repeat_rule"].filter(name => given[name] !== undefined).map(name => [name, given[name]]));
+    if (values.estimate) {
+      values.estimate = await attempt(async () => parseDuration(values.estimate)) || undefined;
+    }
     const answer = await attempt(() => api("add", { ...extra, ...values, ...(reference ? { reference: true } : {}) }));
     button.disabled = false;
     if (!answer) {
@@ -217,15 +225,21 @@ export const askProject = (project = null) => ask({ title: project ? "Измен
   { name: "title", title: "Название", value: project?.title || "" },
   { name: "description", title: "О чём проект", type: "area", value: project?.description || "" },
   { name: "kind", title: "Что это", value: project?.kind || "game", options: [["game", "игра"], ["tool", "инструмент"], ["other", "другое"]] },
-  ...(project ? [{ name: "status", title: "Состояние", value: project.status, options: [["active", "идёт"], ["archived", "в архиве"]] }]
-    : [{ name: "copy_of", title: "Взять разделы и задачи из", options: [["", "ниоткуда"], ...state.start.projects.map(entry => [entry.key, entry.title])] }]),
+  ...(project ? [{ name: "status", title: "Состояние", value: project.status, options: [["active", "идёт"], ["archived", "в архиве"], ["template", "это шаблон для новых проектов"]] }]
+    : [{ name: "copy_of", title: "Взять разделы, поля, правила и задачи из", options: [["", "ниоткуда"],
+      ...[...state.start.projects].sort((first, second) => (second.status === "template") - (first.status === "template")).map(entry => [entry.key, `${entry.title}${entry.status === "template" ? " (шаблон)" : ""}`])] },
+    { name: "start", title: "Когда начинаем", type: "date", hint: "Сроки задач из шаблона сдвинутся от этого дня" }, { name: "people", title: "Оставить исполнителей", type: "flag", value: true }]),
   { name: "custom_fields", title: "Свои поля", type: "area", rows: 2, value: (project?.custom_fields || []).map(entry =>
-    `${entry.name}: ${entry.type}${entry.options.length ? ` (${entry.options.join(", ")})` : ""}`).join("\n"),
-    hint: "По одному на строке: «Уровень: number», «Мир: select (лес, город)». Типы: text, number, select, date, person, flag" },
+    `${entry.name}: ${entry.type}${entry.type === "formula" ? ` = ${entry.formula}` : ""}${entry.options.length ? ` (${entry.options.join(", ")})` : ""}`).join("\n"),
+    hint: "По одному на строке: «Уровень: number», «Мир: select (лес, город)», «Сумма: formula = [Цена] * [Штук]». Типы: text, number, money, percent, select, multi, date, person, flag, link, formula" },
 ] });
 
 export function parseCustomFields(text) {
   return text.split("\n").map(line => line.trim()).filter(Boolean).map(line => {
+    const counted = line.match(/^(.+?)\s*:\s*formula\s*=\s*(.+)$/);
+    if (counted) {
+      return { name: counted[1], type: "formula", formula: counted[2] };
+    }
     const match = line.match(/^(.+?)\s*:\s*(\w+)\s*(?:\((.*)\))?$/);
     if (!match) {
       throw new Error(`Не понял строку «${line}». Пример: Мир: select (лес, город)`);
@@ -239,21 +253,28 @@ export async function askRule() {
   const answer = await ask({ title: "Новое правило", button: "Создать", fields: [
     { name: "title", title: "Название", required: true },
     { name: "project", title: "Проект", options: [["", "все проекты"], ...state.start.projects.map(project => [project.key, project.title])] },
-    { name: "event", title: "Когда", options: [["added", "запись создана"], ["status", "сменился статус"], ["assigned", "запись назначили"], ["priority", "сменился приоритет"]] },
+    { name: "event", title: "Когда", options: Object.entries(EVENT_LABEL) },
     { name: "if_type", title: "И тип", options: [any, ...Object.entries(vocabulary().types)] },
     { name: "if_priority", title: "И приоритет", options: [any, ...vocabulary().priorities.map(name => [name, PRIORITY_LABEL[name]])] },
     { name: "if_status", title: "И статус", options: [any, ...[...new Set([...vocabulary().work_statuses, ...vocabulary().idea_statuses])].map(name => [name, label(name)])] },
+    { name: "if_tag", title: "И метка" }, { name: "if_text", title: "И в тексте есть слово" },
     { name: "set_assignee", title: "Назначить", options: [["", "не менять"], ...state.start.people.filter(person => person.active).map(person => [person.id, person.name]),
       ...state.start.agents.map(agent => [agent, personName(agent)])] },
     { name: "set_status", title: "Поставить статус", options: [["", "не менять"], ...vocabulary().work_statuses.filter(name => !["done", "duplicate"].includes(name)).map(name => [name, label(name)])] },
-    { name: "comment", title: "Написать комментарий" }] });
+    { name: "set_priority", title: "Поставить приоритет", options: [["", "не менять"], ...vocabulary().priorities.map(name => [name, PRIORITY_LABEL[name]])] },
+    { name: "comment", title: "Написать комментарий" }, { name: "subtasks", title: "Добавить подзадачи", type: "area", rows: 2, hint: "По одной на строке" },
+    { name: "add_tags", title: "Добавить метки", hint: "Через запятую" }, { name: "add_projects", title: "Показать и в проектах", hint: "Через запятую" },
+    { name: "notify", title: "Позвать", type: "checks", options: state.start.people.filter(person => person.active).map(person => [person.id, person.name]) }] });
   if (!answer) {
     return null;
   }
   const pick = prefix => Object.fromEntries(Object.entries(answer).filter(([name, value]) => name.startsWith(prefix) && value).map(([name, value]) => [name.slice(prefix.length), value]));
   const set = pick("set_");
+  const listOf = (text, sign) => text.split(sign).map(entry => entry.trim()).filter(Boolean);
+  const lists = { subtasks: listOf(answer.subtasks, "\n"), add_tags: listOf(answer.add_tags, ","), add_projects: listOf(answer.add_projects, ","), notify: answer.notify };
   return { title: answer.title, project: answer.project, event: answer.event, condition: pick("if_"),
-    action: { ...(Object.keys(set).length ? { set } : {}), ...(answer.comment ? { comment: answer.comment } : {}) } };
+    action: { ...(Object.keys(set).length ? { set } : {}), ...(answer.comment ? { comment: answer.comment } : {}),
+      ...Object.fromEntries(Object.entries(lists).filter(([, list]) => list.length)) } };
 }
 
 export { avatar, canEdit, layer, projectTitle };

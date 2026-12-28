@@ -42,6 +42,9 @@ const ICONS = {
   rules: "M13 3L5 14h6l-1 7 8-11h-6z", all: "M4 5h16M4 10h16M4 15h16M4 20h16", list: "M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01",
   board: "M4 5h4v14H4zM10 5h4v9h-4zM16 5h4v12h-4z", calendar: "M4 6h16v14H4zM4 10h16M8 3v4M16 3v4", timeline: "M4 6h8M8 12h10M6 18h7",
   gallery: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z", overview: "M4 19V5M4 19h16M8 15l3-4 3 2 4-6", clip: "M20 11l-8 8a5 5 0 01-7-7l8-8a3 3 0 015 5l-8 8a1.500 1.500 0 01-2-2l7-7",
+  table: "M4 5h16v14H4zM4 10h16M4 15h16M10 5v14", charts: "M5 20V11M10 20V5M15 20v-6M20 20V8", goals: "M12 4a8 8 0 110 16 8 8 0 010-16zM12 9a3 3 0 110 6 3 3 0 010-6z",
+  portfolio: "M4 8h16v11H4zM9 8V5h6v3M4 13h16", load: "M4 20h16M6 16h4v4H6zM11 11h4v9h-4zM16 6h3v14h-3z", clock: "M12 4a8 8 0 110 16 8 8 0 010-16zM12 8v4l3 2",
+  heart: "M12 20C5 15 4 11 4 9a4 4 0 018-1 4 4 0 018 1c0 2-1 6-8 11z", form: "M5 4h14v16H5zM8 9h8M8 13h8M8 17h4", files: "M6 3h8l4 4v14H6zM14 3v4h4",
   comment: "M4 5h16v11H9l-5 4z", link: "M10 14a4 4 0 006 0l3-3a4 4 0 00-6-6l-1 1M14 10a4 4 0 00-6 0l-3 3a4 4 0 006 6l1-1", repeat: "M4 11a7 7 0 0112-4l3 3M20 13a7 7 0 01-12 4l-3-3M19 4v6h-6M5 20v-6h6",
 };
 
@@ -96,6 +99,33 @@ export function ago(time) {
 
 export function fullTime(time) {
   return new Date(time).toLocaleString("ru-RU", { dateStyle: "medium", timeStyle: "short" });
+}
+
+// 90 -> «1 ч 30 м»
+export function durationText(minutes) {
+  if (!minutes) {
+    return "";
+  }
+  const hours = Math.floor(minutes / 60);
+  const rest = Math.round(minutes % 60);
+  return [hours ? `${hours.toLocaleString("ru-RU")} ч` : "", rest ? `${rest} м` : ""].filter(Boolean).join(" ");
+}
+
+// «1.5», «1,5 ч», «90 м», «2 ч 30 м», «1:30» -> minutes; a lone number means hours
+export function parseDuration(text) {
+  const clean = String(text).trim().toLowerCase().replace(",", ".");
+  if (!clean) {
+    return 0;
+  }
+  const clock = clean.match(/^(\d+):(\d{2})$/);
+  const words = clean.match(/^(?:(\d+(?:\.\d+)?)\s*(?:ч|h)[а-яa-z]*\.?)?\s*(?:(\d+)\s*(?:м|m)[а-яa-z]*\.?)?$/);
+  if (/^\d+(\.\d+)?$/.test(clean)) {
+    return Math.round(Number(clean) * 60);
+  }
+  if (!clock && !words) {
+    throw new Error(`Не понял время «${text}». Пример: 1.5 ч, 45 м, 2 ч 30 м`);
+  }
+  return clock ? Number(clock[1]) * 60 + Number(clock[2]) : Math.round(Number(words[1] || 0) * 60) + Number(words[2] || 0);
 }
 
 // 1 запись, 2 записи, 5 записей
@@ -171,6 +201,22 @@ export function markdown(text) {
   }
   closeList();
   return raw(output.join(""));
+}
+
+// ---------------------------------------------------------------- files made by the page
+
+// A cell that starts like a formula is kept as words: Excel would run it.
+export function csvLine(cells) {
+  return cells.map(cell => {
+    const text = String(cell ?? "").replace(/^([=+@]|-(?!\d))/, "'$1");
+    return /[";\n\r]/.test(text) ? `"${text.replaceAll("\"", "\"\"")}"` : text;
+  }).join(";");
+}
+
+export function saveFile(name, text, type) {
+  const url = URL.createObjectURL(new Blob([text], { type: `${type};charset=utf-8` }));
+  Object.assign(document.createElement("a"), { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
 // ---------------------------------------------------------------- messages

@@ -1,17 +1,22 @@
 // The tracker page: login, routes, filters, drag and drop, news from the server.
-import { debounce, html, icon, isoDate, toast } from "tracker/base";
+import { ago, debounce, durationText, html, icon, isoDate, markdown, saveFile, toast } from "tracker/base";
 import { api, attempt, canEdit, countOf, isClosed, label, loadConfig, loadItems, loadStart, projectTitle, showPictures, state, token, vocabulary } from "tracker/api";
 import { PRIORITY_LABEL, TYPE_PLURAL, boardView, calendarView, codexView, empty, galleryView, groupOptions, helpView, inboxView, listView, myView, overviewView, reportView, rulesView,
-  settingsView, timelineView, trashView, triageView } from "tracker/views";
+  settingsView, trashView, triageView } from "tracker/views";
+import { chartsView } from "tracker/charts";
+import { editCell, sortBy, tableCsv, tableView, toggleColumn } from "tracker/table";
+import { icsOf, isMovingBar, setScale, timelineView } from "tracker/gantt";
+import { PLAN_ACTIONS, filesView, formPage, formsView, goalsView, portfolioView, portfoliosView, refreshForm, sendForm, timeView, workloadItems, workloadView } from "tracker/plans";
 import { bugFrom, gameLine } from "tracker/games";
 import { closeCard, isBusy, openCard, openCode } from "tracker/card";
 import { ask, askProject, askRule, openNewItem, option, parseCustomFields, peopleOptions } from "tracker/dialogs";
 
 const app = document.getElementById("app");
 const POLL_MS = 20000;
-const VIEWS = { list: "Список", board: "Доска", calendar: "Календарь", timeline: "Сроки", gallery: "Картинки", overview: "Обзор" };
+const VIEWS = { list: "Список", board: "Доска", table: "Таблица", calendar: "Календарь", timeline: "Сроки", charts: "Графики", gallery: "Картинки", overview: "Обзор" };
 const PAGES = { my: "Мои", inbox: "Входящие", triage: "Разобрать", codex: "Графика", report: "Отчёт", trash: "Корзина", rules: "Правила и шаблоны", settings: "Настройки",
-  help: "Как пользоваться", search: "Поиск", projects: "Проекты" };
+  help: "Как пользоваться", search: "Поиск", projects: "Проекты", goals: "Цели", portfolios: "Портфели",
+  portfolio: "Портфель", workload: "Загрузка людей", time: "Время", forms: "Формы", form: "Форма", files: "Файлы проекта" };
 let base = "#/my";
 let shown = { items: [], extra: null };
 let month = isoDate(new Date()).slice(0, 7);
@@ -29,7 +34,7 @@ function parseRoute(hash) {
     const view = parts[parts[0] === "project" ? 2 : 1];
     return { page: "items", project, view: VIEWS[view] ? view : "list", filter };
   }
-  return { page: PAGES[parts[0]] ? parts[0] : "my", project: "", view: "", filter };
+  return { page: PAGES[parts[0]] ? parts[0] : "my", project: "", view: "", filter, id: parts[1] || "" };
 }
 
 function routeHash({ project, view, filter }) {
@@ -69,7 +74,7 @@ function serverFilter({ project, filter }) {
   if (project) {
     wanted.project = project;
   }
-  for (const name of ["type", "status", "priority", "assignee", "author", "version", "tag", "text", "sort", "subtype", "due_before"]) {
+  for (const name of ["type", "status", "priority", "assignee", "author", "version", "tag", "text", "sort", "subtype", "due_before", "due_after", "follower", "created_after", "closed_after", "section"]) {
     if (filter[name]) {
       wanted[name] = filter[name];
     }
@@ -77,12 +82,27 @@ function serverFilter({ project, filter }) {
   if (filter.reference) {
     wanted.reference = filter.reference === "1";
   }
+  for (const name of ["no_due", "waiting"].filter(name => filter[name])) {
+    wanted[name] = true;
+  }
+  const own = Object.entries(filter).filter(([name, value]) => name.startsWith("own.") && value).map(([name, value]) => [name.slice(4), value]);
+  if (own.length) {
+    wanted.custom = Object.fromEntries(own);
+  }
   return wanted;
 }
 
 const PAGE_DATA = {
   my: () => api("my"),
-  inbox: async () => (await api("inbox", { all: true })).notices,
+  inbox: async ({ filter }) => (await api("inbox", { all: true, ...(filter.kind ? { kind: filter.kind } : {}) })).notices,
+  goals: ({ filter }) => api("goals", filter.closed ? { closed: true } : {}),
+  portfolios: () => api("portfolios"),
+  portfolio: ({ filter }) => api("portfolio", { id: Number(filter.id) || 0 }),
+  workload: ({ filter }) => api("workload", { weeks: innerWidth < 860 ? 3 : 6, ...(filter.from ? { from: filter.from } : {}) }),
+  time: ({ filter }) => api("time_report", { days: Number(filter.days) || 7, ...(filter.project ? { project: filter.project } : {}) }),
+  forms: ({ filter }) => api("forms", filter.project ? { project: filter.project } : {}),
+  form: async ({ id }) => (await api("form_open", { id })).form,
+  files: ({ filter }) => api("project_files", { key: filter.project || "" }),
   triage: async () => (await loadItems({ status: "triage", sort: "created" })).items,
   codex: async () => (await api("codex_queue")).items,
   report: ({ filter }) => api("report", { days: Number(filter.days) || 7, ...(filter.project ? { project: filter.project } : {}) }),
@@ -118,7 +138,11 @@ async function show(hash, { quiet = false } = {}) {
   }
   const data = await attempt(async () => {
     if (route.page !== "items") {
-      return { items: [], extra: await PAGE_DATA[route.page](route) };
+      const extra = await PAGE_DATA[route.page](route);
+      return { items: route.page === "my" ? extra.todo : route.page === "workload" ? workloadItems(extra) : [], extra };
+    }
+    if (route.view === "charts") {
+      return { items: [], extra: await api("charts", route.project ? { project: route.project } : {}) };
     }
     if (route.view === "overview") {
       return { items: [], extra: await loadOverview(route.project) };
@@ -158,12 +182,14 @@ function navigation(route) {
     ${link("#/my", "mine", "Мои")}${link("#/inbox", "inbox", "Входящие", state.start.inbox, true)}
     ${link("#/triage", "triage", "Разобрать", countOf(() => true, "triage"))}${link("#/all/list", "all", "Все записи")}
     <a href="#/all/gallery?type=idea" class="${base.startsWith("#/all/gallery") ? "on" : ""}">${icon("idea")}<span>Идеи и референсы</span></a>
-    ${link("#/codex", "art", "Графика")}${link("#/report", "report", "Отчёт")}
+    ${link("#/codex", "art", "Графика")}
+    <div class="sidetitle"><span class="muted">Планы</span></div>${link("#/goals", "goals", "Цели")}${link("#/portfolios", "portfolio", "Портфели")}${link("#/workload", "load", "Загрузка людей")}
+    ${link("#/time", "clock", "Время")}${link("#/all/charts", "charts", "Графики")}${link("#/report", "report", "Отчёт")}
     <div class="sidetitle"><a href="#/projects">Проекты</a>${canEdit() ? html`<button type="button" class="ghost icon" data-act="project-new" title="Новый проект" aria-label="Новый проект">${icon("plus", 16)}</button>` : ""}</div>
     ${projects.map(project => html`<a class="project ${route.project === project.key ? "on" : ""}" href="#/project/${encodeURIComponent(project.key)}/list">
       <i style="background:${/^#[0-9a-f]{6}$/i.test(project.color) ? project.color : "var(--line-strong)"}"></i><span>${project.title}</span>
       ${project.open ? html`<b class="badge ${project.blockers ? "hot" : ""}">${project.open}</b>` : ""}</a>`)}
-    <div class="sidetitle"></div>${link("#/rules", "rules", "Правила и шаблоны")}${link("#/trash", "trash", "Корзина")}${link("#/settings", "settings", "Настройки")}
+    <div class="sidetitle"></div>${link("#/forms", "form", "Формы")}${link("#/rules", "rules", "Правила и шаблоны")}${link("#/trash", "trash", "Корзина")}${link("#/settings", "settings", "Настройки")}
     ${link("#/help", "help", "Как пользоваться")}
     ${state.config.wiki ? html`<a href="${state.config.wiki}">${icon("overview")}<span>Документы</span></a>` : ""}${state.config.boards ? html`<a href="${state.config.boards}">${icon("board")}<span>Доски</span></a>` : ""}</nav>`;
 }
@@ -171,7 +197,8 @@ function navigation(route) {
 function filterBar({ filter, view, project }) {
   const types = vocabulary().types;
   const chip = (name, value, title) => html`<button type="button" class="chipbutton ${(filter[name] || "") === value ? "on" : ""}" data-filter="${name}" data-value="${value}">${title}</button>`;
-  const more = ["priority", "assignee", "version", "tag", "due_before"].filter(name => filter[name]).length;
+  const more = Object.keys(filter).filter(name => filter[name] && !["type", "status", "group"].includes(name)).length;
+  const own = (state.start.projects.find(entry => entry.key === project)?.custom_fields || []).filter(field => field.type !== "formula");
   return html`<div class="filters">${chip("type", "", "Всё")}${Object.entries(types).map(([type, name]) => chip("type", type, TYPE_PLURAL[type] || name))}
     <select data-filter-select="status" aria-label="Статус">${[option("", "Открытые", filter.status), option("closed", "Закрытые", filter.status), option("all", "Все статусы", filter.status),
       ...vocabulary().work_statuses.map(name => option(name, label(name), filter.status))]}</select>
@@ -183,6 +210,14 @@ function filterBar({ filter, view, project }) {
       <label>Версия<input data-filter-input="version" value="${filter.version || ""}" placeholder="1.0.7"></label>
       <label>Метка<input data-filter-input="tag" value="${filter.tag || ""}" placeholder="релиз"></label>
       <label>Срок до<input type="date" data-filter-input="due_before" value="${filter.due_before || ""}"></label>
+      <label>Срок с<input type="date" data-filter-input="due_after" value="${filter.due_after || ""}"></label>
+      <label>Заведены с<input type="date" data-filter-input="created_after" value="${filter.created_after || ""}"></label>
+      <label>Закрыты с<input type="date" data-filter-input="closed_after" value="${filter.closed_after || ""}"></label>
+      <label>Кто завёл<select data-filter-select="author">${[option("", "Любой", filter.author), ...peopleOptions(filter.author).slice(1)]}</select></label>
+      <label>Кто следит<select data-filter-select="follower">${[option("", "Любой", filter.follower), option("me", "Я", filter.follower), ...peopleOptions(filter.follower).slice(1)]}</select></label>
+      <label>Особые<select data-filter-select="special">${[["", "Все"], ["no_due", "Без срока"], ["waiting", "Ждут других"]].map(([key, name]) => option(key, name, filter.no_due ? "no_due" : filter.waiting ? "waiting" : ""))}</select></label>
+      ${own.map(field => html`<label>${field.name}${field.options.length ? html`<select data-filter-select="own.${field.name}">${[option("", "Любое", filter[`own.${field.name}`]), ...field.options.map(name => option(name, name, filter[`own.${field.name}`]))]}</select>`
+        : html`<input data-filter-input="own.${field.name}" value="${filter[`own.${field.name}`] || ""}">`}</label>`)}
       <label>Порядок<select data-filter-select="sort">${[["", "Свежие сверху"], ["priority", "По приоритету"], ["due", "По сроку"], ["created", "Новые сверху"]].map(([key, name]) =>
         option(key, name, filter.sort))}</select></label>
       ${filter.type === "idea" ? html`<label>Референсы<select data-filter-select="reference">${[["", "Все идеи"], ["1", "Только референсы"], ["0", "Без референсов"]].map(([key, name]) => option(key, name, filter.reference))}</select></label>` : ""}
@@ -193,7 +228,7 @@ function filterBar({ filter, view, project }) {
 
 function renderShell(content) {
   const route = parseRoute(base);
-  const title = route.page === "items" ? route.project ? projectTitle(route.project) : route.filter.type === "idea" ? "Идеи и референсы" : "Все записи" : PAGES[route.page];
+  const title = route.page === "items" ? route.project ? projectTitle(route.project) : route.filter.type === "idea" ? "Идеи и референсы" : "Все записи" : route.page === "portfolio" ? shown.extra?.portfolio?.title || PAGES.portfolio : PAGES[route.page];
   const views = Object.entries(VIEWS).filter(([name]) => name !== "overview" || route.project);
   const oldMain = app.querySelector("main");
   const oldContent = app.querySelector("#content");
@@ -204,10 +239,12 @@ function renderShell(content) {
   const moreOpen = app.querySelector(".more")?.open;
   app.innerHTML = html`${navigation(route)}<div class="sideshade" data-act="menu"></div><div class="page"><header class="top">
     <button type="button" class="ghost icon onlyphone" data-act="menu" aria-label="Меню">${icon("menu")}</button><h1>${title}</h1><span class="grow"></span>
+    ${state.start.timer ? html`<a class="timer" href="#/item/${state.start.timer.item}" title="Счётчик времени идёт">${icon("clock", 16)} <span>${state.start.timer.item}</span>
+      <span>${durationText(Math.max(1, Math.round((Date.now() - state.start.timer.started) / 60000)))}</span></a>` : ""}
     <form class="search" data-form="search" role="search">${icon("search", 16)}<input id="search" type="search" placeholder="Найти слова или B-12" aria-label="Поиск" value="${route.page === "search" ? route.filter.text || "" : searchText}"></form>
     <button type="button" class="primary create" data-act="new">${icon("plus", 16)} <span>Создать</span></button></header>
     ${route.page === "items" ? html`<div class="tabs" role="tablist">${views.map(([name, text]) => html`<a role="tab" aria-selected="${name === route.view}" class="${name === route.view ? "on" : ""}"
-      href="${routeHash({ ...route, view: name })}">${icon(name, 16)} ${text}</a>`)}</div>${route.view === "overview" ? "" : filterBar(route)}` : ""}
+      href="${routeHash({ ...route, view: name })}">${icon(name, 16)} ${text}</a>`)}</div>${["overview", "charts"].includes(route.view) ? "" : filterBar(route)}` : ""}
     <main><div id="content">${content}</div></main>
     ${state.selected.size ? bulkBar() : ""}
     <nav class="bottom" aria-label="Главное">${[["#/my", "mine", "Мои"], ["#/projects", "all", "Проекты"], ["new", "plus", "Создать"], ["#/inbox", "inbox", "Входящие"], ["menu", "menu", "Ещё"]].map(([target, name, text]) =>
@@ -249,16 +286,30 @@ function projectsPage(projects) {
 function renderMain() {
   const { route, items, extra } = shown;
   const options = { group: route.filter.group, sections: extra?.sections || [], project: route.project, type: route.filter.type };
-  const views = { list: () => listView(items, options), board: () => boardView(items, options), calendar: () => calendarView(items, month), timeline: () => timelineView(items),
+  const views = { list: () => listView(items, options), board: () => boardView(items, options), calendar: () => calendarView(items, month), timeline: () => timelineView(items), table: () => tableView(items, options), charts: () => chartsView(extra),
     gallery: () => galleryView(items), overview: () => overviewView(extra) };
   const pages = {
-    items: () => views[route.view](), my: () => myView(extra), inbox: () => inboxView(extra), triage: () => triageView(extra), codex: () => codexView(extra),
+    items: () => views[route.view](), my: () => myView(extra), inbox: () => inboxView(extra, route.filter.kind), triage: () => triageView(extra), codex: () => codexView(extra),
     report: () => reportView(extra, route.filter.project), trash: () => trashView(extra.items, extra.projects), rules: () => rulesView(extra.rules, extra.templates),
     settings: () => settingsView(state.start.me, state.start.people), help: helpView, projects: () => projectsPage(extra),
+    goals: () => goalsView(extra, !!route.filter.closed), portfolios: () => portfoliosView(extra), portfolio: () => portfolioView(extra), workload: () => workloadView(extra),
+    time: () => timeView(extra, { days: Number(route.filter.days) || 7, project: route.filter.project || "" }), forms: () => formsView(extra), files: () => filesView(extra),
+    form: () => formPage(extra, true),
     search: () => extra.length ? listView(extra, { group: "status", sections: [], project: "" }) : empty("Ничего не нашлось", "Попробуй одно слово или часть слова."),
   };
   shown.keepScroll = true;
   renderShell(pages[route.page]());
+  if (route.page === "form") {
+    refreshForm(extra, app.querySelector(".publicform"));
+  }
+}
+
+// A form with an open link works for a person without login: only the form, nothing else of the tracker.
+async function showPublicForm(id) {
+  const { form } = await api("form_open", { id });
+  shown = { items: [], extra: form, route: parseRoute(location.hash) };
+  app.innerHTML = html`<main class="outside">${formPage(form, false)}</main>`.text;
+  refreshForm(form, app.querySelector(".publicform"));
 }
 
 // ---------------------------------------------------------------- login
@@ -302,18 +353,99 @@ async function saveProject(project) {
   if (!values) {
     return;
   }
-  const { copy_of: copyOf, custom_fields: customText, ...fields } = values;
+  const { copy_of: copyOf, custom_fields: customText, start, people, ...fields } = values;
   const body = { ...fields, custom_fields: parseCustomFields(customText) };
   if (project) {
     await api("project_set", { key: project.key, ...body });
   } else {
-    const answer = await api("project_add", { ...body, ...(copyOf ? { copy_of: copyOf } : {}) });
+    const answer = await api("project_add", { ...body, ...(copyOf ? { copy_of: copyOf, people, ...(start ? { start } : {}) } : {}) });
     location.hash = `#/project/${encodeURIComponent(answer.project.key)}/overview`;
   }
   refresh();
 }
 
+// A table from Asana or Excel: first what was understood, then the records one by one.
+async function loadCsv(project, sections) {
+  const picker = Object.assign(document.createElement("input"), { type: "file", accept: ".csv,.tsv,.txt" });
+  picker.addEventListener("change", () => attempt(async () => {
+    const table = await api("csv_read", { project, text: await picker.files[0].text() });
+    const notes = [table.unknown_columns.length ? `Не возьму столбцы: ${table.unknown_columns.join(", ")}.` : "", table.unknown_people.length ? `Не знаю людей: ${table.unknown_people.join(", ")}, их записи будут ничьи.` : ""];
+    if (!await ask({ title: `Создать записей: ${table.items.length}?`, text: [`Первая: «${table.items[0]?.title}».`, ...notes].filter(Boolean).join(" "), button: "Создать" })) {
+      return;
+    }
+    const known = new Set(sections.map(section => section.title.toLowerCase()));
+    for (const title of table.sections.filter(name => !known.has(name.toLowerCase()))) {
+      await api("section_set", { key: project, title });
+    }
+    const made = new Map();
+    const failed = [];
+    for (const { parent_title: parentTitle, completed, ...fields } of table.items) {
+      try {
+        const { item } = await api("add", { ...fields, project, ...(made.has(parentTitle) ? { parent: made.get(parentTitle) } : {}) });
+        made.set(fields.title, item.code);
+        if (completed) {
+          await api("close", { code: item.code });
+        }
+      } catch (error) {
+        failed.push(`${fields.title}: ${error.message}`);
+      }
+    }
+    toast(`Создано: ${made.size}${failed.length ? `. Не вышло: ${failed.slice(0, 3).join("; ")}` : ""}`, { bad: failed.length > 0 });
+    refresh();
+  }));
+  picker.click();
+}
+
 const ACTIONS = {
+  ...PLAN_ACTIONS,
+  scale({ scale }) {
+    setScale(scale);
+    renderMain();
+  },
+  sort({ column }) {
+    sortBy(column);
+    renderMain();
+  },
+  "csv-save"() {
+    const { route, items, extra } = shown;
+    saveFile(`${route.project || "записи"} ${isoDate(new Date())}.csv`, `\uFEFF${tableCsv(items, { project: route.project, sections: extra?.sections || [] })}`, "text/csv");
+  },
+  "csv-load": () => loadCsv(shown.route.project, shown.extra.sections),
+  "ics-save": () => saveFile(`${shown.route.project || "трекер"}.ics`, icsOf(shown.items), "text/calendar"),
+  async "my-sections"() {
+    const values = await ask({ title: "Мои разделы", text: "Видишь их только ты. Записи со сроком сегодня сами попадают в «Сегодня», со сроком на неделе в «Скоро».",
+      fields: [{ name: "titles", title: "По одному на строке", type: "area", rows: 6, value: shown.extra.sections.join("\n") }] });
+    if (values) {
+      await api("my_sections", { titles: values.titles.split("\n") });
+      refresh();
+    }
+  },
+  async "status-draft"() {
+    const draft = await api("project_draft", { key: shown.route.project });
+    const form = app.querySelector("[data-form='project-update']");
+    form.elements.text.value = draft.text;
+    form.elements.text.rows = 10;
+    form.elements.health.value = draft.health;
+  },
+  async "status-all"() {
+    const { updates } = await api("project_updates", { key: shown.route.project });
+    const window_ = Object.assign(document.createElement("dialog"), { className: "dialog wide" });
+    window_.innerHTML = html`<form method="dialog"><header><h2>Как шли дела</h2><button class="icon ghost" aria-label="Закрыть">${icon("close")}</button></header>
+      ${updates.map(update => html`<article class="update h-${update.health}"><span class="muted">${update.author}, ${ago(update.created)}</span><div class="text">${markdown(update.text)}</div></article>`)}</form>`.text;
+    window_.addEventListener("close", () => window_.remove());
+    document.body.append(window_);
+    window_.showModal();
+  },
+  async "setup-copy"() {
+    const key = shown.route.project;
+    const others = state.start.projects.filter(project => project.key !== key).map(project => [project.key, project.title]);
+    const values = await ask({ title: "Взять настройки", text: "Разделы, свои поля, правила и графики другого проекта добавятся сюда. Своё останется.", button: "Взять", fields: [{ name: "from", title: "Откуда", options: others }] });
+    if (values) {
+      const taken = await api("project_setup", { key, from: values.from });
+      toast(`Добавлено: разделов ${taken.sections}, полей ${taken.fields}, правил ${taken.rules}, графиков ${taken.charts}`);
+      refresh();
+    }
+  },
   menu: () => document.body.classList.toggle("menuopen"),
   retry: () => show(base),
   new(dataset) {
@@ -326,7 +458,7 @@ const ACTIONS = {
     month = isoDate(date).slice(0, 7);
     renderMain();
   },
-  "filter-clear": () => goFilter({ priority: "", assignee: "", version: "", tag: "", due_before: "", sort: "", reference: "", status: "", type: "" }),
+  "filter-clear": () => goFilter(Object.fromEntries(Object.keys(parseRoute(base).filter).map(name => [name, ""]))),
   async "view-save"() {
     const values = await ask({ title: "Сохранить фильтр", fields: [{ name: "title", title: "Название", required: true }, { name: "shared", title: "Виден всем", type: "flag" }] });
     if (values) {
@@ -433,6 +565,7 @@ const ACTIONS = {
 
 const FORMS = {
   login,
+  "form-send": form => sendForm(shown.extra, form),
   search(form) {
     const text = form.querySelector("input").value.trim();
     if (/^[BDITPbditp]-\d+(\.\d+)?$/.test(text)) {
@@ -474,11 +607,42 @@ app.addEventListener("click", event => {
   if (chip) {
     goFilter({ [chip.dataset.filter]: chip.dataset.value });
   } else if (actor) {
-    attempt(async () => ACTIONS[actor.dataset.act](actor.dataset));
+    attempt(async () => ACTIONS[actor.dataset.act](actor.dataset, shown));
   } else if (notice) {
     api("inbox_seen", { ids: [Number(notice.dataset.notice)] }).then(refresh).catch(() => {});
   } else if (event.target.closest(".side a")) {
     document.body.classList.remove("menuopen");
+  } else if (event.target.closest("[data-cell]")) {
+    openCell(event.target.closest("[data-cell]"));
+  }
+});
+
+function openCell(cell) {
+  const item = shown.items.find(entry => entry.code === cell.closest("tr").dataset.code);
+  const options = { project: shown.route.project, sections: shown.extra?.sections || [] };
+  editCell(cell, item, options, async (makeChanges, putBack) => {
+    const answer = await attempt(async () => {
+      const changes = makeChanges();
+      return changes.status === "done" ? api("close", { code: item.code }) : api("set", { code: item.code, changes });
+    });
+    if (!answer) {
+      putBack();
+    }
+    refresh();
+  });
+}
+
+app.addEventListener("keydown", event => {
+  if (event.key === "Enter" && event.target.matches("[data-cell]")) {
+    event.preventDefault();
+    openCell(event.target);
+  }
+});
+
+app.addEventListener("input", event => {
+  const form = event.target.closest(".publicform");
+  if (form) {
+    refreshForm(shown.extra, form);
   }
 });
 
@@ -494,6 +658,13 @@ app.addEventListener("change", event => {
   if (dataset.pick) {
     state.selected[target.checked ? "add" : "delete"](dataset.pick);
     renderMain();
+  } else if (dataset.columnPick) {
+    toggleColumn(shown.route.project, dataset.columnPick);
+    renderMain();
+  } else if (dataset.goto) {
+    location.hash = `${dataset.goto}${encodeURIComponent(target.value)}`;
+  } else if (dataset.filterSelect === "special") {
+    goFilter({ no_due: target.value === "no_due" ? "1" : "", waiting: target.value === "waiting" ? "1" : "" });
   } else if (dataset.filterSelect || dataset.filterInput) {
     goFilter({ [dataset.filterSelect || dataset.filterInput]: target.value });
   } else if (dataset.bulk && target.value) {
@@ -647,7 +818,9 @@ window.addEventListener("pointerup", event => {
   }
   item[field] = field === "section" ? Number(value) || null : value;
   renderMain();
-  if (field === "status" && isClosed(value)) {
+  if (field === "my_place") {
+    attempt(() => api("my_place", { code, place: value })).then(refresh);
+  } else if (field === "status" && isClosed(value)) {
     attempt(() => api("close", { code, status: value })).then(refresh);
   } else {
     change(code, { [field]: field === "section" ? Number(value) || null : value });
@@ -683,6 +856,7 @@ document.addEventListener("keydown", event => {
 });
 
 window.addEventListener("tracker:changed", refresh);
+window.addEventListener("tracker:render", renderMain);
 window.addEventListener("tracker:refresh", () => {
   refresh();
   if (openCode()) {
@@ -696,7 +870,7 @@ window.addEventListener("tracker:close-card", () => {
 window.addEventListener("hashchange", onRoute);
 
 function pageIsBusy() {
-  return dragging?.started || state.selected.size > 0 || (app.contains(document.activeElement) && document.activeElement.matches("input, textarea, select"))
+  return dragging?.started || isMovingBar() || state.selected.size > 0 || (app.contains(document.activeElement) && document.activeElement.matches("input, textarea, select"))
     || document.querySelector("dialog[open]");
 }
 
@@ -739,7 +913,10 @@ document.addEventListener("visibilitychange", poll);
   try {
     await loadConfig();
     if (!token.get()) {
-      renderLogin();
+      const { page, id } = parseRoute(location.hash);
+      if (page !== "form" || !await showPublicForm(id).then(() => true, () => false)) {
+        renderLogin();
+      }
       return;
     }
     await begin();
