@@ -21,6 +21,7 @@ export function closeCard() {
   editing = "";
   layer.innerHTML = "";
   document.body.classList.remove("withcard");
+  window.dispatchEvent(new CustomEvent("tracker:card", { detail: "" }));
 }
 
 function keepDraft() {
@@ -247,9 +248,10 @@ function render() {
       ${item.claimed_by && item.status === "in_work" ? html`<span class="muted claimed">делает ${item.claimed_by}</span>` : ""}<span class="grow"></span>
       <button type="button" class="ghost ${(item.liked_by || []).includes(state.start.me.person) ? "liked" : ""}" data-like="${item.code}" title="${(item.liked_by || []).map(personName).join(", ") || "Нравится"}"
         aria-label="Нравится">${icon("heart")}${item.liked_by?.length || ""}</button>
+      <button type="button" class="ghost icon notphone" data-card="print" title="Напечатать или сохранить в PDF" aria-label="Печать">${icon("print")}</button>
       <button type="button" class="ghost icon" data-card="copy" title="Скопировать ссылку" aria-label="Скопировать ссылку">${icon("link")}</button>
       <button type="button" class="ghost icon" data-card="hide" aria-label="Закрыть">${icon("close")}</button></header>
-    <div class="cardbody">
+    <p id="lookers" class="lookers" role="status" hidden></p><div class="cardbody">
       ${item.trashed ? html`<p class="warning">В корзине с ${fullTime(item.trashed)}.</p>` : ""}
       ${item.duplicate_of ? html`<p class="warning">Дубликат <a href="#/item/${item.duplicate_of}">${item.duplicate_of}</a>.</p>` : ""}
       ${item.parent ? html`<p class="muted">Подзадача <a href="#/item/${item.parent}">${item.parent}</a></p>` : ""}
@@ -298,6 +300,7 @@ function render() {
   layer.querySelector(".cardbody").scrollTop = scroll;
   growTitle();
   showPictures(layer);
+  window.dispatchEvent(new CustomEvent("tracker:card", { detail: item.code }));
 }
 
 function growTitle() {
@@ -334,6 +337,7 @@ async function turnTimer(operation, body) {
 const change = changes => act("set", { rev: card.item.rev, changes });
 
 const CARD_ACTIONS = {
+  print: () => window.print(),
   hide: () => window.dispatchEvent(new CustomEvent("tracker:close-card")),
   async copy() {
     await navigator.clipboard.writeText(`${location.origin}${location.pathname}#/item/${card.item.code}`);

@@ -1,798 +1,918 @@
-// The block editor. A document is a list of blocks; only a block that was really changed is written anew, all other bytes stay as they
-// were.
-import { button, iconButton, make, openMenu, placeNear, toast } from "./dom.js";
-import { bare, parseBlocks, splitLines } from "./markdown.js";
-import { quoteText, renderBlock } from "./render.js";
-import { createTable } from "./tableview.js";
-import { newTable } from "./table.js";
+// The page as blocks that can be typed in at once. rows (rows.js) are the document, blockview.js draws one row, this file holds the rows,
+// the caret, the keys and undo. Menus, dragging and pasting stand in modules of their own and work through the object returned here.
+import { make, toast } from "./dom.js";
+import { cutRuns, markRuns, marksAt, offsetAt, readCaret, readRuns, restoreSource, runsLength, setCaret, signatureOf, textOfRuns, valueRuns,
+  writeRuns } from "./inline.js";
+import { mergeTexts } from "./lines.js";
+import { parseBlocks } from "./markdown.js";
+import { drawBlock, fillBlock, fillWords, hasWords, isGrid } from "./blockview.js";
+import { closingAt, indentOf, isNumbered, joinRows, lastOf, makeRow, newRow, nextMarker, parentOf, rawOf, readRows, renumber, rowsOf,
+  SHORTCUTS,
+  TEXT_KINDS, tidyColumns, writeFields } from "./rows.js";
 
-const HISTORY_LIMIT = 60;
-const DRAG_START_PX = 6;
-const TONES = { note: "Заметка", tip: "Совет", important: "Важно", warning: "Осторожно", caution: "Опасно" };
-const RAW_KINDS = ["frontmatter", "comment"];
-const GRID_KINDS = ["table", "database"];
-const TEXT_KINDS = ["paragraph", "heading", "item", "quote", "callout"];
-// What a new block or a change of kind means. words: what may be typed after "/".
-const BLOCK_MENU = [
-  { id: "text", label: "Текст", words: "текст абзац text paragraph", fields: { kind: "paragraph" } },
-  { id: "h1", label: "Заголовок 1", words: "заголовок heading h1", fields: { kind: "heading", level: 1 } },
-  { id: "h2", label: "Заголовок 2", words: "заголовок heading h2", fields: { kind: "heading", level: 2 } },
-  { id: "h3", label: "Заголовок 3", words: "заголовок heading h3", fields: { kind: "heading", level: 3 } },
-  { id: "list", label: "Список", words: "список list bullet", fields: { kind: "item", indent: "", marker: "-", checked: null } },
-  { id: "number", label: "Нумерованный список", words: "нумерованный список number",
-    fields: { kind: "item", indent: "", marker: "1.", checked: null } },
-  { id: "check", label: "Чекбокс", words: "чекбокс задача галочка todo checkbox",
-    fields: { kind: "item", indent: "", marker: "-", checked: false } },
-  { id: "quote", label: "Цитата", words: "цитата quote", fields: { kind: "quote" } },
-  { id: "callout", label: "Выноска", words: "выноска важно заметка callout note", fields: { kind: "callout", tone: "note" } },
-  { id: "code", label: "Код", words: "код code", fields: { kind: "code", fence: "```", info: "" } },
-  { id: "grid", label: "Простая таблица", words: "таблица table", grid: "| Колонка 1 | Колонка 2 |\n|---|---|\n| | |\n" },
-  { id: "base", label: "Таблица с видами", words: "таблица база доска календарь галерея database board", grid: newTable("Таблица") },
-  { id: "divider", label: "Разделитель", words: "разделитель линия divider", fields: { kind: "divider" } },
-  { id: "page", label: "Ссылка на страницу", words: "ссылка страница link page", insert: "page" },
-  { id: "item", label: "Запись трекера", words: "трекер задача баг запись tracker item bug", insert: "item" },
-  { id: "image", label: "Картинка", words: "картинка изображение image picture", insert: "image" },
-];
-const SHORTCUTS = [
-  [/^(#{1,6}) $/, match => ({ kind: "heading", level: match[1].length })],
-  [/^(?:[-*] )?\[([ xх]?)\] $/i, match => ({ kind: "item", indent: "", marker: "-", checked: /[xх]/i.test(match[1]) })],
-  [/^[-*] $/, () => ({ kind: "item", indent: "", marker: "-", checked: null })],
-  [/^(\d+[.)]) $/, match => ({ kind: "item", indent: "", marker: match[1], checked: null })],
-  [/^> $/, () => ({ kind: "quote" })],
-  [/^```$/, () => ({ kind: "code", fence: "```", info: "" })],
-];
-let rowNumber = 0;
+const HISTORY_LIMIT = 200;
+const GROUP_MS = 1200;
+const FIRST_BLOCKS = 300;
+const COLOUR_MS = 500;
+// After these letters the words may mean something else than they look like: **bold**, `code`, [a](b).
+const CLOSING = /[*~`)\]>$_ ]$/;
+const LINE_BREAK = "\\\n";
+const nextFrame = () => new Promise(resolve => setTimeout(resolve));
+const isText = row => !!row && TEXT_KINDS.includes(row.kind) && hasWords(row);
+const isToggle = row => row?.kind === "open" && row.name === "toggle";
+// Typing may change only what was typed: the block must mean the same when it is written back, and a word more must leave the rest as it
+// was.
+const EXTRA = " x";
+const isFaithful = value => {
+  const written = writeRuns(valueRuns(value));
+  return signatureOf(valueRuns(written)) === signatureOf(valueRuns(value))
+    && [value + EXTRA, value.trimEnd() + EXTRA].includes(restoreSource(value, written, written + EXTRA));
+};
 
-const withoutEnding = raw => raw.replace(/\r?\n$/, "");
-const plainEndings = text => text.replace(/\r\n/g, "\n");
-const nextMarker = marker => (/^\d/.test(marker) ? `${Number.parseInt(marker, 10) + 1}${marker.replace(/^\d+/, "")}` : marker);
-
-function readFields(block) {
-  const raw = plainEndings(block.raw);
-  const body = withoutEnding(raw);
-  switch (block.kind) {
-    case "heading": return { lead: raw.startsWith("\uFEFF") ? "\uFEFF" : "", level: block.level, value: block.text };
-    case "item": return { value: body.slice(Math.min(block.prefix.length, body.length)), indent: block.prefix.match(/^\s*/)[0],
-      marker: block.marker,
-      gap: block.prefix.match(/^\s*\S+(\s*)/)[1] || " ", checked: block.checked };
-    case "quote": return { value: quoteText(body) };
-    case "callout": return { tone: block.tone, value: quoteText(body).split("\n").slice(1).join("\n") };
-    case "code": {
-      const lines = body.split("\n");
-      if (block.indented) {
-        return { isIndented: true, info: "", value: lines.map(line => line.replace(/^( {4}|\t)/, "")).join("\n") };
-      }
-      const [, fence, info] = lines[0].match(/^(\s*[`~]{3,})(.*)$/);
-      return { fence, info: info.trim(), value: lines.slice(1, block.closed ? -1 : undefined).join("\n") };
-    }
-    default: return { value: body };
-  }
-}
-
-function writeFields(row) {
-  const lines = row.value.split("\n");
-  switch (row.kind) {
-    case "heading": return `${row.lead || ""}${"#".repeat(row.level)} ${lines.join(" ").trim()}`;
-    case "item": return `${row.indent}${row.marker}${row.gap || " "}${row.checked === null ? "" : `[${row.checked ? "x" : " "}] `}${row.value}`;
-    case "quote": return lines.map(line => `> ${line}`.trimEnd()).join("\n");
-    case "callout": return [`> [!${row.tone.toUpperCase()}]`, ...lines.map(line => `> ${line}`.trimEnd())].join("\n");
-    case "code": {
-      if (row.isIndented) {
-        return lines.map(line => `    ${line}`).join("\n");
-      }
-      const longest = Math.max(0, ...[...row.value.matchAll(/^\s*(`{3,}|~{3,})/gm)].map(match => match[1].length));
-      const mark = row.fence.trim();
-      const fence = longest >= mark.length ? row.fence.replace(mark, mark[0].repeat(longest + 1)) : row.fence;
-      return `${fence}${row.info}\n${row.value}\n${fence}`;
-    }
-    case "divider": return "---";
-    default: return row.value;
-  }
-}
-
-function makeRow(block) {
-  return { id: ++rowNumber, block, kind: block.kind, raw: block.raw, isChanged: false, isNew: false, next: null,
-    ...(block.kind === "blank" ? {} : readFields(block)) };
-}
-
-export function readRows(text) {
-  const rows = parseBlocks(text).map(makeRow);
-  rows.forEach((row, index) => {
-    row.next = rows[index + 1] || null;
-  });
-  return rows;
-}
-
-const rawOf = row => (row.isChanged ? `${writeFields(row)}${/\n$/.test(row.raw) || row.isNew ? "\n" : ""}` : row.raw);
-const isEmptyNew = row => row.isNew && row.kind === "paragraph" && !row.value.trim();
-
-// Rows that stood side by side in the file are joined as they were. New neighbours get an empty line between them, list items do not need
-// one.
-export function joinRows(rows) {
-  let text = "";
-  let before = null;
-  for (const row of rows.filter(entry => !isEmptyNew(entry))) {
-    const isAsBefore = before && before.next === row && !before.isNew && !row.isNew;
-    if (row.kind === "blank" && (!before || before.kind === "blank") && !isAsBefore && text) {
-      continue;
-    }
-    if (before && !isAsBefore) {
-      text += text.endsWith("\n") ? "" : "\n";
-      const isList = before.kind === "item" && row.kind === "item";
-      text += before.kind === "blank" || row.kind === "blank" || isList ? "" : "\n";
-    }
-    text += rawOf(row);
-    before = row;
-  }
-  return text;
-}
-
-// options: { text, path, context, canUndo, onChange(), pickPage() -> {path, title} | null, saveImage(file) -> markdown }
+// options: { text, path, context(), canEdit(), host, headingTools(row), tableOptions(row), copy(text, words), editRaw(row), onChange(),
+//   onTyped(row, wordsBefore, caret), onFocus(row), openLink(link, event) }
 export function createEditor(options) {
   let rows = readRows(options.text);
-  let active = null;          // { row, input }
-  let current = null;         // the row the toolbar works on
-  let slash = null;
-  const undoTexts = [];
-  const list = make("div", { class: "editor-rows" });
-  const context = { ...options.context, onTick: null, onCopy: null, headingTools: null };
-  const shownRows = () => rows.filter(row => row.kind !== "blank");
-  const changed = () => options.onChange();
+  let active = null;
+  let isTyped = false;
+  let pending = null;
+  let colourTimer = 0;
+  const undoSteps = [];
+  const redoSteps = [];
+  let lastStep = { name: "", at: 0 };
+  const root = make("div", { class: "doc", tabindex: "-1" });
+  const editor = { root, onSelect: () => {}, onDraw: () => {}, keyHandlers: [] };
+  const shownRows = () => rows.filter(row => row.kind !== "blank" && row.kind !== "close");
+  const canEdit = () => options.canEdit();
+  const openKey = row => `wiki_open:${options.path}:${row.value}`;
 
-  function remember() {
-    undoTexts.push({ text: joinRows(rows), at: shownRows().indexOf(current) });
-    if (undoTexts.length > HISTORY_LIMIT) {
-      undoTexts.shift();
-    }
-  }
-
-  function undo() {
-    const last = undoTexts.pop();
-    if (!last) {
-      toast("Отменять больше нечего");
-      return;
-    }
-    active = null;
-    rows = readRows(last.text);
-    current = shownRows()[last.at] || null;
-    drawAll();
-    changed();
-  }
+  const view = {
+    host: options.host, canEdit, context: options.context, copy: options.copy, headingTools: options.headingTools,
+    tableOptions: row => options.tableOptions(row, next => {
+      remember();
+      Object.assign(row, { raw: next, value: next.replace(/\n$/, ""), isChanged: false });
+      changed();
+    }),
+    change(row, fields, { isRedrawn = false } = {}) {
+      remember();
+      setFields(row, fields);
+      if (isRedrawn) {
+        redraw(row);
+      }
+      changed();
+    },
+    tick(row, checked) {
+      remember();
+      setFields(row, { checked });
+      row.element.querySelector(".item").classList.toggle("is-done", checked);
+      changed();
+    },
+    isOpen: row => (row.isOpened ??= sessionStorage.getItem(openKey(row)) === "1"),
+    toggle(row) {
+      row.isOpened = !view.isOpen(row);
+      sessionStorage.setItem(openKey(row), row.isOpened ? "1" : "0");
+      const caret = active === row ? readCaret(row.words) : null;
+      fillBlock(row, view);
+      if (caret) {
+        focusRow(row, caret.start, caret.end);
+      }
+    },
+    calloutMenu: (row, anchor) => editor.calloutMenu?.(row, anchor),
+    captionDialog: (row, token) => editor.captionDialog?.(row, token),
+    copySynced: row => editor.copySynced?.(row),
+    resizeColumn: (row, event) => editor.resizeColumn?.(row, event),
+  };
 
   // ---------------- drawing ----------------
-  function drawContent(row) {
-    if (GRID_KINDS.includes(row.kind)) {
-      return createTable({ raw: row.raw }, { path: options.path, key: `editor${row.id}`, context, canEdit: true, onChange: next => {
-        remember();
-        row.raw = next;
-        row.block = { ...row.block, raw: next };
-        changed();
-      } });
+  function putInOrder(holder, wanted) {
+    const kept = new Set(wanted);
+    [...holder.childNodes].filter(node => !kept.has(node)).forEach(node => node.remove());
+    let at = holder.firstChild;
+    for (const element of wanted) {
+      if (at === element) {
+        at = at.nextSibling;
+      } else {
+        holder.insertBefore(element, at);
+      }
     }
-    const [parsed] = row.isChanged ? parseBlocks(rawOf(row)) : [row.block];
-    const block = parsed && (parsed.kind === row.kind || !row.isChanged) ? parsed : { kind: "paragraph", raw: rawOf(row), indent: 0 };
-    const isEmpty = TEXT_KINDS.includes(row.kind) && !row.value.trim();
-    const content = renderBlock(block, context) || make("p", {});
-    if (isEmpty) {
-      (content.querySelector(".item-text") || content).append(make("span",
-        { class: "soft", text: row.kind === "heading" ? "Заголовок" : "Пустой блок" }));
-    }
-    return content;
   }
 
-  function drawRow(row) {
-    const handle = iconButton("move", "Меню блока, можно тащить", () => openRowMenu(row, handle), { class: "handle", tabindex: "-1" });
-    const place = make("div", { class: "row-content" }, drawContent(row));
-    const element = make("div", { class: `editor-row kind-${row.kind}`, data: { row: row.id } }, handle, place);
-    element.classList.toggle("is-current", row === current);
-    makeDraggable(handle, row);
-    place.addEventListener("click", event => {
-      if (GRID_KINDS.includes(row.kind) || active?.row === row) {
-        current = row;
+  function layout(limit = Infinity) {
+    const inside = new Map([[null, []]]);
+    const stack = [null];
+    let count = 0;
+    for (const row of rows) {
+      if (row.kind === "close") {
+        if (stack.length > 1) {
+          stack.pop();
+        }
+      } else if (row.kind !== "blank") {
+        if (++count > limit) {
+          break;
+        }
+        inside.get(stack[stack.length - 1]).push(row);
+        if (row.kind === "open") {
+          inside.set(row, []);
+          stack.push(row);
+        }
+      }
+    }
+    for (const [parent, list] of inside) {
+      putInOrder(parent ? parent.holder || (drawBlock(parent, view), parent.holder) : root,
+        list.map(row => row.element || drawBlock(row, view)));
+      parent?.element.classList.toggle("has-nothing", !list.length);
+    }
+    editor.onDraw();
+    return count;
+  }
+
+  async function drawFirst() {
+    const total = shownRows().length;
+    for (let limit = FIRST_BLOCKS; ; limit += FIRST_BLOCKS) {
+      layout(limit);
+      if (limit >= total) {
         return;
       }
-      event.preventDefault();
-      if (row.kind === "item" && event.target.matches("input[type=checkbox]")) {
-        remember();
-        changeRow(row, { checked: !row.checked });
-        drawAgain(row);
-        return;
-      }
-      startEdit(row, row.value === undefined ? 0 : row.value.length);
-    });
-    place.addEventListener("focusout", event => {
-      if (active?.row === row && !place.contains(event.relatedTarget) && place.contains(active.input)) {
-        stopEdit();
-      }
-    });
-    row.element = element;
-    return element;
+      await nextFrame();
+    }
   }
 
-  // Only the inside is drawn anew: a press on the handle ends the typing first, and the handle must still be there for its click.
-  function drawAgain(row) {
-    row.element.className = `editor-row kind-${row.kind}${row === current ? " is-current" : ""}`;
-    row.element.querySelector(".row-content").replaceChildren(drawContent(row));
+  function redraw(row) {
+    if (row.element) {
+      fillBlock(row, view);
+    }
   }
 
-  function drawAll() {
+  // Everything after a change of the list: columns without blocks go, numbers follow each other, the elements stand in the new order.
+  function arrange() {
+    tidyColumns(rows);
     if (!shownRows().length) {
       rows.push(newRow({ kind: "paragraph" }));
     }
-    list.replaceChildren(...shownRows().map(drawRow));
+    renumber(rows).forEach(row => {
+      const mark = row.body?.querySelector(".number");
+      if (mark) {
+        mark.textContent = row.marker;
+      }
+    });
+    layout();
   }
 
-  function setCurrent(row) {
-    current?.element?.classList.remove("is-current");
-    current = row;
-    row?.element?.classList.add("is-current");
+  function changed() {
+    options.onChange();
   }
 
-  // ---------------- changing rows ----------------
-  function newRow(fields, value = "") {
-    return { id: ++rowNumber, block: null, raw: "", isChanged: true, isNew: true, next: null, value, ...fields };
+  // ---------------- undo ----------------
+  const placeNow = () => {
+    const caret = active?.words && readCaret(active.words);
+    return { index: active ? shownRows().indexOf(active) : -1, start: caret?.start || 0, end: caret?.end || 0 };
+  };
+
+  // Called before a change. Letters typed one after another in one block are one step.
+  function remember(name = "") {
+    const now = Date.now();
+    const isSame = name && name === lastStep.name && now - lastStep.at < GROUP_MS;
+    lastStep = { name, at: now };
+    if (!isSame) {
+      undoSteps.push({ text: joinRows(rows), place: placeNow() });
+      undoSteps.splice(0, undoSteps.length - HISTORY_LIMIT);
+    }
+    redoSteps.length = 0;
   }
 
-  function gridRow(raw) {
-    const [block] = parseBlocks(raw);
-    return { ...makeRow(block), isNew: true };
+  function travel(from, to) {
+    const now = joinRows(rows);
+    let step = from.pop();
+    while (step && step.text === now) {
+      step = from.pop();
+    }
+    if (!step) {
+      toast(from === undoSteps ? "Отменять больше нечего" : "Возвращать больше нечего");
+      return;
+    }
+    to.push({ text: now, place: placeNow() });
+    lastStep = { name: "", at: 0 };
+    setText(step.text, { isOwn: true });
+    const row = shownRows()[step.place.index];
+    if (row) {
+      focusRow(row, step.place.start, step.place.end);
+    }
+    changed();
   }
 
-  function changeRow(row, fields) {
+  // ---------------- a text from outside: undo, another person, another tab ----------------
+  // Blocks that are the same keep their elements, so the caret and an open film stay. isOwn: the undo steps are not touched.
+  function setText(text, { isOwn = false, base = "" } = {}) {
+    const caret = active?.words && readCaret(active.words);
+    const isFocused = active && root.contains(document.activeElement);
+    if (!isOwn) {
+      for (const steps of [undoSteps, redoSteps]) {
+        const moved = steps.map(step => ({ ...step, text: mergeTexts(base, step.text, text).text })).filter(step => step.text !== null);
+        steps.splice(0, steps.length, ...moved);
+      }
+    }
+    const next = readRows(text);
+    const old = rows.filter(row => row.kind !== "blank");
+    const places = new Map();
+    old.forEach((row, index) => {
+      const key = rawOf(row).trimEnd();
+      places.set(key, [...(places.get(key) || []), index]);
+    });
+    let last = -1;
+    const pairs = new Map();
+    next.filter(row => row.kind !== "blank").forEach(row => {
+      const at = (places.get(row.raw.replace(/\r\n/g, "\n").trimEnd()) || places.get(row.raw.trimEnd()) || []).find(index => index > last);
+      if (at !== undefined) {
+        pairs.set(row, old[at]);
+        last = at;
+      }
+    });
+    const used = new Set(pairs.values());
+    const free = old.filter(row => !used.has(row));
+    const changedRows = [];
+    const result = next.map(row => {
+      const same = pairs.get(row);
+      const near = same || (row.kind === "blank" ? null : free.find(entry => entry.kind === row.kind && entry.name === row.name));
+      if (!near) {
+        return row;
+      }
+      if (!same) {
+        free.splice(0, free.indexOf(near) + 1);
+        changedRows.push(near);
+      }
+      const { id, element, body, holder, words, isOpened } = near;
+      return Object.assign(near, row, { id, element, body, holder, words, isOpened, written: same ? near.written : null });
+    });
+    result.forEach((row, index) => {
+      row.next = result[index + 1] || null;
+    });
+    rows = result;
+    if (active && !rows.includes(active)) {
+      active = null;
+    }
+    const before = caret && active ? textOfRuns(readRuns(active.words)) : "";
+    changedRows.forEach(redraw);
+    layout();
+    if (isFocused && active?.words && caret && changedRows.includes(active)) {
+      const after = textOfRuns(readRuns(active.words));
+      const shift = after.endsWith(before.slice(caret.start)) ? after.length - before.length : 0;
+      focusRow(active, Math.max(0, caret.start + shift), Math.max(0, caret.end + shift), { isQuiet: true });
+    }
+  }
+
+  // ---------------- rows ----------------
+  function setFields(row, fields) {
     Object.assign(row, fields, { isChanged: true });
     if (fields.kind) {
       row.isNew = true;
     }
-    changed();
   }
+
+  const rowOf = node => {
+    const element = (node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement)?.closest(".block");
+    return element && root.contains(element) ? rows.find(row => row.element === element) || null : null;
+  };
+  const groupOf = row => rows.slice(rows.indexOf(row), lastOf(rows, rows.indexOf(row)) + 1);
+  const siblingsOf = row => {
+    const holder = row.element.parentElement;
+    return [...holder.children].map(rowOf);
+  };
 
   function insertAfter(row, ...added) {
-    const at = row ? rows.indexOf(row) + 1 : rows.length;
+    const at = row ? lastOf(rows, rows.indexOf(row)) + 1 : 0;
     rows.splice(at, 0, ...added);
-    const nodes = added.map(drawRow);
-    if (row) {
-      row.element.after(...nodes);
-    } else {
-      list.append(...nodes);
-    }
-    changed();
   }
 
-  function removeRow(row) {
+  function takeOut(row) {
+    const at = rows.indexOf(row);
+    return rows.splice(at, lastOf(rows, at) - at + 1);
+  }
+
+  function markTouched(row) {
+    for (let parent = parentOf(rows, rows.indexOf(row)); parent; parent = parentOf(rows, rows.indexOf(parent))) {
+      parent.isTouched = true;
+    }
+  }
+
+  function removeRows(list) {
     const shown = shownRows();
-    const near = shown[shown.indexOf(row) - 1] || shown[shown.indexOf(row) + 1] || null;
-    if (active?.row === row) {
+    const first = shown.indexOf(list[0]);
+    list.filter(row => rows.includes(row)).forEach(row => {
+      markTouched(row);
+      takeOut(row);
+    });
+    if (list.includes(active)) {
       active = null;
     }
-    rows.splice(rows.indexOf(row), 1);
-    row.element.remove();
-    setCurrent(near);
-    if (!near) {
-      drawAll();
-    }
-    changed();
-    return near;
+    arrange();
+    const left = shownRows();
+    return left[Math.min(Math.max(first - 1, 0), left.length - 1)];
   }
 
-  // The rows between two shown rows (empty lines) stay where they are, only the shown row travels.
-  function moveRow(row, target, isAfter) {
-    if (row === target) {
+  // A text block becomes another kind; its words stay.
+  function turn(row, fields) {
+    const words = row.kind === "code" ? row.value : row.value.trim();
+    const isFromToggle = isToggle(row);
+    if (isFromToggle && fields.kind === "open") {
+      setFields(row, { level: fields.level });
+      redraw(row);
+      return row;
+    }
+    if (isFromToggle) {
+      rows.splice(closingAt(rows, rows.indexOf(row)), 1);
+    }
+    const keep = row.kind === "item" && fields.kind === "item" ? { indent: row.indent } : { indent: fields.indent ?? "" };
+    const next = newRow({ ...fields, ...(fields.kind === "item" || fields.kind === "paragraph" ? keep : {}) },
+      fields.kind === "heading" || fields.kind === "open" ? words.replace(/\\?\n\s*/g, " ") : words);
+    next.attributes = fields.kind === "code" ? {} : { ...(row.attributes?.color ? { color: row.attributes.color } : {}) };
+    const at = rows.indexOf(row);
+    rows.splice(at, 1, ...(fields.kind === "open" ? [next, newRow({ kind: "close" })] : fields.kind === "divider"
+      ? [next, newRow({ kind: "paragraph" })] : [next]));
+    if (fields.kind === "open") {
+      next.isOpened = true;
+    }
+    if (active === row) {
+      active = null;
+    }
+    arrange();
+    return fields.kind === "divider" ? rows[at + 1] : next;
+  }
+
+  function shiftIndent(row, direction) {
+    const group = groupOf(row);
+    if (direction > 0) {
+      const siblings = siblingsOf(row);
+      const previous = siblings.slice(0, siblings.indexOf(row)).reverse().find(entry => indentOf(entry) <= indentOf(row));
+      if (row.kind === "item" && previous?.kind === "item") {
+        const step = " ".repeat(row.indent.length > previous.indent.length ? 0 : previous.marker.length + (previous.gap || " ").length);
+        group.filter(entry => entry.kind !== "blank").forEach(entry => setFields(entry, { indent: `${step}${entry.indent || ""}` }));
+        return !!step;
+      }
+      const near = siblings[siblings.indexOf(row) - 1];
+      if (isToggle(near)) {
+        takeOut(row);
+        rows.splice(closingAt(rows, rows.indexOf(near)), 0, ...group);
+        near.isOpened = true;
+        redraw(near);
+        return true;
+      }
+      return false;
+    }
+    if (row.kind === "item" && row.indent) {
+      const depth = row.indent.length;
+      const siblings = siblingsOf(row);
+      const parent = siblings.slice(0, siblings.indexOf(row)).reverse().find(entry => entry.kind === "item" && entry.indent.length < depth);
+      const wanted = parent ? parent.indent.length : 0;
+      group.filter(entry => entry.kind !== "blank").forEach(entry =>
+        setFields(entry, { indent: (entry.indent || "").slice(depth - wanted) }));
+      return true;
+    }
+    const parent = parentOf(rows, rows.indexOf(row));
+    if (isToggle(parent)) {
+      const moved = takeOut(row);
+      moved.forEach(entry => {
+        entry.isNew = true;
+      });
+      insertAfter(parent, ...moved);
+      return true;
+    }
+    return false;
+  }
+
+  function indent(list, direction) {
+    remember();
+    const place = placeNow();
+    const row = active;
+    if (list.map(entry => shiftIndent(entry, direction)).some(Boolean)) {
+      list.forEach(entry => groupOf(entry).forEach(redraw));
+      arrange();
+      changed();
+    }
+    if (row?.words) {
+      focusRow(row, place.start, place.end);
+    }
+  }
+
+  // ---------------- the caret ----------------
+  function focusRow(row, start = 0, end = start, { isOutside = false, isQuiet = false } = {}) {
+    if (!row.element) {
+      layout();
+    }
+    if (!row.words || !canEdit()) {
+      editor.onSelect([row]);
+      return;
+    }
+    editor.onSelect([]);
+    setCaret(row.words, Math.min(start, lengthOfRow(row)), Math.min(end, lengthOfRow(row)), { isOutside });
+    active = row;
+    if (!isQuiet) {
+      row.words.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  const runsOf = row => (row.kind === "code" ? [{ text: codeText(row), marks: {} }] : readRuns(row.words));
+  const codeText = row => row.words.textContent.replace(/\n$/, "");
+  const lengthOfRow = row => runsLength(runsOf(row));
+  const focusEnd = row => focusRow(row, row.words ? lengthOfRow(row) : 0);
+
+  function neighbour(row, step) {
+    const visible = shownRows().filter(entry => entry.element?.offsetParent && !(entry.kind === "open" && !entry.words));
+    return visible[visible.indexOf(row) + step];
+  }
+
+  function caretBox() {
+    const range = getSelection().rangeCount ? getSelection().getRangeAt(0) : null;
+    return range?.getClientRects()[0] || active.words.getBoundingClientRect();
+  }
+
+  function walk(event, row, step) {
+    const box = row.words.getBoundingClientRect();
+    const style = getComputedStyle(row.words);
+    const line = Number.parseFloat(style.lineHeight) || 24;
+    const caret = caretBox();
+    const isEdge = step < 0 ? caret.top - box.top < line * 0.9 : box.bottom - caret.bottom < line * 0.9;
+    const target = isEdge && neighbour(row, step);
+    if (!target) {
+      return;
+    }
+    event.preventDefault();
+    if (!target.words) {
+      focusRow(target);
+      return;
+    }
+    target.words.scrollIntoView({ block: "nearest" });
+    const area = target.words.getBoundingClientRect();
+    const place = document.caretPositionFromPoint?.(caret.left, step < 0 ? area.bottom - line / 2 : area.top + line / 2);
+    const isInside = place && target.words.contains(place.offsetNode);
+    focusRow(target, isInside ? offsetAt(target.words, place.offsetNode, place.offset) : step < 0 ? lengthOfRow(target) : 0);
+  }
+
+  // ---------------- words of a block ----------------
+  function writeWords(row, runs) {
+    if (row.kind === "code") {
+      setFields(row, { value: textOfRuns(runs) });
+      return;
+    }
+    const before = row.written ?? writeRuns(valueRuns(row.value));
+    const after = writeRuns(runs);
+    setFields(row, { value: restoreSource(row.value, before, after) });
+    row.written = after;
+  }
+
+  function setRuns(row, runs, start, end = start, place = {}) {
+    writeWords(row, runs);
+    fillWords(row, view);
+    focusRow(row, start, end, place);
+    changed();
+  }
+
+  // Puts Markdown in place of letters start..end: a link, a date, a pasted word.
+  function replaceRange(row, start, end, markdown, { isOutside = true } = {}) {
+    remember();
+    const runs = runsOf(row);
+    const added = row.kind === "code" ? [{ text: markdown, marks: {} }] : valueRuns(markdown);
+    const marks = marksAt(runs, Math.max(0, start - 1), start);
+    const next = [...cutRuns(runs, 0, start), ...added.map(run =>
+      ({ ...run, marks: { ...(marks.link || marks.code ? {} : marks), ...run.marks } })),
+      ...cutRuns(runs, end)];
+    setRuns(row, next, start + runsLength(added), undefined, { isOutside });
+  }
+
+  function mark(name, value) {
+    const row = active;
+    const caret = row?.words && row.kind !== "code" ? readCaret(row.words) : null;
+    if (!caret) {
+      return;
+    }
+    if (caret.start === caret.end) {
+      const now = { ...marksAt(runsOf(row), Math.max(0, caret.start - 1), caret.start), ...(pending || {}) };
+      pending = { ...pending, [name]: value ?? !now[name] };
       return;
     }
     remember();
-    rows.splice(rows.indexOf(row), 1);
-    rows.splice(rows.indexOf(target) + (isAfter ? 1 : 0), 0, row);
-    target.element[isAfter ? "after" : "before"](row.element);
-    changed();
+    setRuns(row, markRuns(runsOf(row), caret.start, caret.end, name, value), caret.start, caret.end);
   }
 
-  function step(row, direction) {
-    const shown = shownRows();
-    const target = shown[shown.indexOf(row) + direction];
-    if (target) {
-      stopEdit();
-      moveRow(row, target, direction > 0);
-      row.element.scrollIntoView({ block: "nearest" });
-    }
-  }
-
-  function indentRow(row, direction) {
-    if (row?.kind !== "item") {
-      return;
-    }
+  // Ctrl+B without a selection: the next letters get the mark.
+  function typeMarked(row, text) {
+    const caret = readCaret(row.words);
+    const runs = runsOf(row);
+    const marks = { ...marksAt(runs, Math.max(0, caret.start - 1), caret.start), ...pending };
+    pending = null;
     remember();
-    changeRow(row, { indent: direction > 0 ? `${row.indent}  ` : row.indent.replace(/( {2}|\t| )$/, "") });
-    redrawKeepingFocus(row);
+    const clean = Object.fromEntries(Object.entries(marks).filter(([, value]) => value));
+    setRuns(row, [...cutRuns(runs, 0, caret.start), { text, marks: clean }, ...cutRuns(runs, caret.end)], caret.start + text.length,
+      undefined,
+      { isOutside: !Object.keys(clean).length });
   }
 
-  function redrawKeepingFocus(row) {
-    const caret = active?.row === row ? active.input.selectionStart : null;
-    active = active?.row === row ? null : active;
-    drawAgain(row);
-    if (caret !== null) {
-      startEdit(row, caret);
-    }
-  }
-
-  // ---------------- typing in a row ----------------
-  function fitHeight(input) {
-    input.style.height = "auto";
-    input.style.height = `${input.scrollHeight}px`;
-  }
-
-  function startEdit(row, caret = 0, caretEnd = caret) {
-    if (row.kind === "divider") {
-      stopEdit();
-      setCurrent(row);
+  function onInput(row) {
+    remember(`type${row.id}`);
+    isTyped = true;
+    if (row.kind === "code") {
+      setFields(row, { value: codeText(row) });
+      clearTimeout(colourTimer);
+      colourTimer = setTimeout(() => recolour(row), COLOUR_MS);
+      changed();
       return;
     }
-    if (GRID_KINDS.includes(row.kind)) {
-      stopEdit();
-      setCurrent(row);
-      row.element.scrollIntoView({ block: "nearest" });
+    const caret = readCaret(row.words) || { start: 0, end: 0 };
+    const runs = readRuns(row.words);
+    const before = textOfRuns(cutRuns(runs, 0, caret.start));
+    if (tryShortcut(row, runs, before, caret)) {
       return;
     }
-    stopEdit();
-    setCurrent(row);
-    const input = make("textarea", { rows: 1, class: `row-input as-${row.kind} ${row.kind === "heading" ? `level-${row.level}` : ""}`,
-      "aria-label": "Текст блока", spellcheck: "true",
-      placeholder: row.kind === "paragraph" ? "Пишите или нажмите / для меню" : "" });
-    input.value = row.value;
-    const parts = [input];
-    if (row.kind === "item") {
-      const mark = row.checked === null ? make("span", { class: /\d/.test(row.marker) ? "number" : "bullet",
-        text: /\d/.test(row.marker) ? row.marker : "" })
-        : make("label", { class: "tick" }, make("input", { type: "checkbox", checked: row.checked,
-          onchange: event => changeRow(row, { checked: event.target.checked }) }));
-      const holder = make("div", { class: "item" }, mark, input);
-      holder.style.marginInlineStart = `${Math.min(row.indent.length, 24) * 0.75}em`;
-      parts.splice(0, 1, holder);
-    } else if (row.kind === "code" && !row.isIndented) {
-      parts.unshift(make("input", { class: "language", value: row.info, placeholder: "язык", "aria-label": "Язык кода",
-        oninput: event => changeRow(row, { info: event.target.value.trim() }) }));
-    } else if (row.kind === "callout") {
-      const tone = make("select", { "aria-label": "Вид выноски", onchange: event => changeRow(row, { tone: event.target.value }) },
-        Object.entries(TONES).map(([value, label]) => make("option", { value, text: label })));
-      tone.value = Object.hasOwn(TONES, row.tone) ? row.tone : "note";
-      parts.unshift(tone);
+    writeWords(row, runs);
+    row.words.classList.toggle("is-empty", !row.value.trim());
+    if (CLOSING.test(before) && signatureOf(valueRuns(row.value)) !== signatureOf(runs)) {
+      const left = runsLength(runs) - caret.start;
+      fillWords(row, view);
+      focusRow(row, Math.max(0, lengthOfRow(row) - left), undefined, { isOutside: true });
     }
-    const place = row.element.querySelector(".row-content");
-    place.replaceChildren(...parts);
-    active = { row, input, isTyped: false };
-    input.addEventListener("input", () => onType(row, input));
-    input.addEventListener("keydown", event => onKey(event, row, input));
-    input.addEventListener("paste", event => onPaste(event, row, input));
-    fitHeight(input);
-    input.focus({ preventScroll: true });
-    input.setSelectionRange(caret, caretEnd);
-    row.element.scrollIntoView({ block: "nearest" });
+    changed();
+    options.onTyped(row, before, caret.start);
   }
 
-  // Leaving a block: what was typed is read as Markdown again, so pasted text becomes headings, lists and tables.
-  function stopEdit() {
-    if (!active) {
-      return;
+  function tryShortcut(row, runs, before, caret) {
+    const isPlainItem = row.kind === "item" && row.checked === null;
+    if (row.kind !== "paragraph" && !isPlainItem) {
+      return false;
     }
-    const { row, isTyped } = active;
-    active = null;
-    closeSlash();
-    if (isTyped && TEXT_KINDS.includes(row.kind)) {
-      const parsed = parseBlocks(rawOf(row));
-      const visible = parsed.filter(block => block.kind !== "blank");
-      const isSame = visible.length <= 1 && (!visible.length || visible[0].kind === row.kind
-        || (row.kind === "paragraph" && visible[0].kind === "code" && visible[0].indented));
-      if (!isSame) {
-        const added = parsed.map(makeRow);
-        added.forEach((entry, index) => {
-          entry.next = added[index + 1] || null;
-        });
-        added[0].isNew = true;
-        added[added.length - 1].isNew = true;
-        rows.splice(rows.indexOf(row), 1, ...added);
-        const nodes = added.filter(entry => entry.kind !== "blank").map(drawRow);
-        row.element.replaceWith(...nodes);
-        setCurrent(added.filter(entry => entry.kind !== "blank").pop());
+    for (const [rule, makeFields] of SHORTCUTS) {
+      const match = before.match(rule);
+      const fields = match && makeFields(match);
+      if (match && (!isPlainItem || (fields.kind === "item" && fields.checked !== null))) {
+        // The step back gives the typed letters, not the block before them.
+        writeWords(row, runs);
+        lastStep = { name: "", at: 0 };
+        remember();
+        writeWords(row, cutRuns(runs, caret.start));
+        const next = turn(row, fields);
+        focusRow(next, 0);
         changed();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function recolour(row) {
+    if (row.kind !== "code" || !row.words?.isConnected) {
+      return;
+    }
+    const caret = active === row && document.activeElement === row.words ? readCaret(row.words) : null;
+    fillWords(row, view);
+    if (caret) {
+      setCaret(row.words, caret.start, caret.end);
+    }
+  }
+
+  // Leaving a block: what was typed is read as Markdown again, so "1. слово" in the middle of a text becomes a list.
+  function settle(row) {
+    if (!isTyped || !rows.includes(row)) {
+      return;
+    }
+    isTyped = false;
+    if (!isText(row) || !row.value.trim()) {
+      return;
+    }
+    const parsed = parseBlocks(rawOf(row)).filter(block => block.kind !== "blank");
+    if (parsed.length === 1 && (parsed[0].kind === row.kind || row.indent)) {
+      if (signatureOf(valueRuns(row.value)) !== signatureOf(readRuns(row.words)) || /https?:/.test(row.value)) {
+        fillWords(row, view);
+      }
+      return;
+    }
+    const added = parsed.map(block => ({ ...makeRow(block), isNew: true }));
+    rows.splice(rows.indexOf(row), 1, ...added);
+    arrange();
+    changed();
+  }
+
+  // ---------------- Enter, Backspace, Delete ----------------
+  function leaveBlock(row, after) {
+    const added = newRow({ kind: "paragraph" }, after);
+    insertAfter(row, added);
+    arrange();
+    focusRow(added, 0);
+    changed();
+  }
+
+  function breakLine(row, caret, runs) {
+    if (row.kind === "heading" || isToggle(row)) {
+      return;
+    }
+    remember();
+    setRuns(row, [...cutRuns(runs, 0, caret.start), { lineBreak: LINE_BREAK, marks: {} }, ...cutRuns(runs, caret.end)], caret.start + 1);
+  }
+
+  function splitRow(row) {
+    const caret = readCaret(row.words);
+    const runs = runsOf(row);
+    const length = runsLength(runs);
+    if (row.kind === "code") {
+      remember();
+      const text = textOfRuns(runs);
+      const lead = text.slice(0, caret.start).split("\n").pop().match(/^\s*/)[0];
+      setRuns(row, [{ text: `${text.slice(0, caret.start)}\n${lead}${text.slice(caret.end)}`, marks: {} }], caret.start + 1 + lead.length);
+      return;
+    }
+    const isEnd = caret.end === length;
+    if (["quote", "callout"].includes(row.kind)) {
+      const last = runs[runs.length - 1];
+      if (isEnd && (!length || last?.lineBreak)) {
+        remember();
+        writeWords(row, runs.slice(0, -1));
+        fillWords(row, view);
+        leaveBlock(row, "");
         return;
       }
-    }
-    drawAgain(row);
-  }
-
-  function onType(row, input) {
-    if (!active.isTyped) {
-      remember();
-      active.isTyped = true;
-    }
-    const caret = input.selectionStart;
-    const shortcut = row.kind === "paragraph" && SHORTCUTS.map(([rule, makeFields]) =>
-      [input.value.slice(0, caret).match(rule), makeFields]).find(([match]) => match);
-    if (shortcut) {
-      changeRow(row, { ...shortcut[1](shortcut[0]), value: input.value.slice(caret) });
-      redrawWithCaret(row, 0);
+      breakLine(row, caret, runs);
       return;
     }
-    changeRow(row, { value: input.value });
-    fitHeight(input);
-    if (TEXT_KINDS.includes(row.kind) && input.value.slice(caret - 2, caret) === "[[") {
-      choosePage(row, caret - 2, caret);
-      return;
-    }
-    const typed = TEXT_KINDS.includes(row.kind) && input.value.slice(0, caret).match(/(?:^|\s)\/([\p{L}\d]*)$/u);
-    if (typed) {
-      openSlash(row, input, caret - typed[1].length - 1, typed[1]);
-    } else {
-      closeSlash();
-    }
-  }
-
-  function redrawWithCaret(row, caret) {
-    active = null;
-    drawAgain(row);
-    startEdit(row, caret);
-  }
-
-  function splitRow(row, input) {
-    const before = input.value.slice(0, input.selectionStart);
-    const after = input.value.slice(input.selectionEnd);
-    remember();
-    if (row.kind === "item" && !input.value.trim()) {
-      changeRow(row, { kind: "paragraph", value: "" });
-      redrawWithCaret(row, 0);
-      return;
-    }
-    const added = row.kind === "item" ? newRow({ kind: "item", indent: row.indent, marker: nextMarker(row.marker),
-      checked: row.checked === null ? null : false }, after)
-      : newRow({ kind: "paragraph" }, after);
-    if (before !== row.value) {
-      changeRow(row, { value: before });
-    }
-    insertAfter(row, added);
-    active.isTyped = false;
-    startEdit(added, 0);
-  }
-
-  function joinWithPrevious(row, input) {
-    if (row.kind !== "paragraph") {
-      remember();
-      changeRow(row, { kind: "paragraph", value: input.value });
-      redrawWithCaret(row, 0);
-      return;
-    }
-    const shown = shownRows();
-    const previous = shown[shown.indexOf(row) - 1];
-    if (!previous) {
-      return;
-    }
-    if (!TEXT_KINDS.includes(previous.kind)) {
-      if (!input.value) {
-        remember();
-        removeRow(row);
-      }
-      setCurrent(previous);
-      return;
-    }
-    remember();
-    const caret = previous.value.length;
-    if (input.value) {
-      changeRow(previous, { value: previous.value + input.value });
-    }
-    removeRow(row);
-    redrawWithCaret(previous, caret);
-  }
-
-  function onKey(event, row, input) {
-    if (event.isComposing) {
-      return;
-    }
-    if (slash && slash.onKey(event)) {
-      return;
-    }
-    const isText = TEXT_KINDS.includes(row.kind);
-    const isAtStart = input.selectionStart === 0 && input.selectionEnd === 0;
-    if ((event.ctrlKey || event.metaKey) && event.code === "KeyZ" && !event.shiftKey && !active.isTyped) {
-      event.preventDefault();
-      undo();
-    } else if (event.key === "Enter" && !event.shiftKey && ["paragraph", "heading", "item"].includes(row.kind)) {
-      event.preventDefault();
-      splitRow(row, input);
-    } else if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
-      event.preventDefault();
-      addBelow(row);
-    } else if (event.key === "Backspace" && isAtStart && isText) {
-      event.preventDefault();
-      joinWithPrevious(row, input);
-    } else if (event.key === "Tab" && row.kind === "item") {
-      event.preventDefault();
-      indentRow(row, event.shiftKey ? -1 : 1);
-    } else if (event.key === "Tab" && row.kind === "code" && !event.shiftKey) {
-      event.preventDefault();
-      input.setRangeText("  ", input.selectionStart, input.selectionEnd, "end");
-      onType(row, input);
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      stopEdit();
-    } else if (event.altKey && ["ArrowUp", "ArrowDown"].includes(event.key)) {
-      event.preventDefault();
-      const caret = input.selectionStart;
-      step(row, event.key === "ArrowUp" ? -1 : 1);
-      startEdit(row, caret);
-    } else if (["ArrowUp", "ArrowDown"].includes(event.key) && !event.shiftKey) {
-      moveCaret(event, row, input);
-    }
-  }
-
-  function moveCaret(event, row, input) {
-    const isUp = event.key === "ArrowUp";
-    const rest = isUp ? input.value.slice(0, input.selectionStart) : input.value.slice(input.selectionEnd);
-    const target = shownRows()[shownRows().indexOf(row) + (isUp ? -1 : 1)];
-    const isOneLine = input.scrollHeight < Number.parseFloat(getComputedStyle(input).lineHeight) * 1.9;
-    if (target && !rest.includes("\n") && (isOneLine || !rest)) {
-      event.preventDefault();
-      startEdit(target, isUp ? (target.value || "").length : 0);
-    }
-  }
-
-  function addBelow(row) {
-    remember();
-    const added = newRow({ kind: "paragraph" });
-    stopEdit();
-    insertAfter(row && rows.includes(row) ? row : current, added);
-    startEdit(added, 0);
-  }
-
-  // ---------------- "/" menu ----------------
-  function closeSlash() {
-    slash?.menu.remove();
-    slash = null;
-  }
-
-  function openSlash(row, input, start, typed) {
-    const words = typed.toLowerCase();
-    const entries = BLOCK_MENU.filter(entry => entry.words.split(" ").some(word => word.startsWith(words))
-      || entry.label.toLowerCase().startsWith(words));
-    closeSlash();
-    if (!entries.length) {
-      return;
-    }
-    let chosen = 0;
-    const pick = entry => {
-      closeSlash();
-      const value = input.value.slice(0, start) + input.value.slice(input.selectionStart);
-      changeRow(row, { value });
-      applyEntry(row, entry, start);
-    };
-    const menu = make("div", { class: "menu slash", role: "listbox", "aria-label": "Вид блока" },
-      entries.map(entry => make("button", { type: "button", role: "option",
-      data: { block: entry.id }, onpointerdown: event => event.preventDefault(), onclick: () => pick(entry) },
-        make("span", { text: entry.label }))));
-    const mark = () => [...menu.children].forEach((item, index) => {
-      item.classList.toggle("is-chosen", index === chosen);
-      if (index === chosen) {
-        item.scrollIntoView({ block: "nearest" });
-      }
-    });
-    document.body.append(menu);
-    placeNear(menu, input);
-    slash = { menu, onKey: event => {
-      const direction = { ArrowDown: 1, ArrowUp: -1 }[event.key];
-      if (direction) {
-        chosen = (chosen + direction + entries.length) % entries.length;
-        mark();
-      } else if (event.key === "Enter" || event.key === "Tab") {
-        pick(entries[chosen]);
-      } else if (event.key === "Escape") {
-        closeSlash();
+    if (row.kind === "item" && !length) {
+      if (row.indent) {
+        indent([row], -1);
       } else {
-        return false;
+        remember();
+        focusRow(turn(row, { kind: "paragraph" }), 0);
+        changed();
       }
-      event.preventDefault();
-      return true;
-    } };
-    mark();
+      return;
+    }
+    remember();
+    const after = writeRuns(cutRuns(runs, caret.end)).replace(/^[ \t]+/, "");
+    const isStart = caret.start === 0 && caret.end === 0 && length > 0;
+    const sameKind = row.kind === "item" ? { kind: "item", indent: row.indent, marker: row.marker, gap: row.gap,
+      checked: row.checked === null ? null : false } : { kind: "paragraph", indent: row.indent || "" };
+    if (isStart && !isToggle(row)) {
+      const added = newRow(sameKind);
+      rows.splice(rows.indexOf(row), 0, added);
+      arrange();
+      focusRow(row, 0);
+      changed();
+      return;
+    }
+    if (caret.start !== length) {
+      writeWords(row, cutRuns(runs, 0, caret.start));
+      fillWords(row, view);
+    }
+    if (isToggle(row) && view.isOpen(row)) {
+      const added = newRow({ kind: "paragraph" }, after);
+      rows.splice(rows.indexOf(row) + 1, 0, added);
+      arrange();
+      focusRow(added, 0);
+    } else if (isToggle(row)) {
+      const added = newRow({ kind: "open", name: "toggle", level: row.level }, after);
+      insertAfter(row, added, newRow({ kind: "close" }));
+      arrange();
+      focusRow(added, 0);
+    } else {
+      const added = newRow({ ...sameKind, ...(row.kind === "item" ? { marker: nextMarker(row.marker) } : {}) }, after);
+      if (row.attributes?.color && row.kind !== "heading") {
+        added.attributes = { color: row.attributes.color };
+      }
+      rows.splice(rows.indexOf(row) + 1, 0, added);
+      arrange();
+      focusRow(added, 0);
+    }
+    changed();
   }
 
-  function applyEntry(row, entry, caret) {
-    if (entry.insert === "page") {
-      choosePage(row, caret, caret);
-    } else if (entry.insert === "item") {
-      insertText(row, caret, caret, "B-");
-      toast("Допишите номер записи, например B-12");
-    } else if (entry.insert === "image") {
-      chooseImage(row, caret);
-    } else if (entry.grid || ["divider", "code"].includes(entry.fields.kind)) {
-      const added = entry.grid ? gridRow(entry.grid) : newRow(entry.fields);
-      const isEmpty = TEXT_KINDS.includes(row.kind) && !row.value.trim();
-      if (active) {
-        active.isTyped = false;
+  function joinBack(row) {
+    if (row.kind === "item" && row.indent) {
+      indent([row], -1);
+      return;
+    }
+    if (row.kind !== "paragraph" || row.indent) {
+      if (row.kind === "code" && row.value) {
+        return;
       }
-      stopEdit();
-      insertAfter(row, added);
-      if (isEmpty) {
-        rows.splice(rows.indexOf(row), 1);
-        row.element.remove();
+      remember();
+      focusRow(turn(row, { kind: "paragraph" }), 0);
+      changed();
+      return;
+    }
+    const siblings = siblingsOf(row);
+    const above = siblings[siblings.indexOf(row) - 1];
+    const parent = parentOf(rows, rows.indexOf(row));
+    const previous = above && neighbour(row, -1);
+    if (!above) {
+      if (isToggle(parent)) {
+        indent([row], -1);
+      } else if (!row.value.trim() && siblings.length > 1) {
+        remember();
+        const next = siblings[1];
+        removeRows([row]);
+        focusRow(next, 0);
+        changed();
       }
-      if (entry.fields?.kind === "divider") {
-        const after = newRow({ kind: "paragraph" });
-        insertAfter(added, after);
-        startEdit(after, 0);
+      return;
+    }
+    remember();
+    if (isText(previous) || isToggle(previous)) {
+      const runs = runsOf(previous);
+      const length = runsLength(runs);
+      const joined = [...runs, ...runsOf(row)];
+      removeRows([row]);
+      setRuns(previous, joined, length);
+      return;
+    }
+    if (above.kind === "divider") {
+      removeRows([above]);
+      focusRow(row, 0);
+    } else if (!row.value.trim()) {
+      removeRows([row]);
+      focusEnd(previous || above);
+    } else {
+      focusRow(above);
+      return;
+    }
+    changed();
+  }
+
+  function joinNext(row) {
+    const next = neighbour(row, 1);
+    if (!next || next.element.parentElement !== row.element.parentElement || !["paragraph", "heading", "item", "quote"]
+      .includes(next.kind)) {
+      return;
+    }
+    remember();
+    const runs = runsOf(row);
+    const joined = [...runs, ...(next.words ? runsOf(next) : [])];
+    if (next.words) {
+      removeRows([next]);
+      setRuns(row, joined, runsLength(runs));
+    }
+  }
+
+  // ---------------- events ----------------
+  const isGridPlace = target => !!target.closest?.(".table-box, .widget-edit, .picture-tools, input, select, textarea");
+
+  root.addEventListener("focusin", event => {
+    const row = rowOf(event.target);
+    if (!row || event.target !== row.words) {
+      return;
+    }
+    if (isText(row) && !row.isChecked && !isFaithful(row.value)) {
+      // Odd marks that would be written back in another way: the block is changed as text, letter for letter.
+      row.words.blur();
+      options.editRaw(row);
+      return;
+    }
+    row.isChecked = true;
+    active = row;
+    pending = null;
+    row.element.classList.add("is-active");
+    options.onFocus(row);
+  });
+  root.addEventListener("focusout", event => {
+    const row = rowOf(event.target);
+    row?.element.classList.remove("is-active");
+    if (row && event.target === row.words && document.hasFocus()) {
+      setTimeout(() => {
+        if (document.activeElement !== row.words) {
+          settle(row);
+        }
+      });
+    }
+  });
+  root.addEventListener("input", event => {
+    const row = rowOf(event.target);
+    if (row && event.target === row.words && !event.isComposing) {
+      onInput(row);
+    }
+  });
+  root.addEventListener("compositionend", event => {
+    const row = rowOf(event.target);
+    if (row && event.target === row.words) {
+      onInput(row);
+    }
+  });
+  const MARK_INPUTS = { formatBold: "strong", formatItalic: "em", formatUnderline: "underline", formatStrikeThrough: "strike" };
+  root.addEventListener("beforeinput", event => {
+    const row = rowOf(event.target);
+    if (!row || event.target !== row.words || event.isComposing) {
+      return;
+    }
+    const type = event.inputType;
+    if (type === "historyUndo" || type === "historyRedo") {
+      event.preventDefault();
+      travel(...(type === "historyUndo" ? [undoSteps, redoSteps] : [redoSteps, undoSteps]));
+    } else if (type === "insertParagraph" || (type === "insertLineBreak" && row.kind === "code")) {
+      event.preventDefault();
+      splitRow(row);
+    } else if (type === "insertLineBreak") {
+      event.preventDefault();
+      breakLine(row, readCaret(row.words), runsOf(row));
+    } else if (MARK_INPUTS[type]) {
+      event.preventDefault();
+      mark(MARK_INPUTS[type]);
+    } else if (type === "insertText" && pending && event.data) {
+      event.preventDefault();
+      typeMarked(row, event.data);
+    } else if (/^delete/.test(type)) {
+      const caret = readCaret(row.words);
+      const isAtEdge = caret && caret.start === caret.end && (/Backward$/.test(type) ? caret.start === 0 : /Forward$/.test(type)
+        && caret.start === lengthOfRow(row));
+      if (isAtEdge) {
+        event.preventDefault();
+        (/Backward$/.test(type) ? joinBack : joinNext)(row);
+      }
+    }
+  });
+
+  root.addEventListener("keydown", event => {
+    const row = rowOf(event.target);
+    if (event.isComposing || event.defaultPrevented || isGridPlace(event.target) || editor.keyHandlers.some(handle => handle(event, row))) {
+      return;
+    }
+    if (!row || event.target !== row.words) {
+      return;
+    }
+    const isCommand = event.ctrlKey || event.metaKey;
+    if (event.key === "Tab") {
+      event.preventDefault();
+      if (row.kind === "code") {
+        if (!event.shiftKey) {
+          const caret = readCaret(row.words);
+          replaceRange(row, caret.start, caret.end, "  ");
+        }
       } else {
-        startEdit(added, 0);
+        indent([row], event.shiftKey ? -1 : 1);
       }
-    } else {
-      changeRow(row, { ...entry.fields, value: row.value });
-      redrawWithCaret(row, Math.min(caret, row.value.length));
-    }
-  }
-
-  // ---------------- links and pictures ----------------
-  function insertText(row, start, end, text) {
-    const value = row.value.slice(0, start) + text + row.value.slice(end);
-    changeRow(row, { value });
-    redrawWithCaret(row, start + text.length);
-  }
-
-  async function choosePage(row, start, end) {
-    if (active) {
-      active = null;
-    }
-    drawAgain(row);
-    const page = await options.pickPage();
-    if (page) {
-      context.links[page.path.toLowerCase()] = { path: page.path, title: page.title };
-      insertText(row, start, end, `[[${page.path}|${page.title.replace(/[[\]|]/g, " ")}]]`);
-    } else {
-      startEdit(row, end);
-    }
-  }
-
-  async function addImage(row, caret, file) {
-    toast("Загружаю картинку…");
-    try {
-      insertText(row, caret, caret, await options.saveImage(file, context));
-    } catch (error) {
-      toast(error.message);
-    }
-  }
-
-  function chooseImage(row, caret) {
-    const input = make("input", { type: "file", accept: "image/png,image/jpeg,image/webp", hidden: true });
-    input.addEventListener("change", () => {
-      input.remove();
-      if (input.files[0]) {
-        addImage(row, caret, input.files[0]);
-      }
-    });
-    document.body.append(input);
-    input.click();
-  }
-
-  function onPaste(event, row, input) {
-    const file = [...event.clipboardData.files].find(entry => entry.type.startsWith("image/"));
-    if (file && TEXT_KINDS.includes(row.kind)) {
+    } else if (event.key === "Enter" && isCommand) {
       event.preventDefault();
-      addImage(row, input.selectionStart, file);
+      if (row.kind === "item" && row.checked !== null) {
+        view.tick(row, !row.checked);
+        row.element.querySelector("input").checked = row.checked;
+      } else if (isToggle(row)) {
+        view.toggle(row);
+      } else if (row.kind === "code") {
+        remember();
+        leaveBlock(row, "");
+      }
+    } else if (["ArrowUp", "ArrowDown"].includes(event.key) && !event.shiftKey && !event.altKey && !isCommand) {
+      walk(event, row, event.key === "ArrowUp" ? -1 : 1);
+    } else if (["ArrowLeft", "ArrowRight"].includes(event.key) && !event.shiftKey && !event.altKey && !isCommand) {
+      const caret = readCaret(row.words);
+      const isLeft = event.key === "ArrowLeft";
+      const target = caret && caret.start === caret.end && caret.start === (isLeft ? 0 : lengthOfRow(row))
+        && neighbour(row, isLeft ? -1 : 1);
+      if (target) {
+        event.preventDefault();
+        (isLeft ? focusEnd : focusRow)(target);
+      }
     }
-  }
-
-  // ---------------- handle: menu and dragging ----------------
-  function openRowMenu(row, anchor) {
-    stopEdit();
-    setCurrent(row);
-    const kinds = TEXT_KINDS.includes(row.kind) ? BLOCK_MENU.filter(entry => entry.fields
-      && !["divider", "code"].includes(entry.fields.kind)) : [];
-    openMenu(anchor, [
-      { label: "Добавить блок ниже", icon: "plus", run: () => addBelow(row) },
-      { label: "Выше", icon: "up", run: () => step(row, -1) },
-      { label: "Ниже", icon: "down", run: () => step(row, 1) },
-      { label: "Копия", icon: "copy", run: () => {
-        remember();
-        const { element, ...rest } = row;
-        insertAfter(row, { ...rest, id: ++rowNumber, isNew: true, next: null });
-      } },
-      { label: "Удалить", icon: "trash", danger: true, role: "delete-block", run: () => {
-        remember();
-        removeRow(row);
-        toast("Блок удалён", { label: "Вернуть", run: undo });
-      } },
-      ...kinds.map(entry => ({ label: entry.label, run: () => {
-        remember();
-        changeRow(row, { ...entry.fields, value: row.value });
-        drawAgain(row);
-      } })),
-    ], { label: "Блок" });
-  }
-
-  function makeDraggable(handle, row) {
-    handle.addEventListener("pointerdown", start => {
-      let target = null;
-      let isAfter = false;
-      let isMoving = false;
-      const clear = () => list.querySelectorAll(".drop-before, .drop-after").forEach(entry =>
-        entry.classList.remove("drop-before", "drop-after"));
-      const move = event => {
-        if (!isMoving && Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) < DRAG_START_PX) {
-          return;
-        }
-        if (!isMoving) {
-          stopEdit();
-          isMoving = true;
-          row.element.classList.add("is-dragged");
-        }
-        clear();
-        const over = document.elementFromPoint(list.getBoundingClientRect().left + 60, event.clientY)?.closest(".editor-row");
-        target = over ? rows.find(entry => String(entry.id) === over.dataset.row) : null;
-        if (target) {
-          const area = over.getBoundingClientRect();
-          isAfter = event.clientY > area.top + area.height / 2;
-          over.classList.add(isAfter ? "drop-after" : "drop-before");
-        }
-      };
-      const stop = () => {
-        document.removeEventListener("pointermove", move);
-        document.removeEventListener("pointerup", stop);
-        document.removeEventListener("pointercancel", stop);
-        clear();
-        row.element.classList.remove("is-dragged");
-        if (isMoving) {
-          document.addEventListener("click", event => event.stopPropagation(), { capture: true, once: true });
-          setTimeout(() => {
-            if (target) {
-              moveRow(row, target, isAfter);
-            }
-          });
-        }
-      };
-      document.addEventListener("pointermove", move);
-      document.addEventListener("pointerup", stop);
-      document.addEventListener("pointercancel", stop);
-    });
-  }
-
-  // ---------------- toolbar ----------------
-  const keepFocus = { onpointerdown: event => event.preventDefault() };
-  const withRow = work => () => {
-    if (current && rows.includes(current)) {
-      work(current);
-    } else {
-      toast("Сначала нажмите на блок");
+  });
+  root.addEventListener("click", event => {
+    const link = event.target.closest("a");
+    if (link && root.contains(link)) {
+      options.openLink(link, event);
     }
-  };
-  const kindButton = button("Вид", withRow(row => openRowMenu(row, kindButton)), { class: "quiet small" });
-  const tools = make("div", { class: "editor-tools" },
-    button("Блок", () => addBelow(current), { class: "quiet small", icon: "plus", data: { role: "add-block" }, ...keepFocus }), kindButton,
-    iconButton("up", "Блок выше", withRow(row => step(row, -1)), keepFocus),
-      iconButton("down", "Блок ниже", withRow(row => step(row, 1)), keepFocus),
-    iconButton("chevron", "Отступ меньше", withRow(row => indentRow(row, -1)), { class: "is-back", ...keepFocus }),
-    iconButton("chevron", "Отступ больше", withRow(row => indentRow(row, 1)), keepFocus),
-    iconButton("undo", "Отменить", undo, { ...keepFocus, data: { role: "undo" } }));
+  });
 
-  drawAll();
-  const element = make("div", { class: "editor" }, tools, list, button("Добавить блок", () => {
-    setCurrent(shownRows().pop());
-    addBelow(current);
-  }, { class: "quiet add-last", icon: "plus" }));
-  return {
-    element,
+  drawFirst().then(() => options.onReady?.());
+  return Object.assign(editor, {
+    view, isText, isToggle, rowOf, shownRows, groupOf, siblingsOf, lengthOfRow, runsOf, neighbour, focusRow, focusEnd, redraw, arrange,
+      remember,
+    changed, turn, indent, insertAfter, removeRows, takeOut, markTouched, replaceRange, setRuns, mark, setText,
+    undo: () => travel(undoSteps, redoSteps), redo: () => travel(redoSteps, undoSteps),
     readText: () => joinRows(rows),
-    finish: stopEdit,
-    focusLine(line) {
-      const shown = shownRows();
-      const row = shown.filter(entry => entry.block && entry.block.line <= line).pop() || shown[0];
-      row.element.scrollIntoView({ block: "center" });
+    allRows: () => rows,
+    activeRow: () => (active && rows.includes(active) ? active : null),
+    caret: () => (active?.words ? readCaret(active.words) : null),
+    parentOf: row => parentOf(rows, rows.indexOf(row)),
+    // Words of the open block that are not read yet (a letter was typed a moment ago) are always in the rows: onInput reads at once.
+    settle: () => active && settle(active),
+    setRaw(row, text) {
+      remember();
+      const added = parseBlocks(text.replace(/\r\n/g, "\n")).filter(block => block.kind !== "blank")
+        .map(block => ({ ...makeRow(block), isNew: true }));
+      rows.splice(rows.indexOf(row), 1, ...added);
+      arrange();
+      changed();
+      return added;
     },
-  };
-}
-
-// Raw Markdown in one field. An untouched field gives the text back byte for byte.
-export function createRawEditor({ text, onChange }) {
-  const area = make("textarea", { class: "raw", "aria-label": "Текст Markdown", spellcheck: "false" });
-  area.value = text;
-  const shown = area.value;
-  area.addEventListener("input", onChange);
-  return { element: make("div", { class: "editor" }, area), readText: () => (area.value === shown ? text : area.value), finish: () => {},
-    focusLine(line) {
-    const at = splitLines(shown).slice(0, line - 1).map(bare).join("\n").length;
-    area.setSelectionRange(at, at);
-  } };
+    markdownOf: list => joinRows(list.map(entry => ({ ...entry }))),
+    addBelow(row, ...added) {
+      remember();
+      insertAfter(row, ...(added.length ? added : [newRow({ kind: "paragraph" })]));
+      arrange();
+      changed();
+    },
+    addMarkdown(row, markdown) {
+      const added = rowsOf(markdown);
+      editor.addBelow(row, ...added);
+      return added;
+    },
+    redrawAll() {
+      rows.forEach(entry => entry.element && fillBlock(entry, view));
+      layout();
+    },
+    redrawKinds(names) {
+      rows.filter(row => row.kind === "widget" && names.includes(row.name) && row.element).forEach(redraw);
+    },
+    isGridRow: isGrid, writeFields, isNumbered,
+  });
 }

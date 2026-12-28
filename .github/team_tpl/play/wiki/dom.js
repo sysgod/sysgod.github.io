@@ -24,6 +24,52 @@ const ICONS = {
   table: "M4 5h16v14H4zM4 10h16M10 10v9",
   link: "M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1",
   image: "M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15 9h.01",
+  text: "M5 6h14M12 6v13M9 19h6",
+  h1: "M4 6v12M12 6v12M4 12h8M16 10l3-2v10",
+  h2: "M3 6v12M11 6v12M3 12h8M15 10a2.500 2.500 0 1 1 4 2l-4 6h5",
+  h3: "M3 6v12M11 6v12M3 12h8M15 8h5l-3 4a3 3 0 1 1-2 5",
+  list: "M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01",
+  number: "M10 6h10M10 12h10M10 18h10M4 5l1.500-1v5M4 14h2.500L4 18h3",
+  quote: "M6 5v14M10 8h9M10 12h9M10 16h6",
+  bulb: "M9 18h6M10 21h4M8 14a6 6 0 1 1 8 0c-1 1-1 2-1 4H9c0-2 0-3-1-4z",
+  minus: "M4 12h16",
+  video: "M4 6h11v12H4zM15 11l5-3v8l-5-3",
+  audio: "M4 10v4h4l5 4V6L8 10zM16 9a4 4 0 0 1 0 6M18.500 6.500a8 8 0 0 1 0 11",
+  file: "M7 3h7l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM14 3v5h5",
+  bookmark: "M7 4h10v16l-5-4-5 4z",
+  frame: "M4 5h16v14H4zM4 9h16M7 7h.01M10 7h.01",
+  code: "M9 7l-5 5 5 5M15 7l5 5-5 5",
+  flow: "M4 4h6v5H4zM14 15h6v5h-6zM7 9v4h10v2",
+  math: "M18 5H7l6 7-6 7h11",
+  columns: "M4 5h7v14H4zM13 5h7v14h-7z",
+  sync: "M5 12a7 7 0 0 1 12-5l2 2M19 5v4h-4M19 12a7 7 0 0 1-12 5l-2-2M5 19v-4h4",
+  button: "M4 8h16v8H4zM9 12h6",
+  board: "M4 4h16v13H4zM8 21l4-4 4 4M8 8h3v3H8zM14 11h2",
+  person: "M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM4 20c1-4 4-6 8-6s7 2 8 6",
+  calendar: "M4 6h16v14H4zM4 10h16M8 3v5M16 3v5",
+  smile: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM9 10h.01M15 10h.01M8.500 14c1.500 2.500 5.500 2.500 7 0",
+  bell: "M6 17V11a6 6 0 0 1 12 0v6l1.500 1.500h-15zM10 21h4",
+  share: "M12 15V4M8 8l4-4 4 4M5 12v8h14v-8",
+  lock: "M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3",
+  globe: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM4 12h16M12 4c3 3 3 13 0 16M12 4c-3 3-3 13 0 16",
+  bold: "M7 5h6a3.500 3.500 0 0 1 0 7H7zM7 12h7a3.500 3.500 0 0 1 0 7H7z",
+  italic: "M10 5h8M6 19h8M14 5l-4 14",
+  underline: "M7 5v6a5 5 0 0 0 10 0V5M6 20h12",
+  strike: "M5 12h14M16 7c-1-2-7-3-8 0-.5 2 1 3 4 5M8 16c1 3 8 3 8 0",
+  colour: "M6 16l6-12 6 12M8.500 12h7M5 20h14",
+  download: "M12 4v11M8 11l4 4 4-4M5 20h14",
+  eye: "M3 12c4-7 14-7 18 0-4 7-14 7-18 0zM12 9.500a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5z",
+  filter: "M4 6h16l-6 7v6l-4-2v-4z",
+  sort: "M7 5v14M4 16l3 3 3-3M17 19V5M14 8l3-3 3 3",
+  settings: "M4 7h10M18 7h2M4 17h2M10 17h10M14 4.500v5M8 14.500v5",
+  sidebar: "M4 5h16v14H4zM10 5v14",
+  home: "M4 11l8-7 8 7v9h-5v-6H9v6H4z",
+  play: "M8 5l11 7-11 7z",
+  flag: "M6 21V4h11l-2 4 2 4H6",
+  redo: "M15 7l5 5-5 5M20 12H10a5 5 0 0 0 0 10",
+  chart: "M4 20h16M7 16v-4M12 16V7M17 16v-6",
+  form: "M5 4h14v16H5zM8 8h8M8 12h8M8 16h4",
+  keyboard: "M3 7h18v10H3zM7 11h.01M11 11h.01M15 11h.01M8 14h8",
 };
 
 export function icon(name) {
@@ -160,7 +206,9 @@ export function openMenu(anchor, entries, { label = "Меню", className = "" }
       data: entry.role ? { role: entry.role } : {}, onclick: () => {
       close();
       entry.run();
-    } }, entry.icon ? icon(entry.icon) : null, make("span", { text: entry.label }), entry.note ? make("small", { text: entry.note }) : null,
+    } }, entry.icon ? icon(entry.icon) : null, entry.swatch === undefined ? null : make("i", { text: "А",
+      class: `swatch ${/_bg$/.test(entry.swatch) ? `back-${entry.swatch.slice(0, -3)}` : entry.swatch ? `ink-${entry.swatch}` : ""}` }),
+        make("span", { text: entry.label }), entry.note ? make("small", { text: entry.note }) : null,
     entry.isActive ? icon("check") : null));
   }
   (anchor.closest?.("dialog") || document.body).append(menu);
@@ -176,8 +224,10 @@ export function placeNear(box, anchor) {
   const size = box.getBoundingClientRect();
   const margin = 8;
   const left = Math.min(Math.max(margin, target.left), innerWidth - size.width - margin);
-  const isBelow = target.bottom + size.height + margin < innerHeight || target.top < size.height;
-  const top = isBelow ? Math.min(target.bottom + 4, innerHeight - size.height - margin) : target.top - size.height - 4;
+  // The keyboard of a phone covers the lower part of the screen: only the visible part counts.
+  const bottom = visualViewport ? visualViewport.offsetTop + visualViewport.height : innerHeight;
+  const isBelow = target.bottom + size.height + margin < bottom || target.top < size.height;
+  const top = isBelow ? Math.min(target.bottom + 4, bottom - size.height - margin) : target.top - size.height - 4;
   box.style.left = `${Math.max(margin, left)}px`;
   box.style.top = `${Math.max(margin, top)}px`;
 }

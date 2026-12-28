@@ -1,13 +1,12 @@
 // The canvas: camera, painting, pictures, hit tests, minimap. Chosen by test/renderer_bench.mjs (spec BD-01 §4 «Рисование»).
-import { BOARD_RULES, byLayer, isSolid } from "./shared/objects.mjs";
-import { boundsOf, growBounds, hits, holdsPoint, touches, uniteBounds } from "./shared/geometry.mjs";
-import { fillColor, partsOf, THEMES } from "./shared/draw.mjs";
+import { BOARD_RULES, byLayer, isHidden, isSolid } from "./shared/objects.mjs";
+import { boundsOf, centerOf, growBounds, hits, holdsPoint, touches, uniteBounds } from "./shared/geometry.mjs";
+import { FRAME_TITLE_SIZE, fillColor, partsOf, THEMES } from "./shared/draw.mjs";
 import { boundsForDrawing } from "./shared/svg.mjs";
 import { FONT_FAMILY, wrapClamped } from "./shared/text.mjs";
 import { readPicture } from "./api.mjs";
+import { paintParts, SMALLEST_LETTERS } from "./paint.mjs";
 
-const ALIGNMENTS = { start: "left", middle: "center", end: "right" };
-const SMALLEST_LETTERS = 3.2;
 // Every new scale makes the browser cut all letters again, and a pinch has a new scale in each frame. While the scale changes, letters too
 // small to read are left out, and each late frame leaves out larger ones; when the scale stands still, all of them are back.
 // (Ready pictures of the texts were tried: making them costs more than it saves.)
@@ -27,47 +26,19 @@ const PERSON_COLORS = ["#e8590c", "#2f9e44", "#7048e8", "#d6336c", "#0c8599", "#
 export const personColor = name => PERSON_COLORS[[...String(name)].reduce((sum, letter) => sum + letter.charCodeAt(0),
   0) % PERSON_COLORS.length];
 
-// Paints the parts of one object. zoom only decides what is too small to be seen.
-export function paintParts(context, parts, { zoom, pictures, smallest = SMALLEST_LETTERS }) {
-  for (const part of parts) {
-    if (part.path) {
-      if (part.opacity === 0.13 && zoom < 0.35) {
-        continue;
-      }
-      part.shape = part.shape || new Path2D(part.path);
-      context.globalAlpha = part.opacity ?? 1;
-      if (part.fill) {
-        context.fillStyle = part.fill;
-        context.fill(part.shape);
-      }
-      if (part.stroke) {
-        context.strokeStyle = part.stroke;
-        context.lineWidth = Math.max(part.strokeWidth, 0.7 / zoom);
-        context.lineCap = part.round ? "round" : "butt";
-        context.lineJoin = part.round ? "round" : "miter";
-        context.setLineDash(part.dash ? [part.strokeWidth * 3, part.strokeWidth * 2.5] : []);
-        context.stroke(part.shape);
-      }
-    } else if (part.lines) {
-      if (part.size * zoom < smallest) {
-        continue;
-      }
-      context.globalAlpha = part.opacity ?? 1;
-      context.fillStyle = part.color;
-      context.font = `${part.bold ? "600 " : ""}${part.size}px ${FONT_FAMILY}`;
-      context.textAlign = ALIGNMENTS[part.anchor];
-      for (const line of part.lines) {
-        context.fillText(line.text, line.x, line.y);
-      }
-    } else {
-      const image = pictures(part.picture);
-      if (image) {
-        context.globalAlpha = 1;
-        context.drawImage(image, part.x, part.y, part.width, part.height);
-      }
-    }
+// A turned object is painted straight on a turned sheet.
+function turned(context, object, paint) {
+  if (!object.angle) {
+    paint();
+    return;
   }
-  context.globalAlpha = 1;
+  const [x, y] = centerOf(boundsOf(object));
+  context.save();
+  context.translate(x, y);
+  context.rotate(object.angle * Math.PI / 180);
+  context.translate(-x, -y);
+  paint();
+  context.restore();
 }
 
 export class BoardView {
@@ -84,7 +55,8 @@ export class BoardView {
     this.overlays = [];
     this.selection = new Set();
     this.hiddenId = "";
-    this.showsGrid = true;
+    this.grid = "dots";
+    this.showsHidden = false;
     this.isDirty = true;
     this.zoomedAt = -Infinity;
     this.drawnAt = 0;
@@ -241,7 +213,8 @@ export class BoardView {
   // ---------------------------------------------------------------- objects
 
   layers() {
-    this.sorted = this.sorted || [...this.store.objects.values()].filter(object => object.type !== "reply").sort(byLayer);
+    this.sorted = this.sorted || [...this.store.objects.values()]
+      .filter(object => object.type !== "reply" && (this.showsHidden || !isHidden(object, this.store.objects))).sort(byLayer);
     return this.sorted;
   }
 
@@ -250,20 +223,24 @@ export class BoardView {
     const { objects } = this.store;
     const from = object.fromId && objects.get(object.fromId);
     const to = object.toId && objects.get(object.toId);
+    const source = object.source && objects.get(object.source);
     const known = this.drawn.get(object);
     const isCard = object.type === "card" || object.type === "wiki";
-    if (known && known.from === from && known.to === to && (!isCard || known.factsVersion === this.factsVersion)) {
+    // A line with bridges looks at all other lines, so it is counted anew whenever the board changes.
+    const board = object.jumps ? this.sorted : null;
+    if (known && known.from === from && known.to === to && known.source === source && known.board === board
+      && (!isCard || known.factsVersion === this.factsVersion)) {
       return known;
     }
-    const parts = partsOf(object, { objects, theme: this.theme, facts: this.facts });
-    const drawing = { from, to, factsVersion: this.factsVersion, parts, bounds: boundsForDrawing(object, objects) };
+    const parts = this.partsFor(object);
+    const drawing = { from, to, source, board, factsVersion: this.factsVersion, parts, bounds: boundsForDrawing(object, objects) };
     this.drawn.set(object, drawing);
     return drawing;
   }
 
   // The same without memory: for an object that is being typed on right now.
-  partsFor(object) {
-    return partsOf(object, { objects: this.store.objects, theme: this.theme, facts: this.facts });
+  partsFor(object, theme = this.theme) {
+    return partsOf(object, { objects: this.store.objects, theme, facts: this.facts, today: localDay(), hidesAuthors: this.hidesAuthors });
   }
 
   // A comment pin keeps its size on the screen; its tail stays on the place it was put on.
@@ -339,9 +316,7 @@ export class BoardView {
     context.globalAlpha = 1;
     context.fillStyle = theme.board;
     context.fillRect(0, 0, this.width, this.height);
-    if (this.showsGrid) {
-      this.drawDots();
-    }
+    this.drawGrid();
     const area = this.visibleArea;
     const { zoom } = camera;
     const transform = () => context.setTransform(zoom * ratio, 0, 0, zoom * ratio, -camera.x * zoom * ratio, -camera.y * zoom * ratio);
@@ -365,10 +340,11 @@ export class BoardView {
       if (object.type !== "frame" && object.type !== "connector" && object.type !== "pen"
         && Math.max(object.width, object.height) * zoom < PLAIN_BELOW) {
         this.drawPlain(object);
-      } else if (object.id === this.hiddenId) {
-        paintParts(context, parts.filter(part => part.path && !(object.type === "connector")), paint);
       } else {
-        paintParts(context, parts, paint);
+        const isTyped = object.id === this.hiddenId;
+        const shown = isTyped ? parts.filter(part => part.path && object.type !== "connector") : parts;
+        const alpha = (object.opacity ?? 1) * (object.hidden ? 0.35 : 1);
+        turned(context, object, () => paintParts(context, shown, { ...paint, alpha }));
       }
     }
     context.setLineDash([]);
@@ -412,8 +388,12 @@ export class BoardView {
     context.globalAlpha = 1;
   }
 
-  drawDots() {
-    const { context, camera, theme } = this;
+  // Dots, lines or nothing: the choice of the person, kept in this browser.
+  drawGrid() {
+    const { context, camera, theme, grid } = this;
+    if (grid === "none") {
+      return;
+    }
     let step = BOARD_RULES.grid;
     while (step * camera.zoom < DOT_STEP) {
       step *= 2;
@@ -422,11 +402,20 @@ export class BoardView {
     const startX = -((camera.x * camera.zoom) % size + size) % size;
     const startY = -((camera.y * camera.zoom) % size + size) % size;
     context.fillStyle = theme.dot;
+    context.globalAlpha = grid === "lines" ? 0.55 : 1;
     for (let x = startX; x < this.width; x += size) {
+      if (grid === "lines") {
+        context.fillRect(x, 0, 1, this.height);
+        continue;
+      }
       for (let y = startY; y < this.height; y += size) {
         context.fillRect(x - 0.8, y - 0.8, 1.6, 1.6);
       }
     }
+    for (let y = startY; grid === "lines" && y < this.height; y += size) {
+      context.fillRect(0, y, this.width, 1);
+    }
+    context.globalAlpha = 1;
   }
 
   drawTitle(frame) {
@@ -514,28 +503,41 @@ export class BoardView {
     return place;
   }
 
-  async toPicture(area, { type = "image/png" } = {}) {
-    const objects = this.layers().filter(object => object.type !== "comment"
+  // side: the longest side of the picture in pixels. isClear: without the colour of the board behind. isLight: for paper, always light.
+  async toPicture(area, { type = "image/png", side = 0, isClear = false, ids = null, isLight = false } = {}) {
+    const theme = isLight ? THEMES.light : this.theme;
+    const objects = this.layers().filter(object => object.type !== "comment" && (!ids || ids.has(object.id))
       && touches(this.drawingOf(object).bounds || { x: 1e9, y: 1e9, width: 0, height: 0 }, area));
-    await Promise.all(objects.filter(object => object.type === "picture" && !(this.pictures.get(object.file) || {}).image)
+    await Promise.all(objects.filter(object => object.file && ["picture", "link", "embed"].includes(object.type)
+      && !(this.pictures.get(object.file) || {}).image)
       .map(async object => this.pictures.set(object.file, { image: await createImageBitmap(await readPicture(object.file)) })));
-    const scale = Math.min(2, LARGEST_EXPORT / Math.max(area.width, area.height));
+    const longest = Math.max(area.width, area.height);
+    const scale = side ? Math.min(side, LARGEST_EXPORT) / longest : Math.min(2, LARGEST_EXPORT / longest);
     const canvas = document.createElement("canvas");
     canvas.width = Math.ceil(area.width * scale);
     canvas.height = Math.ceil(area.height * scale);
     const context = canvas.getContext("2d");
-    context.fillStyle = this.theme.board;
-    context.fillRect(0, 0, canvas.width, canvas.height);
+    if (!isClear) {
+      context.fillStyle = theme.board;
+      context.fillRect(0, 0, canvas.width, canvas.height);
+    }
     context.setTransform(scale, 0, 0, scale, -area.x * scale, -area.y * scale);
     for (const object of objects) {
-      paintParts(context, this.drawingOf(object).parts, { zoom: 1, pictures: id => this.pictures.get(id).image });
+      turned(context, object, () => paintParts(context, theme === this.theme ? this.drawingOf(object).parts : this.partsFor(object, theme),
+        { zoom: 1, pictures: id => this.pictures.get(id)?.image, alpha: object.opacity ?? 1 }));
       if (object.type === "frame") {
-        context.fillStyle = this.theme.muted;
-        context.font = `600 22px ${FONT_FAMILY}`;
+        context.setLineDash([]);
+        context.fillStyle = theme.muted;
+        context.font = `600 ${FRAME_TITLE_SIZE}px ${FONT_FAMILY}`;
         context.textAlign = "left";
-        context.fillText(wrapClamped(object.text || "", object.width, 22, 1, true)[0], object.x + 2, object.y - 10);
+        context.fillText(wrapClamped(object.text || "", object.width, FRAME_TITLE_SIZE, 1, true)[0], object.x + 2, object.y - 10);
       }
     }
     return new Promise(resolve => canvas.toBlob(resolve, type));
   }
+}
+
+function localDay() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 }

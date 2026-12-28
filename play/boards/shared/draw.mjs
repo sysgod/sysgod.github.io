@@ -1,98 +1,52 @@
 // An object becomes a few simple parts: { path } | { lines } | { picture }. The canvas of the page and the SVG of the server draw the same
 // parts.
-import { PALETTE, votesOf } from "./objects.mjs";
-import { arrowHead, pointAlong, roundedPath, routeConnector, strokePoints } from "./geometry.mjs";
-import { CONNECTOR_TEXT, fitText, labelPlate, LINE_HEIGHT, measureText, wrapClamped, wrapText } from "./text.mjs";
+import { PALETTE, reactionsOf, TYPE_LABEL, votesOf } from "./objects.mjs";
+import { pointAlong, roundedPath, routeConnector, strokePoints } from "./geometry.mjs";
+import { borderOf, fillColor, lettersOn, LIGHT_LETTERS, strongColor, THEMES } from "./colors.mjs";
+import { jumpsOver, labelsOf, lineEnd } from "./lines.mjs";
+import { roundedBox, SHAPE_FORMS } from "./shapes.mjs";
+import { fitText, labelPlate, LINE_HEIGHT, measureText, wrapClamped, wrapText } from "./text.mjs";
+import { WIDGET_DRAWERS } from "./widgets.mjs";
 
-export const THEMES = {
-  light: { board: "#f4f5f7", dot: "#d3d7dd", ink: "#1f2329", muted: "#667080", sheet: "#ffffff", sheetLine: "#cfd4db", card: "#ffffff",
-    accent: "#257de0" },
-  dark: { board: "#17181b", dot: "#2f3238", ink: "#eceef1", muted: "#a0a7b1", sheet: "#1f2125", sheetLine: "#3a3e46", card: "#26292e",
-    accent: "#4c9ff0" },
-};
+export { borderOf, fillColor, lettersOn, strongColor, THEMES };
+
 export const FRAME_TITLE_SIZE = 22;
-const DARK_LETTERS = "#1f2329";
-const LIGHT_LETTERS = "#ffffff";
 const TEXT_MARGIN = 14;
 const PRIORITY_COLOR = { blocker: "#e03131", high: "#e8590c", normal: "#1c7ed6", low: "#868e96" };
 
-export function fillColor(name) {
-  return PALETTE[name] ? PALETTE[name].fill : name;
+const BULLETS = { dot: () => "•  ", number: index => `${index + 1}.  `, check: () => "☐  " };
+
+function bulleted(text, bullets) {
+  const mark = BULLETS[bullets];
+  return mark ? text.split("\n").map((line, index) => (line.trim() ? mark(index) + line : line)).join("\n") : text;
 }
 
-export function strongColor(name, theme) {
-  const isLight = theme === THEMES.light;
-  if (!name || (name === "black" && !isLight) || (name === "white" && isLight)) {
-    return theme.ink;
-  }
-  return PALETTE[name] ? PALETTE[name].strong : name;
-}
+// How the words of an object look. The same fields work for a sticky, a shape and a text.
+const lookOf = object => ({ align: object.align, valign: object.valign, size: object.textSize, bold: object.bold, italic: object.italic,
+  underline: object.underline || !!object.href, strike: object.strike, font: object.font, bullets: object.bullets,
+  highlight: object.highlight });
 
-function lettersOn(color) {
-  const [red, green, blue] = [1, 3, 5].map(start => parseInt(color.slice(start, start + 2), 16));
-  return red * 0.299 + green * 0.587 + blue * 0.114 > 140 ? DARK_LETTERS : LIGHT_LETTERS;
-}
-
-function borderOf(color) {
-  const parts = [1, 3, 5].map(start => Math.round(parseInt(color.slice(start, start + 2), 16) * 0.62));
-  return `#${parts.map(part => part.toString(16).padStart(2, "0")).join("")}`;
-}
-
-function roundedBox(x, y, width, height, radius) {
-  const corner = Math.min(radius, width / 2, height / 2);
-  return `M${x + corner} ${y}h${width - corner * 2}q${corner} 0 ${corner} ${corner}v${height - corner * 2}q0 ${corner} ${-corner} ${corner}`
-    + `h${corner * 2 - width}q${-corner} 0 ${-corner} ${-corner}v${corner * 2 - height}q0 ${-corner} ${corner} ${-corner}z`;
-}
-
-function ellipse(x, y, width, height) {
-  return `M${x} ${y + height / 2}a${width / 2} ${height / 2} 0 1 0 ${width} 0a${width / 2} ${height / 2} 0 1 0 ${-width} 0z`;
-}
-
-function cloud(x, y, width, height) {
-  const at = (shareX, shareY) => `${x + width * shareX} ${y + height * shareY}`;
-  return `M${at(0.22, 0.95)}C${at(-0.06, 0.95)} ${at(-0.06, 0.5)} ${at(0.12, 0.47)}C${at(0.05, 0.12)} ${at(0.33, 0.02)} ${at(0.42, 0.18)}`
-    + `C${at(0.52, -0.07)} ${at(0.86, -0.02)} ${at(0.83, 0.36)}C${at(1.06, 0.4)} ${at(1.05, 0.95)} ${at(0.78, 0.95)}z`;
-}
-
-// The outline and the box in which letters fit, as shares of the size.
-const SHAPE_FORMS = {
-  rectangle: (x, y, width, height) => ({ path: roundedBox(x, y, width, height, 1), inner: [0, 0, 1, 1] }),
-  rounded: (x, y, width, height) => ({ path: roundedBox(x, y, width, height, 18), inner: [0, 0, 1, 1] }),
-  ellipse: (x, y, width, height) => ({ path: ellipse(x, y, width, height), inner: [0.13, 0.13, 0.74, 0.74] }),
-  diamond: (x, y, width, height) => ({
-    path: `M${x + width / 2} ${y}L${x + width} ${y + height / 2}L${x + width / 2} ${y + height}L${x} ${y + height / 2}z`,
-      inner: [0.2, 0.22, 0.6, 0.56],
-  }),
-  triangle: (x, y, width, height) => ({ path: `M${x + width / 2} ${y}L${x + width} ${y + height}L${x} ${y + height}z`,
-    inner: [0.24, 0.48, 0.52, 0.5] }),
-  arrow: (x, y, width, height) => {
-    const head = Math.min(width * 0.4, height * 0.7);
-    return {
-      path: `M${x} ${y + height * 0.2}L${x + width - head} ${y + height * 0.2}L${x + width - head} ${y}L${x + width} ${y + height / 2}`
-        + `L${x + width - head} ${y + height}L${x + width - head} ${y + height * 0.8}L${x} ${y + height * 0.8}z`,
-      inner: [0, 0.2, 1 - head / width / 2, 0.6],
-    };
-  },
-  cylinder: (x, y, width, height) => {
-    const lid = Math.min(height * 0.14, 24);
-    return {
-      path: `M${x} ${y + lid}a${width / 2} ${lid} 0 0 1 ${width} 0v${height - lid * 2}a${width / 2} ${lid} 0 0 1 ${-width} 0z`,
-      extra: `M${x} ${y + lid}a${width / 2} ${lid} 0 0 0 ${width} 0`, inner: [0, 0.24, 1, 0.66],
-    };
-  },
-  cloud: (x, y, width, height) => ({ path: cloud(x, y, width, height), inner: [0.14, 0.26, 0.72, 0.56] }),
-};
-
-function textBlock(text, box, { align = "center", color, size, bold, largest, middle = true }) {
+function textBlock(given, box, { align = "center", valign = "middle", color, size, bold, largest, bullets, highlight, ...style }) {
+  const text = bulleted(given, bullets);
   const fitted = size ? { size, lines: wrapText(text, box.width, size, bold).lines } : fitText(text, box.width, box.height,
     { largest, bold });
   const lineHeight = fitted.size * LINE_HEIGHT;
-  const top = middle ? box.y + (box.height - fitted.lines.length * lineHeight) / 2 : box.y;
+  const free = box.height - fitted.lines.length * lineHeight;
+  const top = box.y + { top: 0, middle: free / 2, bottom: free }[valign];
   const x = { left: box.x, center: box.x + box.width / 2, right: box.x + box.width }[align];
-  return {
+  const block = {
     lines: fitted.lines.map((line, index) => ({ text: line, x, y: top + lineHeight * (index + 0.78) })),
-    size: fitted.size, bold, color, anchor: { left: "start", center: "middle", right: "end" }[align],
+    size: fitted.size, bold, color, anchor: { left: "start", center: "middle", right: "end" }[align], ...style,
   };
+  if (!highlight) {
+    return [block];
+  }
+  const share = { left: 0, center: 0.5, right: 1 }[align];
+  const marks = block.lines.filter(line => line.text.trim()).map(line => {
+    const width = measureText(line.text, fitted.size, bold) + 6;
+    return roundedBox(line.x - width * share - 3 * (1 - share * 2), line.y - fitted.size * 0.92, width, lineHeight, 3);
+  });
+  return [{ path: marks.join(""), fill: fillColor(highlight) }, { ...block, color: lettersOn(fillColor(highlight)) }];
 }
 
 function badges(object) {
@@ -115,23 +69,76 @@ function badges(object) {
   return parts;
 }
 
-function drawSticky(object) {
+// Emoji reactions stand on the lower edge of any object, the way they do in a chat.
+export function reactionBadges(object, theme) {
+  const parts = [];
+  let left = object.x + 6;
+  for (const [emoji, people] of reactionsOf(object).slice(0, 8)) {
+    const count = people.length > 1 ? String(people.length) : "";
+    const width = 30 + (count ? measureText(count, 13, true) + 6 : 0);
+    const top = object.y + object.height - 5;
+    parts.push({ path: roundedBox(left, top, width, 26, 13), fill: theme.card, stroke: theme.sheetLine, strokeWidth: 1.5 });
+    parts.push({ lines: [{ text: emoji, x: left + 15, y: top + 18.5 }], size: 15, color: theme.ink, anchor: "middle" });
+    if (count) {
+      parts.push({ lines: [{ text: count, x: left + width - 8, y: top + 18 }], size: 13, bold: true, color: theme.ink, anchor: "end" });
+    }
+    left += width + 4;
+  }
+  return parts;
+}
+
+export const TAG_SIZE = 12;
+const TAG_HEIGHT = 20;
+
+// Tags of a sticky: coloured plates in rows, from the bottom up. Returns their parts and the height they take.
+function tagRow(object, bottom) {
+  const inner = object.width - 16;
+  const rows = [[]];
+  let used = 0;
+  for (const tag of object.tags || []) {
+    const [name, color] = tag.split("|");
+    const [text] = wrapClamped(name, Math.max(30, inner - 14), TAG_SIZE, 1, true);
+    const width = Math.min(inner, measureText(text, TAG_SIZE, true) + 14);
+    if (used && used + width > inner) {
+      rows.push([]);
+      used = 0;
+    }
+    rows[rows.length - 1].push({ text, color, left: used, width });
+    used += width + 4;
+  }
+  const height = object.tags?.length ? rows.length * (TAG_HEIGHT + 4) : 0;
+  const parts = rows.flatMap((row, index) => row.flatMap(({ text, color, left, width }) => {
+    const x = object.x + 8 + left;
+    const y = bottom - height + index * (TAG_HEIGHT + 4);
+    const fill = PALETTE[color]?.strong || PALETTE.gray.strong;
+    return [{ path: roundedBox(x, y, width, TAG_HEIGHT, 6), fill },
+      { lines: [{ text, x: x + 7, y: y + 14.5 }], size: TAG_SIZE, bold: true, color: lettersOn(fill), anchor: "start" }];
+  }));
+  return { parts, height };
+}
+
+function drawSticky(object, { theme, hidesAuthors = false }) {
   const color = fillColor(object.color || "yellow");
-  const letters = lettersOn(color);
-  let bottom = object.authorName ? 26 : TEXT_MARGIN;
+  const letters = object.textColor ? strongColor(object.textColor, theme) : lettersOn(color);
+  let bottom = object.authorName && !hidesAuthors ? 26 : TEXT_MARGIN;
   if (votesOf(object) || object.item) {
     bottom = 38;
   }
+  const tags = tagRow(object, object.y + object.height - bottom);
   const box = {
     x: object.x + TEXT_MARGIN, y: object.y + TEXT_MARGIN, width: Math.max(10, object.width - TEXT_MARGIN * 2),
-    height: Math.max(10, object.height - TEXT_MARGIN - bottom),
+    height: Math.max(10, object.height - TEXT_MARGIN - bottom - tags.height),
   };
   const parts = [
     { path: roundedBox(object.x + 2, object.y + 5, object.width - 4, object.height, 6), fill: "#000000", opacity: 0.13 },
     { path: roundedBox(object.x, object.y, object.width, object.height, 4), fill: color },
-    textBlock(object.text || "", box, { align: object.align, color: letters, size: object.textSize, bold: object.bold, largest: 40 }),
   ];
-  if (object.authorName) {
+  if (object.privateOf && !object.text) {
+    const line = width => roundedBox(object.x + (object.width - width) / 2, object.y + object.height / 2, width, 12, 6);
+    parts.push({ path: line(object.width * 0.6), fill: letters, opacity: 0.25 });
+  }
+  parts.push(...textBlock(object.text || "", box, { ...lookOf(object), color: letters, largest: 40 }), ...tags.parts);
+  if (object.authorName && !hidesAuthors) {
     const [name] = wrapClamped(object.authorName, object.width / 2, 12, 1);
     parts.push({ lines: [{ text: name, x: object.x + 10, y: object.y + object.height - 10 }], size: 12, color: letters, opacity: 0.6,
       anchor: "start" });
@@ -139,30 +146,106 @@ function drawSticky(object) {
   return [...parts, ...badges(object)];
 }
 
-function drawShape(object) {
+// A class: words between lines of dashes go into sections one under another, the first one is the name.
+function classSections(object, letters, line) {
+  const sections = object.text.split(/\n\s*-{2,}\s*(?:\n|$)/);
+  const size = object.textSize || 15;
+  const parts = [];
+  let top = object.y;
+  sections.forEach((text, index) => {
+    const { lines } = wrapText(text, object.width - 20, size, index === 0);
+    const height = lines.length * size * LINE_HEIGHT + 14;
+    if (index) {
+      parts.push({ path: `M${object.x} ${top}h${object.width}`, ...line });
+    }
+    const x = index ? object.x + 10 : object.x + object.width / 2;
+    parts.push({ lines: lines.map((entry, row) => ({ text: entry, x, y: top + 7 + size * LINE_HEIGHT * (row + 0.78) })), size,
+      bold: index === 0, color: letters, anchor: index ? "start" : "middle" });
+    top += height;
+  });
+  return parts.filter(part => !part.lines || part.lines[0].y < object.y + object.height);
+}
+
+export const strokeOf = (object, usual) => (object.stroke ? { none: "" }[object.stroke] ?? object.stroke : object.dash ? "dash" : usual);
+
+function drawShape(object, { theme }) {
   const color = fillColor(object.color || "white");
-  const form = SHAPE_FORMS[object.shape || "rectangle"](object.x, object.y, object.width, object.height);
-  const [left, top, wide, high] = form.inner;
+  const form = (SHAPE_FORMS[object.shape] || SHAPE_FORMS.rectangle)(object.x, object.y, object.width, object.height);
+  let [left, top] = form.inner;
+  const [, , wide, high] = form.inner;
+  // Turned over, the outline is a mirror picture, and the words stay readable in the mirrored place.
+  left = object.flipX ? 1 - left - wide : left;
+  top = object.flipY ? 1 - top - high : top;
   const margin = Math.min(TEXT_MARGIN, object.width * 0.1, object.height * 0.1);
   const box = {
     x: object.x + object.width * left + margin, y: object.y + object.height * top + margin,
     width: Math.max(10, object.width * wide - margin * 2), height: Math.max(10, object.height * high - margin * 2),
   };
-  const line = { stroke: borderOf(color), strokeWidth: object.lineWidth || 2, dash: object.dash };
-  const parts = [{ path: form.path, fill: color, ...line }];
+  const border = object.strokeColor ? strongColor(object.strokeColor, theme) : borderOf(color);
+  const style = strokeOf(object, "solid");
+  const width = (object.lineWidth || 2) * (form.thick || 1);
+  const line = style ? { stroke: border, strokeWidth: width, dash: style, round: style === "dot" } : {};
+  const thin = { stroke: border, strokeWidth: object.lineWidth || 2, round: true };
+  const parts = [];
+  if (form.behind) {
+    parts.push({ path: form.behind, fill: color, ...line });
+  }
+  if (form.path) {
+    parts.push({ path: form.path, fill: form.isBare ? border : color, ...(form.isBare ? { opacity: 0.35 } : line),
+      ...(form.isHollow ? { fill: color, opacity: 0.55 } : {}) });
+    if (form.isHollow && style) {
+      parts.push({ path: form.path, ...line });
+    }
+  }
   if (form.extra) {
-    parts.push({ path: form.extra, ...line });
+    parts.push({ path: form.extra, ...thin });
+  }
+  if (form.dashed) {
+    parts.push({ path: form.dashed, ...thin, dash: "dash" });
+  }
+  if (form.marks) {
+    parts.push({ path: form.marks, fill: border });
+  }
+  if (object.flipX || object.flipY) {
+    // a b c d e f of a matrix: the outline is turned over around the middle of its box.
+    const [across, down] = [object.flipX ? -1 : 1, object.flipY ? -1 : 1];
+    const mirror = [across, 0, 0, down, object.flipX ? object.x * 2 + object.width : 0, object.flipY ? object.y * 2 + object.height : 0];
+    parts.forEach(part => Object.assign(part, { mirror }));
   }
   if (object.text) {
-    parts.push(textBlock(object.text, box, { align: object.align, color: lettersOn(color), size: object.textSize, bold: object.bold,
-      largest: 24 }));
+    const isOnBoard = form.isPlainText || form.below || !form.path;
+    const letters = object.textColor ? strongColor(object.textColor, theme) : isOnBoard ? theme.ink : lettersOn(color);
+    if (form.isSections) {
+      parts.push(...classSections(object, letters, thin));
+    } else if (form.below) {
+      const size = object.textSize || 15;
+      const lines = wrapClamped(object.text, Math.max(object.width, 120), size, 3, object.bold);
+      parts.push({ lines: lines.map((text, index) => ({ text, x: object.x + object.width / 2,
+        y: object.y + object.height + 4 + size * LINE_HEIGHT * (index + 0.78) })), size, bold: object.bold, color: letters,
+          anchor: "middle" });
+    } else {
+      const look = lookOf(object);
+      parts.push(...textBlock(object.text, box, { ...look, align: look.align || form.anchor || "center",
+        valign: look.valign || form.valign || "middle", color: letters, largest: form.valign === "top" ? 18 : 24 }));
+    }
   }
   return [...parts, ...badges(object)];
 }
 
 export function textHeight(object) {
   const size = object.textSize || 24;
-  return Math.ceil(wrapText(object.text || " ", object.width, size, object.bold).lines.length * size * LINE_HEIGHT);
+  return Math.ceil(wrapText(bulleted(object.text || " ", object.bullets), object.width, size,
+    object.bold).lines.length * size * LINE_HEIGHT);
+}
+
+function plate(text, [x, y], size, theme) {
+  const { lines, width, height } = labelPlate(text, size);
+  const top = y - height / 2;
+  return [
+    { path: roundedBox(x - width / 2, top, width, height, 6), fill: theme.card, stroke: theme.sheetLine, strokeWidth: 1 },
+    { lines: lines.map((line, index) => ({ text: line, x, y: top + 2 + size * LINE_HEIGHT * (index + 0.78) })), size, color: theme.ink,
+      anchor: "middle" },
+  ];
 }
 
 function drawConnector(object, { objects, theme }) {
@@ -172,26 +255,23 @@ function drawConnector(object, { objects, theme }) {
   }
   const width = object.lineWidth || 3;
   const line = { stroke: strongColor(object.color, theme), strokeWidth: width, round: true };
-  const parts = [{ path: route.path, ...line, dash: object.dash }];
+  const path = object.jumps && object.style !== "curve" ? jumpsOver(object, route.points, objects) : route.path;
+  const parts = [{ path, ...line, dash: strokeOf(object, "") }];
   const headSize = 9 + width * 2.4;
-  if ((object.toEnd || "arrow") === "arrow") {
-    parts.push({ path: arrowHead(route.points, headSize), ...line });
+  for (const [kind, points] of [[object.toEnd || "arrow", route.points], [object.fromEnd || "none", [...route.points].reverse()]]) {
+    const end = lineEnd(kind, points, headSize);
+    if (end.hollow) {
+      parts.push({ path: end.hollow, ...line, fill: theme.board });
+    }
+    if (end.fill) {
+      parts.push({ path: end.fill, ...line, strokeWidth: 1, fill: line.stroke });
+    }
+    if (end.stroke) {
+      parts.push({ path: end.stroke, ...line });
+    }
   }
-  if (object.fromEnd === "arrow") {
-    parts.push({ path: arrowHead([...route.points].reverse(), headSize), ...line });
-  }
-  if (object.text) {
-    const size = object.textSize || CONNECTOR_TEXT;
-    const [x, y] = pointAlong(route.points, object.textAt || 0.5);
-    const { lines, width: labelWidth, height: labelHeight } = labelPlate(object.text, size);
-    const top = y - labelHeight / 2;
-    parts.push({ path: roundedBox(x - labelWidth / 2, top, labelWidth, labelHeight, 6), fill: theme.card, stroke: theme.sheetLine,
-      strokeWidth: 1 });
-    parts.push({
-      lines: lines.map((text, index) => ({ text, x, y: top + 2 + size * LINE_HEIGHT * (index + 0.78) })), size, color: theme.ink,
-        anchor: "middle",
-    });
-  }
+  labelsOf(object, route.points).forEach(({ text, share, size }) => parts.push(...plate(text, pointAlong(route.points, share), size,
+    theme)));
   return parts;
 }
 
@@ -208,7 +288,8 @@ function drawPen(object, { theme }) {
 function drawPicture(object, { theme }) {
   return [
     { path: roundedBox(object.x, object.y, object.width, object.height, 2), fill: theme.sheetLine },
-    { picture: object.file, x: object.x, y: object.y, width: object.width, height: object.height },
+    { picture: object.file, x: object.x, y: object.y, width: object.width, height: object.height, crop: object.crop, flipX: object.flipX,
+      flipY: object.flipY },
     ...badges(object),
   ];
 }
@@ -217,7 +298,7 @@ function drawPicture(object, { theme }) {
 function drawCard(object, { theme, facts }) {
   const { x, y, width, height } = object;
   const known = (facts && facts.get(`${object.type}:${object.code || object.path}`)) || {};
-  const inner = Math.max(20, width - 32);
+  let inner = Math.max(20, width - 32);
   const parts = [{ path: roundedBox(x, y, width, height, 10), fill: theme.card, stroke: theme.sheetLine, strokeWidth: 1.5 }];
   const edge = color => parts.push({ path: roundedBox(x, y, 6, height, 3), fill: color });
   const line = (text, top, size, color, bold = false, count = 1) => {
@@ -226,6 +307,7 @@ function drawCard(object, { theme, facts }) {
       lines: lines.map((entry, index) => ({ text: entry, x: x + 18, y: y + top + index * size * LINE_HEIGHT })), size, color, bold,
         anchor: "start",
     });
+    return lines.length;
   };
   const rows = (top, size) => Math.max(1, Math.floor((height - top - 30) / (size * LINE_HEIGHT)) + 1);
   if (object.type === "card") {
@@ -239,7 +321,16 @@ function drawCard(object, { theme, facts }) {
     line(known.problem || `Вики · ${object.path}`, height - 14, 13, theme.muted);
   } else {
     edge("#1c7ed6");
-    line(object.text || object.url, 32, 17, theme.ink, true, rows(32, 17));
+    const cover = object.file ? Math.round(Math.min(width * 0.36, height * 1.5)) : 0;
+    if (cover) {
+      parts.push({ picture: object.file, x: x + width - cover - 8, y: y + 8, width: cover, height: height - 16, isCover: true });
+      inner -= cover;
+    }
+    const count = line(object.text || object.url, 32, 17, theme.ink, true, object.notes ? Math.min(2, rows(32, 17)) : rows(32, 17));
+    const top = 32 + count * 17 * LINE_HEIGHT;
+    if (object.notes && height - top > 34) {
+      line(object.notes, top, 13, theme.muted, false, Math.floor((height - top - 34) / (13 * LINE_HEIGHT)) + 1);
+    }
     line(object.url.replace(/^https?:\/\//, ""), height - 14, 13, theme.accent);
   }
   return [...parts, ...badges({ ...object, item: "" })];
@@ -256,23 +347,70 @@ function drawComment(object, { theme }) {
 }
 
 function drawText(object, { theme }) {
-  const look = { align: object.align || "left", color: strongColor(object.color, theme), size: object.textSize || 24, bold: object.bold,
-    middle: false };
-  return [textBlock(object.text || "", object, look), ...badges(object)];
+  const look = { ...lookOf(object), align: object.align || "left", valign: "top", color: strongColor(object.color, theme),
+    size: object.textSize || 24 };
+  return [...textBlock(object.text || "", object, look), ...badges(object)];
 }
 
 function drawFrame(object, { theme }) {
   const fill = object.color ? fillColor(object.color) : theme.sheet;
-  return [{ path: roundedBox(object.x, object.y, object.width, object.height, 6), fill, stroke: theme.sheetLine, strokeWidth: 2 }];
+  const stroke = object.strokeColor ? strongColor(object.strokeColor, theme) : theme.sheetLine;
+  return [{ path: roundedBox(object.x, object.y, object.width, object.height, 6), fill, stroke, strokeWidth: object.lineWidth || 2,
+    dash: strokeOf(object, "") }];
+}
+
+function drawSticker(object, { theme }) {
+  const size = Math.min(object.width, object.height) * 0.82;
+  return [{ lines: [{ text: object.emoji || "👍", x: object.x + object.width / 2, y: object.y + object.height / 2 + size * 0.36 }], size,
+    color: theme.ink, anchor: "middle" }];
+}
+
+// A file or a page of another site: the canvas shows its card, the page opens the real thing over it when asked (embeds.mjs).
+function drawOutside(object, { theme }) {
+  const { x, y, width, height } = object;
+  const isEmbed = object.type === "embed";
+  const side = Math.min(48, height - 24, width / 4);
+  const middle = isEmbed ? [x + width / 2, y + height / 2] : [x + 14 + side / 2, y + height / 2];
+  const sign = isEmbed || /^(audio|video)\//.test(object.mime || "")
+    ? `M${middle[0] - side * 0.14} ${middle[1] - side * 0.2}v${side * 0.4}l${side * 0.36} ${-side * 0.2}z`
+    : `M${middle[0] - side * 0.17} ${middle[1] - side * 0.24}h${side * 0.22}l${side * 0.12} ${side * 0.12}v${side * 0.36}h${-side * 0.34}z`;
+  const name = object.text || object.name || object.url || TYPE_LABEL[object.type];
+  const parts = [{ path: roundedBox(x, y, width, height, 10), fill: theme.card, stroke: theme.sheetLine, strokeWidth: 1.5 },
+    ...(isEmbed && object.file ? [{ picture: object.file, x: x + 2, y: y + 2, width: width - 4, height: height - 42, isCover: true }] : []),
+    { path: roundedBox(middle[0] - side / 2, middle[1] - side / 2, side, side, side * 0.28), fill: theme.accent },
+    { path: sign, fill: LIGHT_LETTERS }];
+  if (isEmbed) {
+    parts.push({ lines: [{ text: wrapClamped(name, width - 28, 16, 1, true)[0], x: x + 14, y: y + height - 16 }], size: 16, bold: true,
+      color: theme.ink, anchor: "start" });
+    return parts;
+  }
+  const lines = wrapClamped(name, width - side - 42, 16, 2, true);
+  parts.push({ lines: lines.map((text, index) => ({ text, x: x + side + 28, y: y + height / 2 - 4 + (index - (lines.length - 1)) * 20 })),
+    size: 16, bold: true, color: theme.ink, anchor: "start" });
+  const ending = /\.(\w{2,5})$/.exec(object.name || "")?.[1].toUpperCase() || "";
+  const about = [object.track ? "Рассказ по доске" : /pdf/.test(object.mime || "") ? "PDF" : ending,
+    object.seconds ? `${Math.floor(object.seconds / 60)}:${String(object.seconds % 60).padStart(2, "0")}` : ""].filter(Boolean).join(" · ");
+  parts.push({ lines: [{ text: about, x: x + side + 28, y: y + height / 2 + 20 }], size: 13, color: theme.muted, anchor: "start" });
+  return parts;
+}
+
+// A type this page does not know yet (it was written by a newer page): a grey plate instead of a broken board.
+function drawUnknown(object, { theme }) {
+  if (![object.x, object.y, object.width, object.height].every(Number.isFinite)) {
+    return [];
+  }
+  return [{ path: roundedBox(object.x, object.y, object.width, object.height, 8), fill: theme.card, stroke: theme.sheetLine, strokeWidth: 2,
+    dash: "dash" }, ...textBlock(`Обновите страницу: здесь «${object.type}»`, object, { color: theme.muted, largest: 16 })];
 }
 
 const DRAWERS = {
   sticky: drawSticky, shape: drawShape, connector: drawConnector, pen: drawPen, picture: drawPicture, card: drawCard, wiki: drawCard,
-    link: drawCard,
-  comment: drawComment, text: drawText, frame: drawFrame, reply: () => [],
+  link: drawCard, comment: drawComment, text: drawText, frame: drawFrame, reply: () => [], sticker: drawSticker, media: drawOutside,
+  embed: drawOutside, ...WIDGET_DRAWERS,
 };
 
 // context = { objects: Map, theme, facts? }
 export function partsOf(object, context) {
-  return DRAWERS[object.type](object, context);
+  const parts = (DRAWERS[object.type] || drawUnknown)(object, context);
+  return Number.isFinite(object.x) && object.type !== "comment" ? [...parts, ...reactionBadges(object, context.theme)] : parts;
 }

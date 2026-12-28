@@ -18,8 +18,15 @@ export class ApiError extends Error {
   }
 }
 
-export const readToken = () => localStorage.getItem(TOKEN_KEY) || "";
-export const hasService = name => !!config[name];
+// A guest came by a link: the token of the link lives in this tab only and opens nothing but that board.
+let guestToken = "";
+export const setGuest = token => {
+  guestToken = token;
+};
+export const isGuest = () => !!guestToken;
+export const readToken = () => guestToken || localStorage.getItem(TOKEN_KEY) || "";
+export const hasService = name => !!config[name] && (name === "api" || !guestToken);
+export const addressOf = name => config[name];
 
 export async function loadConfig() {
   const response = await fetch(`config.json?t=${Date.now()}`);
@@ -93,7 +100,14 @@ async function reducePicture(file) {
 
 export async function uploadPicture(board, file, onProgress = () => {}) {
   const { blob, width, height } = await reducePicture(file);
-  const name = (file.name || "картинка").slice(0, 200);
+  return { ...await uploadBlob(board, blob, file.name || "картинка", onProgress), width, height };
+}
+
+export async function uploadBlob(board, blob, title, onProgress = () => {}) {
+  const name = title.slice(0, 200);
+  if (blob.size > BOARD_RULES.fileBytes) {
+    throw new Error(`«${name}» больше ${Math.round(BOARD_RULES.fileBytes / 1048576)} МБ. Положите его на Google Диск и вставьте ссылку`);
+  }
   const { id } = await call("file_start", { board, name, type: blob.type });
   const parts = Math.ceil(blob.size / BOARD_RULES.partBytes);
   for (let part = 0; part < parts; part++) {
@@ -102,5 +116,5 @@ export async function uploadPicture(board, file, onProgress = () => {}) {
     onProgress((part + 1) / parts);
   }
   await call("file_done", { file: id });
-  return { file: id, name, width, height };
+  return { file: id, name };
 }

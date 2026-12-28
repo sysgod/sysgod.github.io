@@ -445,3 +445,38 @@ output { min-height: 36px; display: flex; align-items: center; font-weight: 600;
   .viewhint { white-space: normal; width: 90vw; text-align: center; border-radius: 12px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* Working together (TR-04) */
+.accessline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--soft); font-size: 14px; }
+.accesslist { display: flex; flex-direction: column; gap: 8px; max-height: 50vh; overflow-y: auto; }
+.accessrow { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.accessrow span { display: flex; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.talk { align-items: stretch; }
+.lookers { padding: 6px 16px; background: var(--hover); color: var(--accent); font-size: 13px; }
+.secret { width: 100%; font-family: Consolas, monospace; font-size: 13px; }
+.bar.held { outline: 2px solid var(--accent); outline-offset: 2px; }
+.fingerhint { display: none; }
+@media (max-width: 860px) {
+  .notphone { display: none !important; }
+  .linkline { flex-wrap: wrap; }
+}
+@media (pointer: coarse) {
+  .fingerhint { display: inline; }
+  .bar[data-bar] { -webkit-touch-callout: none; }
+  .edge { width: 22px; top: -4px; bottom: -4px; }
+  .edge.first { left: -14px; } .edge.last { right: -10px; }
+}
+/* Paper: only the content, black on white, everything that is hidden under a scroll is laid out. */
+@media print {
+  :root { color-scheme: light; --surface-0: #fff; --surface-1: #fff; --surface-2: #f1f2f4; --line: #ccc; --line-strong: #888; --text: #000; --soft: #444; --accent: #1f6fc9; --critical: #b02020; --good: #0a7a1f;
+    --amber: #7a4d00; --violet: #5a35ad; --field: #fff; --hover: #fff; --shadow: none; }
+  html, body, #app, .page, main, .card, .cardbody { display: block !important; height: auto !important; max-height: none !important; overflow: visible !important; position: static !important; width: auto !important; padding: 0; }
+  .side, .sideshade, .bottom, .tabs, .filters, .bulk, .search, .timer, .scalebar, .shade, #toasts, .quick, form.inline, .top button, .cardhead button, .files .add, .lookers, .tabletools, .card form, .overview form,
+  .actions, button.ghost, button.primary, .remove, .edge, .joint { display: none !important; }
+  .withcard #app, .notpaper { display: none !important; }
+  .board, .sheetbox, .timeline { overflow: visible !important; height: auto !important; max-height: none !important; border: 0; }
+  .board { flex-wrap: wrap; }
+  .timelines, .timebody { min-height: 0; }
+  .panelbox, .row, .tile, .comment, .chart, tr { break-inside: avoid; }
+  * { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+}

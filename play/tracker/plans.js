@@ -1,4 +1,5 @@
 // What stands above single records (TR-03): goals, portfolios, workload, time, forms. Views, their data, and what the buttons do.
+import { slidesButton } from "tracker/slides";
 import { ago, addDays, csvLine, dayNumber, durationText, fullTime, html, icon, isoDate, markdown, parseDuration, plural, raw, saveFile, shortDate, toast } from "tracker/base";
 import { api, attempt, canEdit, isClosed, label, personName, projectTitle, state, vocabulary } from "tracker/api";
 import { HEALTH_LABEL, PRIORITY_LABEL, avatar, empty } from "tracker/views";
@@ -66,6 +67,7 @@ const peoplePairs = () => [["", "Никто"], ...state.start.people.filter(pers
 export function portfoliosView({ portfolios }) {
   return html`<div class="overview">${canEdit() ? html`<div class="actions"><button type="button" class="primary" data-act="portfolio-new">${icon("plus", 16)} Новый портфель</button></div>` : ""}
     ${portfolios.length ? html`<div class="projectgrid">${portfolios.map(entry => html`<a class="panelbox projecttile" href="#/portfolio?id=${entry.id}"><h3>${entry.title}</h3>
+      ${entry.parent ? html`<p class="muted">внутри «${portfolios.find(other => other.id === entry.parent)?.title}»</p>` : ""}
       <p class="muted">${plural(entry.projects.length, "проект", "проекта", "проектов")}: ${entry.projects.map(projectTitle).join(", ")}</p></a>`)}</div>`
     : empty("Портфелей пока нет", "Портфель это несколько проектов на одном экране: готовность, сроки, вехи и блокеры рядом.")}</div>`;
 }
@@ -87,21 +89,30 @@ function portfolioTimeline(projects) {
   })}</div>`;
 }
 
-export function portfolioView({ portfolio, projects }) {
+const insideRow = entry => html`<tr><td><a href="#/portfolio?id=${entry.id}">${icon("portfolio", 16)} ${entry.title}</a> <span class="muted">${plural(entry.projects, "проект", "проекта", "проектов")}</span></td>
+  <td class="progresscell">${progressBar(entry.total ? Math.round(entry.closed / entry.total * 100) : 0, entry.health)}</td><td>${entry.health ? healthMark(entry.health) : ""}</td><td>${entry.total - entry.closed}</td>
+  <td class="${entry.blockers ? "late" : ""}">${entry.blockers}</td><td class="${entry.late ? "late" : ""}">${entry.late}</td><td></td></tr>`;
+
+export function portfolioView({ portfolio, projects, inside }) {
   return html`<div class="overview wide">${portfolio.description ? html`<div class="text">${markdown(portfolio.description)}</div>` : ""}
     <section class="panelbox"><h3>Проекты</h3><table class="table"><thead><tr><th>Проект</th><th>Готово</th><th>Состояние</th><th>Осталось</th><th>Блокеры</th><th>Опаздывают</th><th>Последний срок</th></tr></thead>
-    <tbody>${projects.map(project => html`<tr><td><a href="#/project/${encodeURIComponent(project.key)}/overview">${project.title}</a></td>
+    <tbody>${inside.map(insideRow)}${projects.map(project => html`<tr><td><a href="#/project/${encodeURIComponent(project.key)}/overview">${project.title}</a></td>
       <td class="progresscell">${progressBar(project.total ? Math.round(project.closed / project.total * 100) : 0, project.update?.health)}</td>
       <td>${project.update ? html`<span title="${project.update.text}">${healthMark(project.update.health)} <span class="muted">${ago(project.update.created)}</span></span>` : html`<span class="muted">никто не писал</span>`}</td>
       <td>${project.total - project.closed}</td><td class="${project.blockers ? "late" : ""}">${project.blockers}</td><td class="${project.late ? "late" : ""}">${project.late}</td>
       <td>${project.last_day ? shortDate(project.last_day) : "–"}</td></tr>`)}</tbody></table></section>
     <section class="panelbox"><h3>Сроки и вехи</h3>${portfolioTimeline(projects)}</section>
     ${canEdit() ? html`<div class="actions"><button type="button" class="ghost" data-act="portfolio-edit" data-id="${portfolio.id}">Изменить портфель</button>
-      <button type="button" class="ghost danger" data-act="portfolio-remove" data-id="${portfolio.id}">Убрать портфель</button></div>` : ""}</div>`;
+      <button type="button" class="ghost danger" data-act="portfolio-remove" data-id="${portfolio.id}">Убрать портфель</button>${slidesButton}</div>` : ""}</div>`;
 }
 
-const askPortfolio = (portfolio, chosen) => ask({ title: portfolio ? "Изменить портфель" : "Новый портфель", fields: [{ name: "title", title: "Название", required: true, value: portfolio?.title },
-  { name: "description", title: "О чём", type: "area", rows: 2, value: portfolio?.description }, { name: "projects", title: "Проекты", type: "checks", options: activeProjects(), value: chosen }] });
+async function askPortfolio(portfolio, chosen) {
+  const { portfolios } = await api("portfolios");
+  const values = await ask({ title: portfolio ? "Изменить портфель" : "Новый портфель", fields: [{ name: "title", title: "Название", required: true, value: portfolio?.title },
+  { name: "description", title: "О чём", type: "area", rows: 2, value: portfolio?.description }, { name: "projects", title: "Проекты", type: "checks", options: activeProjects(), value: chosen },
+  { name: "parent", title: "Внутри портфеля", value: portfolio?.parent || 0, options: [[0, "Сам по себе"], ...portfolios.filter(entry => entry.id !== portfolio?.id).map(entry => [entry.id, entry.title])] }] });
+  return values && { ...values, parent: Number(values.parent) };
+}
 
 // ---------------------------------------------------------------- workload
 

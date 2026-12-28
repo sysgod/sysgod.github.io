@@ -8,6 +8,7 @@ import { editCell, sortBy, tableCsv, tableView, toggleColumn } from "tracker/tab
 import { icsOf, isMovingBar, setScale, timelineView } from "tracker/gantt";
 import { PLAN_ACTIONS, filesView, formPage, formsView, goalsView, portfolioView, portfoliosView, refreshForm, sendForm, timeView, workloadItems, workloadView } from "tracker/plans";
 import { bugFrom, gameLine } from "tracker/games";
+import { TEAM_ACTIONS, TEAM_FORMS, loadConnections, messageView, messagesView, startRoom } from "tracker/team";
 import { closeCard, isBusy, openCard, openCode } from "tracker/card";
 import { ask, askProject, askRule, openNewItem, option, parseCustomFields, peopleOptions } from "tracker/dialogs";
 
@@ -16,7 +17,8 @@ const POLL_MS = 20000;
 const VIEWS = { list: "Список", board: "Доска", table: "Таблица", calendar: "Календарь", timeline: "Сроки", charts: "Графики", gallery: "Картинки", overview: "Обзор" };
 const PAGES = { my: "Мои", inbox: "Входящие", triage: "Разобрать", codex: "Графика", report: "Отчёт", trash: "Корзина", rules: "Правила и шаблоны", settings: "Настройки",
   help: "Как пользоваться", search: "Поиск", projects: "Проекты", goals: "Цели", portfolios: "Портфели",
-  portfolio: "Портфель", workload: "Загрузка людей", time: "Время", forms: "Формы", form: "Форма", files: "Файлы проекта" };
+  portfolio: "Портфель", workload: "Загрузка людей", time: "Время", forms: "Формы", form: "Форма", files: "Файлы проекта", messages: "Сообщения", message: "Сообщение" };
+const PRINTED = new Set(["items", "my", "report", "portfolio", "goals", "workload", "time", "search", "message"]);
 let base = "#/my";
 let shown = { items: [], extra: null };
 let month = isoDate(new Date()).slice(0, 7);
@@ -110,7 +112,9 @@ const PAGE_DATA = {
   rules: async () => ({ rules: (await api("rules")).rules, templates: (await api("templates")).templates }),
   search: async ({ filter }) => (await api("search", { text: filter.text || " ", limit: 200 })).items,
   projects: () => loadProjects(),
-  settings: async () => null,
+  settings: () => loadConnections(),
+  messages: ({ filter }) => api("messages", filter.project ? { project: filter.project } : {}),
+  message: ({ filter }) => api("message", { id: Number(filter.id) || 0 }),
   help: async () => null,
 };
 
@@ -179,7 +183,7 @@ function navigation(route) {
     .sort((left, right) => (right.open > 0) - (left.open > 0) || left.title.localeCompare(right.title, "ru"));
   return html`<nav class="side" aria-label="Разделы"><div class="sidehead"><a class="team" href="../">Team</a><b>Трекер</b><span class="grow"></span>
       <button type="button" class="ghost icon onlyphone" data-act="menu" aria-label="Закрыть меню">${icon("close")}</button></div>
-    ${link("#/my", "mine", "Мои")}${link("#/inbox", "inbox", "Входящие", state.start.inbox, true)}
+    ${link("#/my", "mine", "Мои")}${link("#/inbox", "inbox", "Входящие", state.start.inbox, true)}${link("#/messages", "comment", "Сообщения")}
     ${link("#/triage", "triage", "Разобрать", countOf(() => true, "triage"))}${link("#/all/list", "all", "Все записи")}
     <a href="#/all/gallery?type=idea" class="${base.startsWith("#/all/gallery") ? "on" : ""}">${icon("idea")}<span>Идеи и референсы</span></a>
     ${link("#/codex", "art", "Графика")}
@@ -187,7 +191,7 @@ function navigation(route) {
     ${link("#/time", "clock", "Время")}${link("#/all/charts", "charts", "Графики")}${link("#/report", "report", "Отчёт")}
     <div class="sidetitle"><a href="#/projects">Проекты</a>${canEdit() ? html`<button type="button" class="ghost icon" data-act="project-new" title="Новый проект" aria-label="Новый проект">${icon("plus", 16)}</button>` : ""}</div>
     ${projects.map(project => html`<a class="project ${route.project === project.key ? "on" : ""}" href="#/project/${encodeURIComponent(project.key)}/list">
-      <i style="background:${/^#[0-9a-f]{6}$/i.test(project.color) ? project.color : "var(--line-strong)"}"></i><span>${project.title}</span>
+      <i style="background:${/^#[0-9a-f]{6}$/i.test(project.color) ? project.color : "var(--line-strong)"}"></i><span>${project.title}</span>${project.access === "closed" ? icon("lock", 14) : ""}
       ${project.open ? html`<b class="badge ${project.blockers ? "hot" : ""}">${project.open}</b>` : ""}</a>`)}
     <div class="sidetitle"></div>${link("#/forms", "form", "Формы")}${link("#/rules", "rules", "Правила и шаблоны")}${link("#/trash", "trash", "Корзина")}${link("#/settings", "settings", "Настройки")}
     ${link("#/help", "help", "Как пользоваться")}
@@ -226,6 +230,32 @@ function filterBar({ filter, view, project }) {
     <span class="muted total">${shown.total > shown.items.length ? `показано ${shown.items.length} из ${shown.total}` : shown.items.length || ""}</span></div>`;
 }
 
+// The page draws itself anew when news come: what is being typed in it must stay, with the cursor in its place.
+const TYPED = "#content form:not([data-sent]) textarea, #content form:not([data-sent]) input:not([type=checkbox]):not([type=radio]):not([type=file])";
+const fieldKey = field => JSON.stringify([field.form.dataset.form, field.form.dataset.id, field.form.dataset.field, field.form.dataset.value, field.name]);
+
+function keepTyped() {
+  const active = document.activeElement;
+  return [...app.querySelectorAll(TYPED)].filter(field => field.value !== field.defaultValue || field === active).map(field => ({ key: fieldKey(field), value: field.value,
+    cursor: field === active ? [field.selectionStart, field.selectionEnd] : null }));
+}
+
+function putTyped(typed) {
+  const fields = typed.length ? [...app.querySelectorAll(TYPED)] : [];
+  for (const { key, value, cursor } of typed) {
+    const field = fields.find(candidate => fieldKey(candidate) === key);
+    if (field) {
+      field.value = value;
+      if (cursor) {
+        field.focus({ preventScroll: true });
+        if (cursor[0] !== null) {
+          field.setSelectionRange(...cursor);
+        }
+      }
+    }
+  }
+}
+
 function renderShell(content) {
   const route = parseRoute(base);
   const title = route.page === "items" ? route.project ? projectTitle(route.project) : route.filter.type === "idea" ? "Идеи и референсы" : "Все записи" : route.page === "portfolio" ? shown.extra?.portfolio?.title || PAGES.portfolio : PAGES[route.page];
@@ -234,6 +264,7 @@ function renderShell(content) {
   const oldContent = app.querySelector("#content");
   const keep = shown.keepScroll && oldMain ? { top: oldMain.scrollTop, left: oldContent?.scrollLeft || 0, side: app.querySelector(".side")?.scrollTop || 0,
     board: app.querySelector(".board")?.scrollLeft || 0, time: app.querySelector(".timeline")?.scrollLeft ?? null } : null;
+  const typed = shown.keepScroll ? keepTyped() : [];
   const sideTop = app.querySelector(".side")?.scrollTop || 0;
   const searchText = app.querySelector("#search")?.value ?? route.filter.text ?? "";
   const moreOpen = app.querySelector(".more")?.open;
@@ -242,6 +273,7 @@ function renderShell(content) {
     ${state.start.timer ? html`<a class="timer" href="#/item/${state.start.timer.item}" title="Счётчик времени идёт">${icon("clock", 16)} <span>${state.start.timer.item}</span>
       <span>${durationText(Math.max(1, Math.round((Date.now() - state.start.timer.started) / 60000)))}</span></a>` : ""}
     <form class="search" data-form="search" role="search">${icon("search", 16)}<input id="search" type="search" placeholder="Найти слова или B-12" aria-label="Поиск" value="${route.page === "search" ? route.filter.text || "" : searchText}"></form>
+    ${PRINTED.has(route.page) ? html`<button type="button" class="ghost icon notphone" data-act="print" title="Напечатать или сохранить в PDF" aria-label="Печать">${icon("print")}</button>` : ""}
     <button type="button" class="primary create" data-act="new">${icon("plus", 16)} <span>Создать</span></button></header>
     ${route.page === "items" ? html`<div class="tabs" role="tablist">${views.map(([name, text]) => html`<a role="tab" aria-selected="${name === route.view}" class="${name === route.view ? "on" : ""}"
       href="${routeHash({ ...route, view: name })}">${icon(name, 16)} ${text}</a>`)}</div>${["overview", "charts"].includes(route.view) ? "" : filterBar(route)}` : ""}
@@ -251,6 +283,7 @@ function renderShell(content) {
       target.startsWith("#") ? html`<a href="${target}" class="${base === target ? "on" : ""}">${icon(name, 22)}<span>${text}</span>${name === "inbox" && state.start.inbox ? html`<b class="badge hot">${state.start.inbox}</b>` : ""}</a>`
         : html`<button type="button" data-act="${target}">${icon(name, 22)}<span>${text}</span></button>`)}</nav></div>`.text;
   app.querySelector(".side").scrollTop = sideTop;
+  putTyped(typed);
   if (moreOpen) {
     app.querySelector(".more")?.setAttribute("open", "");
     loadSavedViews();
@@ -291,7 +324,7 @@ function renderMain() {
   const pages = {
     items: () => views[route.view](), my: () => myView(extra), inbox: () => inboxView(extra, route.filter.kind), triage: () => triageView(extra), codex: () => codexView(extra),
     report: () => reportView(extra, route.filter.project), trash: () => trashView(extra.items, extra.projects), rules: () => rulesView(extra.rules, extra.templates),
-    settings: () => settingsView(state.start.me, state.start.people), help: helpView, projects: () => projectsPage(extra),
+    settings: () => settingsView(state.start.me, state.start.people, extra), messages: () => messagesView(extra, route.filter.project || ""), message: () => messageView(extra), help: helpView, projects: () => projectsPage(extra),
     goals: () => goalsView(extra, !!route.filter.closed), portfolios: () => portfoliosView(extra), portfolio: () => portfolioView(extra), workload: () => workloadView(extra),
     time: () => timeView(extra, { days: Number(route.filter.days) || 7, project: route.filter.project || "" }), forms: () => formsView(extra), files: () => filesView(extra),
     form: () => formPage(extra, true),
@@ -398,6 +431,7 @@ async function loadCsv(project, sections) {
 
 const ACTIONS = {
   ...PLAN_ACTIONS,
+  ...TEAM_ACTIONS,
   scale({ scale }) {
     setScale(scale);
     renderMain();
@@ -564,6 +598,7 @@ const ACTIONS = {
 };
 
 const FORMS = {
+  ...TEAM_FORMS,
   login,
   "form-send": form => sendForm(shown.extra, form),
   search(form) {
@@ -684,7 +719,15 @@ app.addEventListener("submit", event => {
   if (form.dataset.quick !== undefined) {
     quickCreate(form);
   } else {
-    attempt(async () => FORMS[form.dataset.form](form));
+    attempt(async () => {
+      form.dataset.sent = "";
+      try {
+        await FORMS[form.dataset.form](form, shown);
+      } catch (error) {
+        delete form.dataset.sent;
+        throw error;
+      }
+    });
   }
 });
 
@@ -876,7 +919,8 @@ function pageIsBusy() {
 
 let waitingNews = false;
 
-async function poll() {
+// `fromRoom`: the live room said that something changed; without the room the page asks every 20 seconds.
+async function poll(fromRoom = false) {
   if (document.hidden || !state.start) {
     return;
   }
@@ -884,7 +928,9 @@ async function poll() {
   if (!news) {
     return;
   }
-  if (news.items.length || news.removed?.length) {
+  const { page, view } = parseRoute(base);
+  const isWhole = page !== "items" || ["overview", "charts"].includes(view);
+  if (news.items.length || news.removed?.length || news.inbox !== state.start.inbox || (fromRoom === true && isWhole)) {
     waitingNews = true;
   }
   state.start.seq = news.seq;
@@ -903,11 +949,12 @@ async function begin() {
   base = location.hash.startsWith("#/item/") || !location.hash ? "#/my" : location.hash;
   shown = { items: [], extra: null };
   await onRoute();
+  startRoom(() => poll(true));
 }
 
 window.trackerPoll = poll;
-setInterval(poll, POLL_MS);
-document.addEventListener("visibilitychange", poll);
+setInterval(() => poll(), POLL_MS);
+document.addEventListener("visibilitychange", () => poll(true));
 
 (async () => {
   try {

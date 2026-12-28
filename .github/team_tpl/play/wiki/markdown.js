@@ -11,7 +11,19 @@ const FRONT_MATTER_LINES = 200;
 const ROOT_AREAS = /^(StudioDocs|Tools|UITemplates|Prototipes|Production)\//i;
 const ITEM = /^([ \t]*)([-*+]|\d{1,9}[.)])(?:([ \t]+)(\[[ xX]\](?=[ \t]|$)[ \t]*)?|$)/;
 const FENCE = /^([ \t]*)(`{3,}|~{3,})([^\n]*)$/;
-const CALLOUT = /^ {0,3}>[ \t]?\[!([A-Za-z]+)\][ \t]*$/;
+const CALLOUT = /^ {0,3}>[ \t]?\[!([A-Za-z]+)\][ \t]*([^\n]*)$/;
+// Containers: "::: toggle Заголовок" ... ":::". They stand alone on a line and hold other blocks (spec WK-02 «Запись блоков»).
+const CONTAINERS = ["toggle", "columns", "column", "synced", "callout"];
+const OPENING = new RegExp(`^:{3,}[ \\t]*(${CONTAINERS.join("|")})(?=[ \\t]|$)[ \\t]*(.*)$`);
+const CLOSING = /^:{3,}[ \t]*$/;
+// Fenced blocks that are shown as something else than code. Any other word after ``` stays code.
+export const WIDGETS = ["mermaid", "math", "toc", "breadcrumb", "subpages", "embed", "bookmark", "video", "audio", "file", "gallery",
+  "button", "item", "board", "synced"];
+export const COLOURS = ["gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red"];
+const COLOUR_NAME = `(?:${COLOURS.join("|")})(?:_bg)?`;
+// Settings of one block in a comment at the end of its line: <!-- color=red_bg align=center width=50 caption -->
+const ATTRIBUTES = new RegExp(`[ \\t]*<!--[ \\t]*((?:(?:color=${COLOUR_NAME}|width=\\d{1,4}|align=(?:left|center|right)|caption|wrap)`
+  + "[ \\t]*)+)-->[ \\t]*$");
 const ITEM_CODE = /(?:P-\d{3,7}(?:\.\d{1,3})?|[BTDI]-\d{1,6})(?![\p{L}\p{N}_-])/uy;
 const WEB_ADDRESS = /https?:\/\/[^\s<>"`|]+/y;
 const LETTER = /[\p{L}\p{N}_]/u;
@@ -22,6 +34,22 @@ export function splitLines(text) {
 
 export const bare = line => line.replace(/\r?\n$/, "");
 const isBlank = line => !line.trim();
+
+// { text without the comment, attributes: { color, width, align, caption, wrap } }
+export function readAttributes(line) {
+  const match = line.includes("<!--") ? line.match(ATTRIBUTES) : null;
+  if (!match) {
+    return { text: line, attributes: {} };
+  }
+  const attributes = Object.fromEntries(match[1].trim().split(/[ \t]+/).map(part => (part.includes("=") ? part.split("=") : [part, true])));
+  return { text: line.slice(0, match.index), attributes };
+}
+
+export function writeAttributes(attributes) {
+  const parts = Object.entries(attributes).filter(([, value]) => value)
+    .map(([name, value]) => (value === true ? name : `${name}=${value}`));
+  return parts.length ? ` <!-- ${parts.join(" ")} -->` : "";
+}
 
 function headingOf(line) {
   const mark = line.match(/^ {0,3}(#{1,6})(?=[ \t]|$)/);
@@ -49,7 +77,7 @@ function startsBlock(lines, index) {
   const line = bare(lines[index]);
   const item = line.match(ITEM);
   return isBlank(line) || !!headingOf(line) || !!isFence(line) || /^ {0,3}>/.test(line) || isDivider(line)
-    || line.trimStart().startsWith("<!--")
+    || line.trimStart().startsWith("<!--") || OPENING.test(line) || CLOSING.test(line)
     || (!!item && (!/^\d/.test(item[2]) || /^1[.)]/.test(item[2])))
       || (line.includes("|") && isTableRule(lines[index + 1] && bare(lines[index + 1])));
 }
@@ -62,7 +90,12 @@ function readFence(lines, start, fence) {
   }
   const info = fence[3].trim();
   const table = info.match(/^table(?:[ \t]+(.*))?$/i);
+  const linked = info.match(/^linked[ \t]+(\[\[.*\]\])$/i);
+  const widget = WIDGETS.find(word => word === info.toLowerCase());
   const shared = { end: Math.min(end + 1, lines.length), indent: fence[1].length, closed: end < lines.length };
+  if (linked || widget) {
+    return linked ? { kind: "linked", target: linked[1], ...shared } : { kind: "widget", name: widget, language: widget, ...shared };
+  }
   return table ? { kind: "database", name: (table[1] || "").trim(), ...shared }
     : { kind: "code", language: info.split(/\s/)[0], ...shared };
 }
@@ -101,6 +134,14 @@ function readItem(lines, start, item) {
   return { kind: "item", indent: item[1].replace(/\t/g, "    ").length, marker: item[2], prefix: item[0], checked, end };
 }
 
+// After the kind may stand an icon and a colour: > [!NOTE] 💡 <!-- color=blue_bg -->
+const isCalloutTitle = text => /^(?:\p{Extended_Pictographic}[\p{Extended_Pictographic}\uFE0F\u200D\p{Emoji_Modifier}]*)?$/u
+  .test(readAttributes(text).text.trim());
+function readCalloutTitle(line) {
+  const { text, attributes } = readAttributes(line);
+  return { icon: text.trim(), color: attributes.color || "" };
+}
+
 function readBlock(lines, start, inList) {
   const line = bare(lines[start]);
   const frontMatterEnd = start === 0 ? readFrontMatter(lines) : 0;
@@ -118,6 +159,10 @@ function readBlock(lines, start, inList) {
   if (heading) {
     return { kind: "heading", ...heading, end: start + 1 };
   }
+  const opening = line.match(OPENING);
+  if (opening || CLOSING.test(line)) {
+    return opening ? { kind: "open", name: opening[1], title: opening[2].trim(), end: start + 1 } : { kind: "close", end: start + 1 };
+  }
   if (line.trimStart().startsWith("<!--")) {
     return { kind: "comment", end: Math.min(readWhile(lines, start, text => !text.includes("-->")) + 1, lines.length) };
   }
@@ -125,9 +170,11 @@ function readBlock(lines, start, inList) {
     return { kind: "divider", end: start + 1 };
   }
   if (/^ {0,3}>/.test(line)) {
-    const callout = line.match(CALLOUT);
+    const found = line.match(CALLOUT);
+    const callout = found && isCalloutTitle(found[2]) ? found : null;
     const end = readWhile(lines, start, text => /^ {0,3}>/.test(text));
-    return { kind: callout ? "callout" : "quote", tone: callout ? callout[1].toLowerCase() : "", end };
+    return { kind: callout ? "callout" : "quote", tone: callout ? callout[1].toLowerCase() : "",
+      ...(callout ? readCalloutTitle(callout[2]) : {}), end };
   }
   if (line.includes("|") && isTableRule(lines[start + 1] && bare(lines[start + 1]))) {
     return { kind: "table", end: readWhile(lines, start, text => !isBlank(text) && text.includes("|")) };
@@ -159,7 +206,68 @@ export function parseBlocks(text) {
     }
     blocks.push(block);
   }
+  return pairContainers(blocks);
+}
+
+// "::: word" without its ":::" (or the other way round) is not a container: such a line is shown as text.
+function pairContainers(blocks) {
+  const waiting = [];
+  for (const block of blocks) {
+    if (block.kind === "open") {
+      waiting.push(block);
+    } else if (block.kind === "close" && waiting.length) {
+      block.opening = waiting.pop();
+      block.opening.closing = block;
+    }
+  }
+  for (const block of blocks) {
+    if ((block.kind === "open" && !block.closing) || (block.kind === "close" && !block.opening)) {
+      block.kind = "paragraph";
+      block.indent = 0;
+    }
+  }
   return blocks;
+}
+
+// The flat list as a tree: a container gets children. Its own line and the closing ":::" stay in the list.
+export function nestBlocks(blocks) {
+  const root = [];
+  const stack = [root];
+  for (const block of blocks) {
+    if (block.kind === "close") {
+      stack.pop();
+      continue;
+    }
+    stack[stack.length - 1].push(block);
+    if (block.kind === "open") {
+      block.children = [];
+      stack.push(block.children);
+    }
+  }
+  return root;
+}
+
+// "::: toggle ## Заголовок" is a heading that folds.
+export function toggleTitle(block) {
+  const heading = block.title.match(/^(#{1,4})[ \t]+(.*)$/);
+  return heading ? { level: heading[1].length, text: heading[2] } : { level: 0, text: block.title };
+}
+
+// The lines between the fences of a widget: { lines, pairs: { label: "..." }, actions: "do ... do ..." }
+export function widgetBody(raw) {
+  const lines = splitLines(raw).map(bare).slice(1);
+  if (lines.length && /^[ \t]*[`~]{3,}[ \t]*$/.test(lines[lines.length - 1])) {
+    lines.pop();
+  }
+  const pairs = {};
+  for (const line of lines) {
+    const pair = line.match(/^(label|title|text|caption|height|columns|color):[ \t]*(.*)$/);
+    if (pair) {
+      pairs[pair[1]] = pair[2].trim();
+    }
+  }
+  const plain = lines.map(line => line.trim()).filter(line => line && !/^(label|title|text|caption|height|columns|color):/.test(line));
+  return { lines, pairs, plain, actions: plain.filter(line => /^do\s/.test(line)).join(" ") };
 }
 
 // ---------------- inline text ----------------
@@ -225,6 +333,59 @@ function findMarkEnd(text, mark, from) {
     }
   }
   return -1;
+}
+
+// <u>подчёркнуто</u> and <span color="red">цвет</span>, colours as in COLOURS, "_bg" at the end means the background.
+const TAG = new RegExp(`<(u|span color="(${COLOUR_NAME})")>`, "y");
+// Words may have a colour and a background at once: one span inside another, so the pairs are counted.
+function findTagEnd(text, name, closing) {
+  let from = 0;
+  for (let end = text.indexOf(closing); end >= 0; end = text.indexOf(closing, end + 1)) {
+    const inner = text.indexOf(name, from);
+    if (inner < 0 || inner > end) {
+      return end;
+    }
+    from = inner + name.length;
+  }
+  return -1;
+}
+
+function readTag(text, at, depth, inLink) {
+  TAG.lastIndex = at;
+  const opening = TAG.exec(text);
+  if (!opening || depth >= DEPTH_LIMIT) {
+    return null;
+  }
+  const [name, closing] = opening[1] === "u" ? ["<u>", "</u>"] : ["<span ", "</span>"];
+  const start = at + opening[0].length;
+  const end = findTagEnd(text.slice(start, start + SCAN_LIMIT), name, closing);
+  if (end < 1) {
+    return null;
+  }
+  return { end: start + end + closing.length, token: { kind: opening[1] === "u" ? "underline" : "colour", color: opening[2],
+    children: inlineTokens(text.slice(start, start + end), depth + 1, inLink) } };
+}
+
+const DATE_WORD = /@(\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?)(?: ⏰(\d+[mhd]))?/y;
+const PERSON_WORD = /@(?:\[([^\]\n]{1,60})\]|(\p{L}[\p{L}\p{N}_]{1,40}))/uy;
+function readMention(text, at) {
+  if (at > 0 && /[\p{L}\p{N}_.@/-]/u.test(text[at - 1])) {
+    return null;
+  }
+  DATE_WORD.lastIndex = at;
+  const date = DATE_WORD.exec(text);
+  if (date) {
+    return { end: at + date[0].length, token: { kind: "date", date: date[1], remind: date[2] || "" } };
+  }
+  PERSON_WORD.lastIndex = at;
+  const person = PERSON_WORD.exec(text);
+  // Whether it is a person at all, says the list of people: an unknown name is shown as plain text.
+  return person ? { end: at + person[0].length, token: { kind: "person", name: person[1] || person[2], text: person[0] } } : null;
+}
+
+function readMath(text, at) {
+  const match = text.startsWith("$`", at) ? text.slice(at, at + BRACKET_LIMIT).match(/^\$`([^`\n]+)`\$/) : null;
+  return match ? { end: at + match[0].length, token: { kind: "math", text: match[1] } } : null;
 }
 
 const MARKS = [["**", "strong"], ["__", "strong"], ["~~", "strike"], ["*", "em"], ["_", "em"]];
@@ -327,7 +488,13 @@ function readToken(text, at, depth, inLink, missingCode) {
     return character === "[" || text[at + 1] === "[" ? readBracket(text, at, depth, inLink) : null;
   }
   if (character === "<") {
-    return readAngle(text, at);
+    return readAngle(text, at) || readTag(text, at, depth, inLink);
+  }
+  if (character === "@") {
+    return inLink ? null : readMention(text, at);
+  }
+  if (character === "$") {
+    return readMath(text, at);
   }
   if (character === "h") {
     return inLink ? null : readAddress(text, at);
@@ -338,30 +505,37 @@ function readToken(text, at, depth, inLink, missingCode) {
   return depth < DEPTH_LIMIT ? readMark(text, at, depth, inLink) : null;
 }
 
+// Every token keeps raw, its own characters: the editor writes an untouched piece back exactly as it was.
 export function inlineTokens(text, depth = 0, inLink = false) {
   const tokens = [];
   const missingCode = new Set();
   let plain = "";
+  let plainStart = 0;
+  const flush = end => {
+    if (plain) {
+      tokens.push({ kind: "text", text: plain, raw: text.slice(plainStart, end) });
+      plain = "";
+    }
+  };
   for (let at = 0; at < text.length;) {
-    const found = /[\\`[!<hBTDIP*_~]/.test(text[at]) ? readToken(text, at, depth, inLink, missingCode) : null;
+    const found = /[\\`[!<hBTDIP*_~@$]/.test(text[at]) ? readToken(text, at, depth, inLink, missingCode) : null;
+    if (!plain) {
+      plainStart = at;
+    }
     if (!found) {
       plain += text[at++];
       continue;
     }
-    at = found.end;
     if (found.token.kind === "text") {
       plain += found.token.text;
+      at = found.end;
       continue;
     }
-    if (plain) {
-      tokens.push({ kind: "text", text: plain });
-      plain = "";
-    }
-    tokens.push(found.token);
+    flush(at);
+    tokens.push({ ...found.token, raw: text.slice(at, found.end) });
+    at = found.end;
   }
-  if (plain) {
-    tokens.push({ kind: "text", text: plain });
-  }
+  flush(text.length);
   return tokens;
 }
 
@@ -370,7 +544,7 @@ export function plainText(tokens) {
     if (token.children) {
       return plainText(token.children);
     }
-    return token.text ?? token.label ?? token.code ?? token.alt ?? " ";
+    return token.text ?? token.label ?? token.code ?? token.alt ?? token.date ?? " ";
   }).join("");
 }
 
@@ -381,12 +555,14 @@ export function anchorOf(text) {
 
 export function outlineOf(text, blocks = parseBlocks(text)) {
   const used = new Map();
-  return blocks.filter(block => block.kind === "heading").map(block => {
-    const heading = plainText(inlineTokens(block.text)).trim();
+  const isHeading = block => block.kind === "heading" || (block.kind === "open" && block.name === "toggle" && toggleTitle(block).level);
+  return blocks.filter(isHeading).map(block => {
+    const { level, text: words } = block.kind === "open" ? toggleTitle(block) : block;
+    const heading = plainText(inlineTokens(readAttributes(words).text)).trim();
     const anchor = anchorOf(heading) || "раздел";
     const count = used.get(anchor) || 0;
     used.set(anchor, count + 1);
-    return { level: block.level, text: heading, anchor: count ? `${anchor}-${count}` : anchor, line: block.line };
+    return { level, text: heading, anchor: count ? `${anchor}-${count}` : anchor, line: block.line };
   });
 }
 
@@ -420,7 +596,7 @@ export function findHeading(text, wanted) {
 export function titleOf(text, path, blocks = parseBlocks(text)) {
   const heading = blocks.find(block => block.kind === "heading" && block.level === 1 && block.text);
   if (heading) {
-    return plainText(inlineTokens(heading.text)).trim();
+    return plainText(inlineTokens(readAttributes(heading.text).text)).trim();
   }
   const front = blocks[0] && blocks[0].kind === "frontmatter" ? blocks[0].raw.match(/^(?:title|name):[ \t]*(.+?)[ \t]*\r?$/m) : null;
   return front ? front[1].replace(/^(["'])(.*)\1$/, "$2") : path.slice(path.lastIndexOf("/") + 1).replace(/\.md$/i, "");
@@ -458,7 +634,8 @@ export function pathInCode(text) {
   return /^[\p{L}\p{N}_. \\/()-]{1,250}\.md(?:#[^\s]*|:L?\d+(?:-L?\d+)?)?$/u.test(text) ? text.replace(/:L?\d+(?:-L?\d+)?$/, "") : "";
 }
 
-const LINK_KINDS = new Set(["paragraph", "heading", "item", "quote", "callout", "table", "database"]);
+export const LINK_KINDS = new Set(["paragraph", "heading", "item", "quote", "callout", "table", "database", "open", "linked", "widget"]);
+const LINKLESS_WIDGETS = ["mermaid", "math"];
 
 export function walkTokens(tokens, visit) {
   for (const token of tokens) {
@@ -470,7 +647,8 @@ export function walkTokens(tokens, visit) {
 }
 
 function eachToken(blocks, visit) {
-  for (const block of blocks.filter(entry => LINK_KINDS.has(entry.kind))) {
+  for (const block of blocks.filter(entry => LINK_KINDS.has(entry.kind)
+    && !LINKLESS_WIDGETS.includes(entry.name))) {
     splitLines(block.raw).forEach((line, index) => walkTokens(inlineTokens(bare(line)), token => visit(token, block.line + index)));
   }
 }
@@ -513,7 +691,27 @@ export function imagesOf(text, path, blocks = parseBlocks(text)) {
       images.add(resolved.path);
     }
   });
-  return [...images];
+  const cover = blocks[0]?.kind === "frontmatter" && blocks[0].raw.match(/^cover:[ \t]*["']?([^"'\r\n]+\.(?:png|jpe?g|webp|gif))/im);
+  const place = cover && resolveTarget(cover[1].trim(), path);
+  return [...images, ...(place && !images.has(place.path) ? [place.path] : [])];
+}
+
+const FILE_NAME = /\.(mp4|webm|mp3|ogg|wav|m4a|pdf|zip|csv|txt|json|docx|xlsx|pptx)$/i;
+// Files the page links to or shows in a video, audio or file block.
+export function filesOf(text, path, blocks = parseBlocks(text)) {
+  const files = new Set();
+  const add = target => {
+    const resolved = resolveTarget(target, path);
+    if (resolved && FILE_NAME.test(resolved.path)) {
+      files.add(resolved.path);
+    }
+  };
+  if (/\.(mp4|webm|mp3|ogg|wav|m4a|pdf|zip|csv|txt|json|docx|xlsx|pptx)\b/i.test(text)) {
+    eachToken(blocks, token => token.kind === "link" && add(token.target));
+    blocks.filter(block => block.kind === "widget" && ["video", "audio", "file"].includes(block.name))
+      .forEach(block => widgetBody(block.raw).plain.forEach(add));
+  }
+  return [...files];
 }
 
 export function setTick(text, line, checked) {

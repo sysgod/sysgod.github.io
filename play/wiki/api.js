@@ -5,7 +5,8 @@ const CACHE_PREFIX = "wiki_cache:";
 const CACHE_LIMIT = 40;
 const TIMEOUT_MS = 20000;
 const IS_LOCAL = ["127.0.0.1", "localhost"].includes(location.hostname);
-const imageAddresses = new Map();
+const fileAddresses = new Map();
+let publicId = "";
 let address = "";
 
 export class ApiError extends Error {
@@ -63,17 +64,26 @@ export async function call(operation, given = {}, requestKey = "") {
 
 export const newRequestKey = () => [...crypto.getRandomValues(new Uint8Array(12))].map(byte => byte.toString(16).padStart(2, "0")).join("");
 
-// The picture goes through a request with the key in the header, never through an address with the key in it.
-export async function imageAddress(id) {
-  if (!imageAddresses.has(id)) {
-    const answer = await send(`/v1/file/${id}`, { headers: { Authorization: `Bearer ${readToken()}` } });
-    if (!answer.ok) {
-      throw new ApiError("Картинка не загрузилась", answer.status);
-    }
-    imageAddresses.set(id, URL.createObjectURL(await answer.blob()));
-  }
-  return imageAddresses.get(id);
+// A page published for people without a login: its pictures are read through its own long number.
+export function setPublicId(id) {
+  publicId = id;
 }
+
+export const serviceAddress = () => address;
+
+// A file goes through a request with the key in the header, never through an address with the key in it.
+export async function fileAddress(id) {
+  if (!fileAddresses.has(id)) {
+    const answer = publicId ? await send(`/v1/public/${publicId}/${id}`, {})
+      : await send(`/v1/file/${id}`, { headers: { Authorization: `Bearer ${readToken()}` } });
+    if (!answer.ok) {
+      throw new ApiError("Файл не загрузился", answer.status);
+    }
+    fileAddresses.set(id, URL.createObjectURL(await answer.blob()));
+  }
+  return fileAddresses.get(id);
+}
+export const imageAddress = fileAddress;
 
 // ---------------- last seen data ----------------
 function dropOldest() {

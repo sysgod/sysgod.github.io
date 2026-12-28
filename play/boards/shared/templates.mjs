@@ -1,6 +1,7 @@
 // Ready boards. A template is a list of frames: notes, a diagram from text, or empty places for pictures.
 import { createObject } from "./objects.mjs";
-import { buildDiagram, buildNotes } from "./layout.mjs";
+import { buildDiagram } from "./diagram.mjs";
+import { buildNotes } from "./layout.mjs";
 
 const FRAME_GAP = 100;
 const HINT_WIDTH = 520;

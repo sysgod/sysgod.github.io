@@ -127,7 +127,7 @@ export function closeMenu() {
 }
 
 // content: nodes, or a list of { icon, label, hint, run, isBad }. Opens beside the anchor (an element or a point) and stays on the screen.
-export function openMenu(anchor, content, { className = "" } = {}) {
+export function openMenu(anchor, content, { className = "", isBeside = false } = {}) {
   closeMenu();
   const items = content.filter(Boolean).map(entry => (entry instanceof Node ? entry : element("button", {
     type: "button", class: `menuitem${entry.isBad ? " bad" : ""}`, role: "menuitem", "data-menu": entry.name || entry.icon, onclick: () => {
@@ -140,9 +140,12 @@ export function openMenu(anchor, content, { className = "" } = {}) {
   const place = anchor instanceof Element ? anchor.getBoundingClientRect() : { left: anchor.x, right: anchor.x, top: anchor.y,
     bottom: anchor.y };
   const { width, height } = menu.getBoundingClientRect();
-  const left = Math.max(EDGE, Math.min(innerWidth - width - EDGE, place.left));
+  // isBeside: to the right of a standing toolbar, so the panel does not cover the tools.
+  const goesAside = isBeside && place.right + width + EDGE * 3 <= innerWidth;
+  const left = goesAside ? place.right + EDGE * 2 : Math.max(EDGE, Math.min(innerWidth - width - EDGE, place.left));
   const isBelow = place.bottom + height + EDGE <= innerHeight || place.top - height < EDGE;
-  const top = isBelow ? Math.min(place.bottom + 6, innerHeight - height - EDGE) : place.top - height - 6;
+  const top = goesAside ? Math.min(innerHeight - height - EDGE, place.bottom - height) : isBelow
+    ? Math.min(place.bottom + 6, innerHeight - height - EDGE) : place.top - height - 6;
   menu.style.left = `${left}px`;
   menu.style.top = `${Math.max(EDGE, top)}px`;
   const outside = event => {

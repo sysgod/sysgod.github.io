@@ -13,6 +13,9 @@ const FIT_CACHE_LIMIT = 6000;
 const CUT_WORDS_AT = 14;   // a long address is cut rather than shown in letters nobody can read
 export const LINE_HEIGHT = 1.28;
 export const FONT_FAMILY = "\"Segoe UI\", Arial, sans-serif";
+export const FONT_STACKS = { sans: FONT_FAMILY, serif: "Georgia, \"Times New Roman\", serif",
+  mono: "Consolas, Menlo, \"Courier New\", monospace",
+  hand: "\"Segoe Print\", \"Comic Sans MS\", cursive" };
 
 const letterWidth = new Map();
 for (const [width, letters] of Object.entries(WIDTH_GROUPS)) {

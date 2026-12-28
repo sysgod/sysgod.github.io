@@ -1,6 +1,5 @@
 // JSON Canvas 1.0 (https://jsoncanvas.org/spec/1.0/) in and out. What the format lacks travels in `studio` of a node or an edge; things
-// that
-// have no node at all (pen, comments, connectors with a free end) are in the top-level `studio.objects`.
+// that have no node at all (pen, comments, widgets, connectors with a free end) are in the top-level `studio.objects`.
 import { applySet, byLayer, cleanFields, DEFAULTS, isObjectId, newObjectId, PALETTE, SERVER_FIELDS } from "./objects.mjs";
 import { boundsOf, holds } from "./geometry.mjs";
 
@@ -11,7 +10,7 @@ const PRESET_COLOR = { 1: "red", 2: "orange", 3: "yellow", 4: "green", 5: "teal"
 const PICTURE_ENDING = /\.(png|jpe?g|webp|gif)$/i;
 const COORDINATES = ["x", "y", "width", "height"];
 const EDGE_FIELDS = ["id", "fromId", "toId", "fromSide", "toSide", "fromEnd", "toEnd", "text"];
-const REFERENCES = ["frame", "group", "thread", "target"];
+const REFERENCES = ["frame", "group", "thread", "target", "source"];
 
 const hexOf = color => (PALETTE[color] ? PALETTE[color].fill : color);
 
@@ -162,6 +161,7 @@ export function fromJsonCanvas(document, { freshIds = false } = {}) {
     const ends = Object.fromEntries(["fromId", "toId"].filter(field => object[field]).map(field => [field, idFor(object[field])]));
     return { ...object, ...ends, id: idFor(object.id) };
   }) : [];
+  loose.forEach(object => present.add(object.id));
   const frames = nodes.filter(object => object.type === "frame");
   return [...standard, ...loose].map(({ id, ...fields }) => {
     for (const field of REFERENCES.filter(name => fields[name])) {

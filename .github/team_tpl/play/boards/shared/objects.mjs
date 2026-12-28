@@ -1,160 +1,17 @@
 // Studio Boards: what an object on a board is. One source for the page and the server (spec BD-01 §4).
 // An object is a flat list of fields. A change is { id, set: { field: value } }; null removes the field.
 
+import { reactorOf, voterOf } from "./fields.mjs";
+import { CONTAINER_TYPES, TYPE_LABEL, WIDGET_TYPES } from "./names.mjs";
+
+export * from "./fields.mjs";
+export * from "./names.mjs";
+
 export const BOARD_RULES = {
   pollTogetherMs: 1500, pollAloneMs: 6000, pollHiddenMs: 30000, grid: 20, snapPixels: 7, zoomMin: 0.03, zoomMax: 4, pictureSide: 1600,
   pictureQuality: 0.85, partBytes: 900 * 1024, gap: 24, framePadding: 40, noteSize: 200, undoSteps: 200, sendObjects: 400,
+    fileBytes: 12 * 1024 * 1024,
 };
-
-export const OBJECT_TYPES = ["sticky", "text", "shape", "frame", "connector", "picture", "pen", "card", "wiki", "link", "comment", "reply"];
-export const TYPE_LABEL = {
-  sticky: "стикер", text: "текст", shape: "фигура", frame: "рамка", connector: "связь", picture: "картинка", pen: "рисунок",
-    card: "карточка трекера",
-  wiki: "страница вики", link: "ссылка", comment: "комментарий", reply: "ответ",
-};
-export const SHAPES = ["rectangle", "rounded", "ellipse", "diamond", "triangle", "arrow", "cylinder", "cloud"];
-export const SHAPE_LABEL = {
-  rectangle: "Прямоугольник", rounded: "Скруглённый", ellipse: "Эллипс", diamond: "Ромб", triangle: "Треугольник", arrow: "Стрелка",
-  cylinder: "Цилиндр", cloud: "Облако",
-};
-export const SIDES = ["top", "right", "bottom", "left"];
-export const LINE_STYLES = ["straight", "elbow", "curve"];
-
-// fill: the body of a sticky or a shape. strong: lines, pen and coloured text. Names, not values, are stored, so a theme can differ.
-export const PALETTE = {
-  yellow: { label: "Жёлтый", fill: "#ffe066", strong: "#e8a200" },
-  orange: { label: "Оранжевый", fill: "#ffc078", strong: "#e8590c" },
-  red: { label: "Красный", fill: "#ffa8a8", strong: "#e03131" },
-  pink: { label: "Розовый", fill: "#fcc2d7", strong: "#d6336c" },
-  violet: { label: "Фиолетовый", fill: "#d0bfff", strong: "#7048e8" },
-  blue: { label: "Голубой", fill: "#a5d8ff", strong: "#1c7ed6" },
-  teal: { label: "Бирюзовый", fill: "#99e9f2", strong: "#0c8599" },
-  green: { label: "Зелёный", fill: "#b2f2bb", strong: "#2f9e44" },
-  gray: { label: "Серый", fill: "#dee2e6", strong: "#868e96" },
-  white: { label: "Белый", fill: "#ffffff", strong: "#ced4da" },
-  black: { label: "Чёрный", fill: "#343a40", strong: "#212529" },
-};
-
-const COORDINATE_LIMIT = 1000000;
-const HEX_COLOR = /^#[0-9a-f]{6}$/i;
-const OBJECT_ID = /^o_[0-9a-f]{12}$/;
-
-const whole = (minimum, maximum) => value => {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    throw new Error("нужно число");
-  }
-  return Math.round(Math.min(maximum, Math.max(minimum, value)));
-};
-const coordinate = whole(-COORDINATE_LIMIT, COORDINATE_LIMIT);
-const length = whole(1, 50000);
-const string = maximum => value => {
-  if (typeof value !== "string") {
-    throw new Error("нужна строка");
-  }
-  return value.slice(0, maximum);
-};
-const matching = (pattern, sample) => value => {
-  if (typeof value !== "string" || !pattern.test(value)) {
-    throw new Error(`нужно вида ${sample}`);
-  }
-  return value;
-};
-const oneOf = names => value => {
-  if (!names.includes(value)) {
-    throw new Error(`одно из: ${names.join(", ")}`);
-  }
-  return value;
-};
-const flag = value => {
-  if (typeof value !== "boolean") {
-    throw new Error("нужно true или false");
-  }
-  return value;
-};
-const numbers = maximum => value => {
-  if (!Array.isArray(value) || value.length > maximum || value.length % 2 || !value.every(Number.isFinite)) {
-    throw new Error(`нужен список пар чисел, не больше ${maximum}`);
-  }
-  return value.map(Math.round);
-};
-const color = value => {
-  if (!Object.hasOwn(PALETTE, value) && !(typeof value === "string" && HEX_COLOR.test(value))) {
-    throw new Error(`${Object.keys(PALETTE).join(", ")} или #rrggbb`);
-  }
-  return value;
-};
-const webAddress = value => {
-  if (typeof value !== "string" || !/^https?:\/\/[^\s]+$/i.test(value) || value.length > 2000) {
-    throw new Error("нужен адрес http:// или https://");
-  }
-  return value;
-};
-const identifier = matching(OBJECT_ID, "o_12ab34cd56ef");
-const trackerCode = matching(/^[A-Z]-\d+(\.\d+)?$/, "B-12");
-
-const share = value => {
-  if (typeof value !== "number" || !(value >= 0 && value <= 1)) {
-    throw new Error("нужно число от 0 до 1");
-  }
-  return Math.round(value * 10000) / 10000;
-};
-
-const FIELDS = {
-  type: oneOf(OBJECT_TYPES), x: coordinate, y: coordinate, width: length, height: length,
-  z: value => {
-    if (typeof value !== "number" || !Number.isFinite(value)) {
-      throw new Error("нужно число");
-    }
-    return value;
-  },
-  text: string(5000), color, textColor: color, textSize: whole(6, 400), bold: flag, align: oneOf(["left", "center", "right"]),
-  shape: oneOf(SHAPES), style: oneOf(LINE_STYLES), dash: flag, lineWidth: whole(1, 60), fromEnd: oneOf(["none", "arrow"]),
-  toEnd: oneOf(["none", "arrow"]), fromId: identifier, toId: identifier, fromSide: oneOf(SIDES), toSide: oneOf(SIDES), fromX: coordinate,
-  fromY: coordinate, toX: coordinate, toY: coordinate, bends: numbers(60), textAt: share, points: numbers(6000), pen: oneOf(["pen", "marker"]),
-  file: matching(/^[0-9a-f]{16,64}$/, "номер файла"), name: string(200), url: webAddress, code: trackerCode, path: string(400),
-    frame: identifier,
-  group: identifier, locked: flag, order: whole(0, 100000), item: trackerCode, thread: identifier, target: identifier, resolved: flag,
-    deleted: flag,
-};
-const VOTE_FIELD = /^votes\.([a-z0-9_.-]{1,60})$/i;
-export const SERVER_FIELDS = ["author", "authorName", "created"];
-export const MAX_VOTES = 9;
-
-export function isObjectId(value) {
-  return typeof value === "string" && OBJECT_ID.test(value);
-}
-
-export function voterOf(field) {
-  const match = field.match(VOTE_FIELD);
-  return match ? match[1] : "";
-}
-
-// Returns a cleaned copy or throws an Error with a sentence that names the field.
-export function cleanFields(set) {
-  const cleaned = {};
-  for (const [field, value] of Object.entries(set)) {
-    if (SERVER_FIELDS.includes(field)) {
-      continue;
-    }
-    const rule = Object.hasOwn(FIELDS, field) ? FIELDS[field] : voterOf(field) && whole(0, MAX_VOTES);
-    if (!rule) {
-      throw new Error(`нет поля «${field}». Есть: ${Object.keys(FIELDS).join(", ")}`);
-    }
-    if (value === null) {
-      if (field === "type") {
-        throw new Error("«type» нельзя убрать");
-      }
-      cleaned[field] = null;
-      continue;
-    }
-    try {
-      cleaned[field] = rule(value);
-    } catch (error) {
-      throw new Error(`поле «${field}»: ${error.message}`);
-    }
-  }
-  return cleaned;
-}
 
 export function applySet(object, set) {
   const next = { ...object };
@@ -186,6 +43,17 @@ export const DEFAULTS = {
   link: { width: 300, height: 100, text: "" },
   comment: { width: 36, height: 36, text: "" },
   reply: { text: "" },
+  table: { width: 480, height: 160, header: true, rows: [], columns: [], columnWidths: [], rowHeights: [] },
+  kanban: { width: 780, height: 260, columns: [] },
+  timeline: { width: 900, height: 200, rows: [] },
+  mindmap: { width: 200, height: 60, direction: "right" },
+  doc: { width: 520, height: 400, text: "", body: "" },
+  code: { width: 520, height: 260, text: "", body: "", language: "" },
+  chart: { width: 520, height: 320, chart: "bar", text: "" },
+  lanes: { width: 1100, height: 480, rows: [], rowHeights: [], direction: "right" },
+  sticker: { width: 90, height: 90, emoji: "👍" },
+  media: { width: 340, height: 96 },
+  embed: { width: 560, height: 340 },
 };
 
 export function createObject(type, fields = {}) {
@@ -202,15 +70,41 @@ export function votesOf(object) {
   return Object.entries(object).filter(([field, value]) => voterOf(field) && value > 0).reduce((sum, [, value]) => sum + value, 0);
 }
 
+// How often each emoji stands on an object: [["👍", ["vadim", "claude"]], ...].
+export function reactionsOf(object) {
+  const found = new Map();
+  for (const [field, value] of Object.entries(object)) {
+    const person = field.startsWith("react.") && reactorOf(field);
+    for (const emoji of person ? value.split(" ").filter(Boolean) : []) {
+      found.set(emoji, [...(found.get(emoji) || []), person]);
+    }
+  }
+  return [...found];
+}
+
+export function isWidget(object) {
+  return WIDGET_TYPES.includes(object.type);
+}
+
+export function isContainer(object) {
+  return CONTAINER_TYPES.includes(object.type);
+}
+
 export function isSolid(object) {
   return !["connector", "comment", "reply"].includes(object.type);
 }
 
-// Frames lie under everything else: a frame is a sheet of paper, not a thing on it.
+// Frames lie under everything else: a frame is a sheet of paper, not a thing on it. Lanes lie on the sheet, under the things.
+const LAYER_OF_TYPE = { frame: 0, lanes: 1 };
 export function byLayer(first, second) {
-  const firstFrame = first.type === "frame" ? 0 : 1;
-  const secondFrame = second.type === "frame" ? 0 : 1;
-  return firstFrame - secondFrame || (first.z || 0) - (second.z || 0) || (first.id < second.id ? -1 : 1);
+  return (LAYER_OF_TYPE[first.type] ?? 2) - (LAYER_OF_TYPE[second.type] ?? 2) || (first.z || 0) - (second.z || 0)
+    || (first.id < second.id ? -1 : 1);
+}
+
+// Hidden itself, lying in a hidden frame, or a line to something hidden.
+export function isHidden(object, objects) {
+  return !!(object.hidden || (object.frame && objects.get(object.frame)?.hidden)
+    || (object.type === "connector" && (objects.get(object.fromId)?.hidden || objects.get(object.toId)?.hidden)));
 }
 
 export function topLayer(objects) {

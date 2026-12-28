@@ -1,12 +1,15 @@
 // The bar of a chosen object: only what can be done with it now. Computer: above the object. Phone: under the thumb, above the tools.
-import { PALETTE, SHAPE_LABEL, SHAPES, votesOf } from "./shared/objects.mjs";
+import { isWidget, PALETTE, votesOf } from "./shared/objects.mjs";
 import { uniteBounds } from "./shared/geometry.mjs";
 import { arrangeFrame } from "./shared/layout.mjs";
+import { CLUSTER_WAYS } from "./shared/cluster.mjs";
 import { fillColor, strongColor } from "./shared/draw.mjs";
 import { element, iconButton, openMenu } from "./dom.mjs";
 import { icon } from "./icons.mjs";
+import { colorPanel, emojiPanel, frameSizes, linePanel, openPanel, shapeKits, stickySizes, tagPanel, textPanel } from "./look_menus.mjs";
+import { trashOf, widgetButtons } from "./properties_widgets.mjs";
+import { WRITTEN } from "./tool_look.mjs";
 
-const TEXT_SIZES = [0, 14, 18, 24, 36, 48, 72, 120];
 const LINE_WIDTHS = [2, 3, 5, 9, 18];
 const DISTANCE = 44;
 const EDGE = 8;
@@ -15,7 +18,6 @@ const ALIGNMENT = [
   ["left", "По левому краю"], ["center", "По центру"], ["right", "По правому краю"], ["top", "По верхнему краю"], ["middle", "По середине"],
     ["bottom", "По нижнему краю"],
 ];
-const LINE_STYLE = { elbow: "Ломаная", curve: "Плавная", straight: "Прямая" };
 
 export function swatches(chosen, isStrong, pick, theme) {
   return element("div", { class: "swatches" }, Object.entries(PALETTE).map(([name, { label }]) => element("button", {
@@ -46,7 +48,7 @@ export class PropertyBar {
     }
     // Rebuilt only when it would look different, so a poll never takes a button away from under a finger.
     const signature = JSON.stringify([chosen.length > 60
-      ? chosen.length : chosen.map(object => ({ ...object, x: 0, y: 0, points: 0, bends: 0 })), tools.isAdding]);
+      ? chosen.length : chosen.map(object => ({ ...object, x: 0, y: 0, points: 0, bends: 0 })), tools.isAdding, tools.part]);
     if (signature !== this.signature) {
       this.signature = signature;
       this.node.replaceChildren(...this.build(chosen).filter(Boolean));
@@ -86,6 +88,14 @@ export class PropertyBar {
     return button;
   }
 
+  swatches(current, pick) {
+    return swatches(current, false, pick, this.screen.view.theme);
+  }
+
+  shade(color) {
+    return color ? fillColor(color) : "transparent";
+  }
+
   build(chosen) {
     const { tools, screen } = this;
     const { store } = screen;
@@ -95,6 +105,10 @@ export class PropertyBar {
     const discuss = isOne && !["connector", "pen"].includes(first.type) ? [
       this.button("vote", "Отдать голос", () => tools.vote(first, 1)),
       first[`votes.${store.me.id}`] ? this.button("minus", "Забрать голос", () => tools.vote(first, -1)) : null,
+      this.panelButton("smile", "Отметить эмодзи", () => ({ close }) => emojiPanel(emoji => {
+        close();
+        tools.react(store.objects.get(first.id), emoji);
+      })()),
       votesOf(first) ? element("span", { class: "count", title: "Голосов" }, String(votesOf(first))) : null,
     ] : [];
     const comment = isOne ? this.button("comment", "Комментарий", () => screen.commentOn(first)) : null;
@@ -102,21 +116,39 @@ export class PropertyBar {
       return [...discuss, comment];
     }
     if (chosen.every(object => object.locked)) {
-      return [this.button("unlock", "Снять замок", () => tools.lock()), ...discuss, comment];
+      const isForeign = !chosen.some(object => tools.mayUnlock(object));
+      return [this.button("unlock", isForeign ? "Чужой замок, снять нельзя" : "Снять замок", () => tools.lock()), ...discuss, comment];
     }
-    const colored = chosen.filter(object => !["picture", "card", "wiki", "link", "comment"].includes(object.type));
+    const widget = isOne && isWidget(first) ? first : null;
+    const colored = chosen.filter(object => !["picture", "card", "wiki", "link", "comment", "media", "embed",
+      "sticker"].includes(object.type)
+      && (!isWidget(object) || object.type === "doc") && !widget);
     const isLine = all("connector", "pen", "text");
     return [
-      all("card", "wiki", "link", "picture") && isOne ? this.button("arrow_line", "Открыть", () => screen.openLink(first)) : null,
+      ...(widget ? widgetButtons(this, widget) : []),
+      all("card", "wiki", "link", "picture", "media", "embed") && isOne
+        ? this.button("arrow_line", "Открыть", () => screen.openLink(first)) : null,
+      all("picture") && isOne ? this.button("crop", "Обрезать", () => screen.cropPicture(first)) : null,
       colored.length ? this.colorButton(colored, isLine) : null,
-      all("shape") ? this.menuButton("shape", "Форма",
-        () => SHAPES.map(shape => ({ name: shape, label: SHAPE_LABEL[shape], run: () => tools.change({ shape }) }))) : null,
+      all("shape") ? this.panelButton("shape", "Форма", () => ({ close }) => shapeKits(first.shape, shape => {
+        close();
+        tools.change({ shape });
+      })) : null,
+      all("sticky") ? this.panelButton("size", "Размер", () => ({ close }) => [stickySizes(first, name => {
+        close();
+        tools.resizeStickies(name);
+      })]) : null,
+      isOne && first.type === "frame" ? this.panelButton("size", "Размер рамки", () => ({ close }) => [frameSizes(first, size => {
+        close();
+        tools.resizeFrameTo(first, size);
+      })]) : null,
       chosen.some(object => ["sticky", "text", "shape"].includes(object.type)) && !all("connector")
-        ? this.menuButton("text", "Размер и вид текста", () => this.textMenu(chosen)) : null,
-      all("connector") ? this.menuButton("connector", "Вид линии", () => this.lineMenu(first)) : null,
+        ? this.panelButton("text", "Размер и вид текста", () => textPanel(this, object => WRITTEN.includes(object.type))) : null,
+      all("sticky") ? this.panelButton("tag", "Метки", () => tagPanel(this)) : null,
+      all("connector") ? this.panelButton("connector", "Вид линии", () => linePanel(this)) : null,
       all("pen") ? this.menuButton("pen", "Толщина", () => LINE_WIDTHS.map(
         lineWidth => ({ name: `width${lineWidth}`, label: `${lineWidth} px`, run: () => tools.change({ lineWidth }) }))) : null,
-      isOne && ["sticky", "text", "shape", "frame", "connector", "link"].includes(first.type)
+      isOne && ["sticky", "text", "shape", "frame", "connector", "link", "media", "embed"].includes(first.type)
         ? this.button("edit", first.type === "connector" ? "Подпись" : "Изменить текст", () => tools.edit(first.id)) : null,
       isOne && first.type === "frame" ? this.menuButton("align", "Навести порядок в рамке", () => this.frameMenu(first)) : null,
       isOne ? null : this.menuButton("align", "Выровнять", () => this.alignMenu(chosen)),
@@ -131,57 +163,24 @@ export class PropertyBar {
         tools.isAdding = !tools.isAdding;
         this.update();
       }, { "aria-pressed": String(tools.isAdding) }) : null,
-      this.button("trash", "Удалить", () => tools.remove()),
+      (widget && trashOf(this, widget)) || this.button("trash", "Удалить", () => tools.remove()),
       this.menuButton("more", "Ещё", () => screen.objectMenu()),
     ];
+  }
+
+  // A button that opens a panel of look_menus.mjs.
+  panelButton(name, label, build, face = null) {
+    const button = element("button", { type: "button", class: "tool", title: label, "aria-label": label, "aria-haspopup": "dialog",
+      "data-action": name, onclick: () => openPanel(button, build()) }, face || icon(name));
+    return button;
   }
 
   colorButton(colored, isLine) {
     const { theme } = this.screen.view;
     const current = colored[0].color || "";
     const shown = current ? (isLine ? strongColor(current, theme) : fillColor(current)) : "transparent";
-    const button = element("button", { type: "button", class: "tool", title: "Цвет", "aria-label": "Цвет", "data-action": "color",
-      onclick: () => {
-      const close = openMenu(button, [swatches(current, isLine, color => {
-        close();
-        this.tools.change({ color }, object => colored.some(entry => entry.id === object.id));
-      }, theme)]);
-    } }, element("span", { class: "dot", style: `--swatch: ${shown}` }));
-    return button;
-  }
-
-  textMenu(chosen) {
-    const { tools } = this;
-    const written = object => ["sticky", "text", "shape"].includes(object.type);
-    const [first] = chosen.filter(written);
-    return [
-      { icon: "bold", label: first.bold ? "Обычный" : "Жирный", run: () => tools.change({ bold: first.bold ? null : true }, written) },
-      ...[["left", "Влево"], ["center", "По центру"], ["right", "Вправо"]].map(
-        ([align, label]) => ({ name: `text_${align}`, label, run: () => tools.change({ align }, written) })),
-      ...TEXT_SIZES.filter(size => size || first.type !== "text").map(size => ({
-        name: `size${size}`, icon: (first.textSize || 0) === size ? "check" : "", label: size ? `${size} px` : "Размер сам",
-          run: () => tools.change({ textSize: size || null }, written),
-      })),
-    ];
-  }
-
-  lineMenu(first) {
-    const { tools } = this;
-    const toEnd = first.toEnd || "arrow";
-    const fromEnd = first.fromEnd || "none";
-    return [
-      ...Object.entries(LINE_STYLE)
-        .map(([style, label]) => ({ name: style, icon: (first.style || "elbow") === style ? "check" : "", label,
-        run: () => tools.change({ style, bends: null, textAt: null }) })),
-      { name: "to_end", icon: toEnd === "arrow" ? "check" : "", label: "Стрелка в конце",
-        run: () => tools.change({ toEnd: toEnd === "arrow" ? "none" : "arrow" }) },
-      { name: "from_end", icon: fromEnd === "arrow" ? "check" : "", label: "Стрелка в начале",
-        run: () => tools.change({ fromEnd: fromEnd === "arrow" ? "none" : "arrow" }) },
-      { name: "dash", icon: first.dash ? "check" : "", label: "Пунктир", run: () => tools.change({ dash: first.dash ? null : true }) },
-      ...LINE_WIDTHS.slice(0, 4)
-        .map(lineWidth => ({ name: `width${lineWidth}`, icon: (first.lineWidth || 3) === lineWidth ? "check" : "",
-        label: `Толщина ${lineWidth}`, run: () => tools.change({ lineWidth }) })),
-    ];
+    return this.panelButton("color", "Цвет", () => colorPanel(this, colored, isLine),
+      element("span", { class: "dot", style: `--swatch: ${shown}` }));
   }
 
   alignMenu(chosen) {
@@ -191,6 +190,8 @@ export class PropertyBar {
       chosen.length > 2 ? { name: "distribute_x", label: "Равные промежутки по ширине", run: () => tools.distribute("x") } : null,
       chosen.length > 2 ? { name: "distribute_y", label: "Равные промежутки по высоте", run: () => tools.distribute("y") } : null,
       { name: "tidy", icon: "template", label: "Разложить сеткой", run: () => tools.tidy() },
+      ...(chosen.filter(object => object.type === "sticky").length > 1 ? Object.entries(CLUSTER_WAYS).map(([by, label]) => (
+        { name: `cluster_${by}`, icon: by === "tag" ? "tag" : "", label: `Собрать ${label}`, run: () => tools.cluster(by) })) : []),
     ];
   }
 

@@ -20,7 +20,8 @@ export function picturesIn(data) {
   const files = [...data.files].filter(file => file.type.startsWith("image/"));
   const html = data.getData("text/html");
   const parsed = html ? new DOMParser().parseFromString(html, "text/html") : null;
-  const named = parsed ? [...parsed.images].map(image => image.getAttribute("src") || "").filter(source => /^(https?:|data:image\/)/i.test(source)) : [];
+  const named = parsed ? [...parsed.images].map(image => image.getAttribute("src")
+    || "").filter(source => /^(https?:|data:image\/)/i.test(source)) : [];
   if (files.length) {
     const source = files.length === 1 && named.length === 1 && /^https?:/i.test(named[0]) ? named[0] : "";
     return files.map(file => ({ file, url: source }));
@@ -79,7 +80,8 @@ export function layPictures(pictures, gap) {
     return { width, height, places: [{ x: 0, y: 0, width, height }] };
   }
   // A small picture grows no more than twice, otherwise it is only blur.
-  const widths = pictures.map(({ width, height }) => Math.max(40, Math.min(900, Math.round(Math.min(ROW_HEIGHT, height * 2) * width / height))));
+  const widths = pictures.map(({ width, height }) => Math.max(40,
+    Math.min(900, Math.round(Math.min(ROW_HEIGHT, height * 2) * width / height))));
   const heights = pictures.map(({ width, height }, index) => Math.max(1, Math.round(widths[index] * height / width)));
   const longest = Math.max(...widths, Math.sqrt(widths.reduce((sum, width) => sum + width + gap, 0) * (ROW_HEIGHT + gap) * 1.5));
   const places = [];

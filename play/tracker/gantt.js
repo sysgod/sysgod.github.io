@@ -1,4 +1,4 @@
-// «Сроки»: bars on a time scale. A mouse drags a bar, its ends and the arrow to another bar; whoever waits moves by itself (operation reschedule).
+// «Сроки»: bars on a time scale. A mouse, or a finger after a short hold, drags a bar, its ends and the arrow to another bar; whoever waits moves by itself (operation reschedule).
 import { addDays, dayNumber, fromIso, html, isoDate, plural, raw, shortDate, toast } from "tracker/base";
 import { api, attempt, canEdit, isClosed } from "tracker/api";
 import { empty } from "tracker/views";
@@ -46,7 +46,8 @@ export function timelineView(items) {
   const canDrag = item => canEdit() && !isClosed(item.status);
   const height = dated.length * LINE_HEIGHT + 20;
   return html`<div class="scalebar">${Object.entries(SCALES).map(([name, [title]]) => html`<button type="button" class="chipbutton ${name === scale ? "on" : ""}" data-act="scale"
-      data-scale="${name}">${title}</button>`)}<span class="muted finehint">${canEdit() ? "Тяни полосу или её край мышью. Кружок справа: протяни к записи, которая ждёт эту." : ""}</span></div>
+      data-scale="${name}">${title}</button>`)}<span class="muted finehint">${canEdit() ? "Тяни полосу или её край мышью. Кружок справа: протяни к записи, которая ждёт эту."
+      : ""}</span><span class="muted fingerhint">${canEdit() ? "Подержи полосу или её край и веди пальцем." : ""}</span></div>
     <div class="timeline" data-today="${left(today)}" data-day-width="${width}"><div class="timebody" style="width:${count * width}px"><div class="timehead">${headOf(days, width, today)}</div>
     <div class="timelines" style="height:${height}px"><i class="now" style="left:${left(today) + width / 2}px"></i>
       <svg width="${count * width}" height="${height}" aria-hidden="true"><defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
@@ -58,11 +59,15 @@ export function timelineView(items) {
         ${canDrag(item) ? html`<i class="joint" data-edge="joint"></i>` : ""}</a>`)}</div></div></div>`;
 }
 
-// ---------------------------------------------------------------- drag with a mouse; on a phone the dates are changed in the card
+// ---------------------------------------------------------------- drag: a mouse at once, a finger after a hold, so scrolling stays free
 
+const HOLD_MS = 350;
+const FINGER_SLIP = 8;
 let held = null;
 
 function release() {
+  clearTimeout(held?.timer);
+  held?.bar.classList.remove("held");
   held?.hint?.remove();
   held?.target?.classList.remove("over");
   const finished = held;
@@ -73,13 +78,36 @@ function release() {
 
 document.addEventListener("pointerdown", event => {
   const bar = event.target.closest?.("[data-bar]");
-  if (!bar || event.button !== 0 || event.pointerType === "touch") {
+  if (!bar || event.button !== 0 || held) {
     return;
   }
-  event.preventDefault();
+  const isFinger = event.pointerType === "touch";
+  if (!isFinger) {
+    event.preventDefault();
+  }
   const edge = event.target.dataset.edge || "";
   held = { bar, edge, x: event.clientX, days: 0, width: Number(bar.closest(".timeline").dataset.dayWidth), from: bar.dataset.from, to: bar.dataset.to, isMoved: false,
-    left: bar.offsetLeft, size: bar.offsetWidth };
+    left: bar.offsetLeft, size: bar.offsetWidth, y: event.clientY, pointer: event.pointerId, isReady: !isFinger };
+  if (isFinger) {
+    const waiting = held;
+    held.timer = setTimeout(() => {
+      waiting.isReady = true;
+      bar.classList.add("held");
+      navigator.vibrate?.(15);
+    }, HOLD_MS);
+  }
+});
+
+// Until the hold is over the finger scrolls; after it the page stands still.
+document.addEventListener("touchmove", event => {
+  if (held?.isReady && event.cancelable) {
+    event.preventDefault();
+  }
+}, { passive: false });
+document.addEventListener("contextmenu", event => {
+  if (held && event.target.closest?.("[data-bar]") && !held.isMoved && held.timer) {
+    event.preventDefault();
+  }
 });
 
 function datesOf({ edge, from, to, days }) {
@@ -89,10 +117,16 @@ function datesOf({ edge, from, to, days }) {
 }
 
 document.addEventListener("pointermove", event => {
-  if (!held) {
+  if (!held || event.pointerId !== held.pointer) {
     return;
   }
   const distance = event.clientX - held.x;
+  if (!held.isReady) {
+    if (Math.hypot(distance, event.clientY - held.y) > FINGER_SLIP) {
+      release();
+    }
+    return;
+  }
   if (!held.isMoved && Math.abs(distance) < 5 && held.edge !== "joint") {
     return;
   }

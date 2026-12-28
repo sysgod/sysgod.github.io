@@ -1,14 +1,23 @@
 // The list of boards: projects and folders, pictures, search, copy, trash, new board from a template.
-import { listTemplates } from "./shared/templates.mjs";
 import { fillColor } from "./shared/draw.mjs";
 import { call } from "./api.mjs";
 import { confirmDialog, element, iconButton, openMenu, pickFiles, timeAgo, toast } from "./dom.mjs";
-import { boardForm, readCanvasFile } from "./screen.mjs";
+import { boardForm, readCanvasFile } from "./forms.mjs";
+import { openAccess, toggleTemplate } from "./manage.mjs";
 import { icon } from "./icons.mjs";
 
 const SPACE = "http://www.w3.org/2000/svg";
 const SEARCH_DELAY_MS = 300;
 const NO_PROJECT = "Без проекта";
+const LOOK_KEY = "boards_list_look";
+const SORTS = { updated: ["Сначала изменённые", (first, second) => second.updated - first.updated],
+  opened: ["Сначала открытые мной", (first, second) => second.opened - first.opened || second.updated - first.updated],
+  created: ["Сначала новые", (first, second) => second.created - first.created],
+  title: ["По названию", (first, second) => first.title.localeCompare(second.title, "ru", { numeric: true })] };
+const SHOWN = { all: ["Все доски", () => true], starred: ["Со звездой", board => board.starred],
+  mine: ["Мои", (board, me) => board.owner === me],
+  opened: ["Недавно открытые", board => board.opened > 0], shared: ["Со ссылкой для гостей", board => board.shared],
+  templates: ["Шаблоны", board => board.template] };
 
 function shape(tag, attributes) {
   const node = document.createElementNS(SPACE, tag);
@@ -48,6 +57,25 @@ export class BoardList {
     this.onLost = onLost;
     this.filter = { query: "", project: null, trash: false };
     this.boards = [];
+    this.look = { sort: "updated", shown: "all", rows: false, ...JSON.parse(localStorage.getItem(LOOK_KEY) || "{}") };
+  }
+
+  setLook(changes) {
+    Object.assign(this.look, changes);
+    localStorage.setItem(LOOK_KEY, JSON.stringify(this.look));
+    this.show();
+  }
+
+  lookTools() {
+    const pick = (name, options, label) => {
+      const node = element("select", { "aria-label": label, "data-look": name, onchange: () => this.setLook({ [name]: node.value }) },
+        Object.entries(options).map(([value, [text]]) => element("option", { value }, text)));
+      node.value = options[this.look[name]] ? this.look[name] : Object.keys(options)[0];
+      return node;
+    };
+    this.rowsButton = iconButton("rows", "Списком или картинками", () => this.setLook({ rows: !this.look.rows }),
+      { "data-action": "rows" });
+    return element("div", { class: "listtools" }, pick("shown", SHOWN, "Какие доски"), pick("sort", SORTS, "Порядок"), this.rowsButton);
   }
 
   async open() {
@@ -72,7 +100,7 @@ export class BoardList {
         iconButton("import", "Загрузить JSON Canvas новой доской", () => this.importBoard(), { "data-action": "import" }),
         element("button", { type: "button", class: "primary", "data-action": "new", onclick: () => this.openNew() }, icon("plus", 18),
           element("span", {}, "Новая доска"))),
-      this.projects, this.grid));
+      this.lookTools(), this.projects, this.grid));
     this.grid.replaceChildren(...Array.from({ length: 6 }, () => element("div", { class: "card waiting", "aria-hidden": "true" })));
     await this.load();
   }
@@ -87,11 +115,12 @@ export class BoardList {
     this.request = (this.request || 0) + 1;
     const mine = this.request;
     try {
-      const { boards } = await call("boards", { ...(query ? { query } : {}), ...(trash ? { trash } : {}) });
+      const { boards, me } = await call("boards", { ...(query ? { query } : {}), ...(trash ? { trash } : {}) });
       if (mine !== this.request || this.isClosed) {
         return;
       }
       this.boards = boards;
+      this.me = me;
       if (!query && !trash) {
         localStorage.setItem("boards_projects", JSON.stringify([...new Set(boards.map(board => board.project).filter(Boolean))]));
       }
@@ -111,7 +140,12 @@ export class BoardList {
   }
 
   show() {
-    const { filter, boards } = this;
+    const { filter, look } = this;
+    const [, isShown] = SHOWN[look.shown] || SHOWN.all;
+    const [, compare] = SORTS[look.sort] || SORTS.updated;
+    const boards = this.boards.filter(board => isShown(board, this.me)).sort(compare);
+    this.grid.classList.toggle("rows", look.rows);
+    this.rowsButton.setAttribute("aria-pressed", String(look.rows));
     this.trashButton.setAttribute("aria-pressed", String(filter.trash));
     const counts = new Map();
     boards.forEach(board => counts.set(board.project || "", (counts.get(board.project || "") || 0) + 1));
@@ -149,6 +183,14 @@ export class BoardList {
 
   emptyState() {
     const { query, trash } = this.filter;
+    if (this.boards.length && this.look.shown !== "all") {
+      return element("div", { class: "state" }, element("h2", {}, "Здесь пусто"),
+        element("p", {}, `Досок «${SHOWN[this.look.shown][0]}» нет.`),
+        element("button", { type: "button", class: "primary", "data-action": "show-all", onclick: () => {
+          this.root.querySelector("[data-look=shown]").value = "all";
+          this.setLook({ shown: "all" });
+        } }, "Показать все"));
+    }
     if (trash) {
       return element("div", { class: "state" }, element("h2", {}, "Корзина пуста"));
     }
@@ -164,11 +206,32 @@ export class BoardList {
   card(board) {
     const about = [board.project, board.folder].filter(Boolean).join(" / ");
     const { trash } = this.filter;
-    const face = [previewPicture(board.preview), element("b", {}, board.title),
+    const face = [previewPicture(board.preview), element("b", {}, board.title, this.marksOf(board)),
       element("span", { class: "muted" }, [about, `${timeAgo(board.updated)}, ${board.updated_by}`].filter(Boolean).join(" · "))];
     const main = trash ? element("div", { class: "cardface" }, face) : element("a", { class: "cardface", href: `#/${board.id}` }, face);
     const menu = iconButton("more", `Действия: ${board.title}`, () => openMenu(menu, this.menuOf(board)), { class: "tool cardmenu" });
-    return element("article", { class: "card", "data-board": board.id }, main, menu);
+    const star = trash ? null : iconButton("star", board.starred ? "Снять звезду" : "Отметить звездой", () => this.star(board),
+      { class: "tool star", "aria-pressed": String(board.starred) });
+    return element("article", { class: "card", "data-board": board.id }, main, star, menu);
+  }
+
+  marksOf(board) {
+    const marks = [board.team === "closed" && ["lock", "Открыта только названным людям"], board.shared && ["link",
+      "Есть ссылка для гостей"],
+      board.template && ["template", "Шаблон"]].filter(Boolean);
+    return marks.length ? element("span", { class: "marks" }, marks.map(([name, label]) => element("i",
+      { title: label, "aria-label": label },
+      icon(name, 16)))) : null;
+  }
+
+  async star(board) {
+    try {
+      const { starred } = await call("board_star", { board: board.id, on: !board.starred });
+      board.starred = starred;
+      this.show();
+    } catch (error) {
+      toast(error.message, { isBad: true });
+    }
   }
 
   menuOf(board) {
@@ -187,20 +250,27 @@ export class BoardList {
           `«${board.title}» со всеми версиями и картинками исчезнет. Вернуть её будет нельзя.`, "Удалить навсегда",
             run("board_purge", {}, "Доска удалена навсегда")) }];
     }
+    const mayEdit = ["edit", "manage"].includes(board.level);
     return [
-      { icon: "edit", label: "Название, проект, папка", run: () => boardForm("Доска", board, "Сохранить", async given => {
+      { name: "access", icon: "people", label: "Кому открыта", run: () => openAccess(board.id, () => this.load()) },
+      mayEdit ? { name: "template", icon: "template", label: board.template ? "Больше не шаблон" : "Сделать шаблоном", run: async () => {
+        await toggleTemplate(board.id, !board.template).catch(error => toast(error.message, { isBad: true }));
+        this.load();
+      } } : null,
+      mayEdit && { icon: "edit", label: "Название, проект, папка", run: () => boardForm("Доска", board, "Сохранить", async given => {
         await call("board_set", { board: board.id, ...given });
         this.load();
       }) },
       { icon: "copy", label: "Сделать копию", run: run("board_copy", {}, "Копия готова") },
-      { icon: "trash", label: "В корзину", isBad: true, run: async () => {
+      mayEdit && { icon: "trash", label: "В корзину", isBad: true, run: async () => {
         await run("board_trash", {}, "Доска в корзине")();
       } },
     ];
   }
 
-  openNew() {
-    const options = [{ id: "", title: "Пустая", summary: "чистый холст" }, ...listTemplates()];
+  async openNew() {
+    const { templates: known } = await call("templates", {}).catch(() => ({ templates: [] }));
+    const options = [{ id: "", title: "Пустая", summary: "чистый холст" }, ...known];
     const templates = element("div", { class: "templates choice", role: "radiogroup", "aria-label": "Шаблон" },
       options.map(({ id, title, summary }) => element("label", { class: "template" },
       element("input", { type: "radio", name: "template", value: id, ...(id ? {} : { checked: true }) }), element("b", {}, title),

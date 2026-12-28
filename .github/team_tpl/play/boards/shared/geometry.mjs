@@ -13,6 +13,28 @@ export function centerOf(bounds) {
   return [bounds.x + bounds.width / 2, bounds.y + bounds.height / 2];
 }
 
+// Turns a point around the middle of an object by its angle; back = the other way, from the board into the object.
+export function turnPoint(object, x, y, back = false) {
+  if (!object.angle) {
+    return [x, y];
+  }
+  const [middleX, middleY] = centerOf(boundsOf(object));
+  const angle = object.angle * Math.PI / 180 * (back ? -1 : 1);
+  const [alongX, alongY] = [x - middleX, y - middleY];
+  return [middleX + alongX * Math.cos(angle) - alongY * Math.sin(angle), middleY + alongX * Math.sin(angle) + alongY * Math.cos(angle)];
+}
+
+// The straight box around a turned object.
+export function turnedBounds(object) {
+  const bounds = boundsOf(object);
+  if (!object.angle) {
+    return bounds;
+  }
+  const corners = [[0, 0], [1, 0], [1, 1], [0, 1]].map(([shareX, shareY]) =>
+    turnPoint(object, bounds.x + bounds.width * shareX, bounds.y + bounds.height * shareY));
+  return uniteBounds(corners.map(corner => ({ x: corner[0], y: corner[1], width: 0, height: 0 })));
+}
+
 export function uniteBounds(list) {
   if (!list.length) {
     return null;
@@ -75,7 +97,7 @@ export function nearestSide(bounds, x, y) {
 function endOf(connector, end, objects) {
   const holder = connector[`${end}Id`] && objects.get(connector[`${end}Id`]);
   if (holder) {
-    return { bounds: boundsOf(holder), side: connector[`${end}Side`] };
+    return { bounds: turnedBounds(holder), side: connector[`${end}Side`] };
   }
   if (Number.isFinite(connector[`${end}X`]) && Number.isFinite(connector[`${end}Y`])) {
     return { point: [connector[`${end}X`], connector[`${end}Y`]] };
@@ -226,17 +248,6 @@ export function routeConnector(connector, objects) {
   return { points, path: roundedPath(points, 12), start, end };
 }
 
-export function arrowHead(points, size) {
-  const [tipX, tipY] = points[points.length - 1];
-  let index = points.length - 2;
-  while (index > 0 && Math.hypot(points[index][0] - tipX, points[index][1] - tipY) < size * 0.8) {
-    index -= 1;
-  }
-  const angle = Math.atan2(tipY - points[index][1], tipX - points[index][0]);
-  const wing = turn => `${show(tipX - Math.cos(angle + turn) * size)} ${show(tipY - Math.sin(angle + turn) * size)}`;
-  return `M${wing(0.45)}L${show(tipX)} ${show(tipY)}L${wing(-0.45)}`;
-}
-
 export function distanceToPath(points, x, y) {
   let nearest = Infinity;
   for (let i = 1; i < points.length; i++) {
@@ -291,10 +302,11 @@ export function hits(object, x, y, tolerance, objects) {
     const route = routeConnector(object, objects);
     return !!route && distanceToPath(route.points, x, y) <= tolerance + (object.lineWidth || 3) / 2;
   }
+  const [ownX, ownY] = turnPoint(object, x, y, true);
   if (object.type === "pen") {
-    return distanceToPath(strokePoints(object), x, y) <= tolerance + (object.lineWidth || 4) / 2;
+    return distanceToPath(strokePoints(object), ownX, ownY) <= tolerance + (object.lineWidth || 4) / 2;
   }
-  return holdsPoint(object.type === "comment" ? growBounds(boundsOf(object), tolerance / 2) : boundsOf(object), x, y);
+  return holdsPoint(object.type === "comment" ? growBounds(boundsOf(object), tolerance / 2) : boundsOf(object), ownX, ownY);
 }
 
 // Lines through the edges and centres of the others; returns the correction and the guides to draw.

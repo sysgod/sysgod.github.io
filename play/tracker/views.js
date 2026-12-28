@@ -1,4 +1,6 @@
 // The views of the tracker: list, board, calendar, timeline, gallery, overview and the special pages. Every function returns safe HTML.
+import { accessLine, connectionsBlock } from "tracker/team";
+import { slidesButton } from "tracker/slides";
 import { addDays, ago, durationText, fromIso, fullTime, html, icon, isoDate, markdown, plural, raw, shortDate } from "tracker/base";
 import { gameView } from "tracker/games";
 import { canEdit, isClosed, isOwner, label, personName, projectTitle, state, statusesOf, vocabulary } from "tracker/api";
@@ -24,7 +26,7 @@ export const FIELD_LABEL = {
   device: "устройство", reference: "референс", link: "ссылка", verdict: "оценка", prototype: "прототип", production: "продакшен",
   proof: "доказательство", cover: "обложка", tags: "метки", also_in: "ещё в проектах", blocked_by: "ждёт", followers: "следят", brief: "бриф",
   custom: "свои поля", created: "создано", trashed: "корзина", duplicate_of: "дубликат", claimed_by: "делает", reopened: "открыта снова", file: "файл",
-  estimate: "оценка", due_time: "время срока",
+  estimate: "оценка", due_time: "время срока", access: "кто видит",
 };
 export const TYPE_PLURAL = { bug: "Баги", change: "Правки", task: "Задачи", idea: "Идеи" };
 const GROUPS = { status: "по статусу", section: "по разделам", priority: "по приоритету", assignee: "по людям", type: "по типу", project: "по проектам",
@@ -163,7 +165,8 @@ export function calendarView(items, month) {
     <button type="button" class="ghost" data-act="month" data-step="1" aria-label="Следующий месяц">›</button>
     <button type="button" class="ghost" data-act="month" data-step="0">Сегодня</button>
     <span class="muted">${without ? `Без срока: ${without}` : ""}</span><span class="grow"></span>
-    <button type="button" class="ghost" data-act="ics-save" title="Файл для Google Calendar, Outlook и телефона">Файл .ics</button></div>
+    <button type="button" class="ghost" data-act="ics-save" title="Файл для Google Calendar, Outlook и телефона">Файл .ics</button>
+    <button type="button" class="ghost" data-act="calendar-link" title="Сроки сами обновляются в твоём календаре">Подписаться</button></div>
     <div class="calendar">${["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].map(name => html`<b class="weekday">${name}</b>`)}
     ${days.slice(0, weeks * 7).map(day => html`<div class="day ${day.slice(0, 7) === month ? "" : "other"} ${day === today ? "today" : ""}"
       data-drop-field="due_date" data-drop-value="${day}"><button type="button" class="daynumber" data-act="new" data-due="${day}"
@@ -204,7 +207,7 @@ export function overviewView(data) {
     <section class="panelbox"><h3>О проекте</h3>
       ${project.description ? html`<div class="text">${markdown(project.description)}</div>` : html`<p class="muted">Описания пока нет.</p>`}
       <p class="muted">Версия сейчас: <b>${data.current_version}</b>${project.owner ? html` · ведёт ${personName(project.owner)}` : ""}
-      ${project.folders.length ? html` · ${project.folders.join(", ")}` : ""}</p>
+      ${project.folders.length ? html` · ${project.folders.join(", ")}` : ""}</p>${accessLine(project)}
       ${canEdit() ? html`<button type="button" class="ghost" data-act="project-edit">Изменить проект</button>
       <button type="button" class="ghost danger" data-act="project-trash">Удалить проект</button>` : ""}</section>
     <section class="panelbox"><h3>Как дела</h3>
@@ -216,8 +219,9 @@ export function overviewView(data) {
         <textarea name="text" rows="3" required placeholder="Что сделано, что мешает, что дальше"></textarea><div class="actions"><button class="primary">Написать</button>
         <button type="button" class="ghost" data-act="status-draft">Заполнить из записей</button></div></form>` : ""}
       ${updates.length > 2 ? html`<button type="button" class="ghost small" data-act="status-all">Вся история</button>` : ""}</section>
-    <section class="panelbox"><h3>Формы и файлы</h3><div class="actions"><a class="ghost" href="#/forms?project=${encodeURIComponent(project.key)}">${icon("form", 16)} Формы</a>
+    <section class="panelbox notpaper"><h3>Формы и файлы</h3><div class="actions"><a class="ghost" href="#/forms?project=${encodeURIComponent(project.key)}">${icon("form", 16)} Формы</a>
       <a class="ghost" href="#/files?project=${encodeURIComponent(project.key)}">${icon("files", 16)} Все файлы проекта</a>
+      <a class="ghost" href="#/messages?project=${encodeURIComponent(project.key)}">${icon("comment", 16)} Сообщения</a>${slidesButton}
       ${canEdit() ? html`<button type="button" class="ghost" data-act="setup-copy">Взять настройки другого проекта</button>` : ""}</div></section>
     <section class="panelbox"><h3>Версии</h3><table class="table"><thead><tr><th>Версия</th><th>Состояние</th><th>Исправлено</th><th>Найдено багов</th>
       <th>Осталось</th></tr></thead><tbody>${versions.map(version => html`<tr><td><a href="#/project/${encodeURIComponent(project.key)}/list?version=${encodeURIComponent(version.name)}&status=all">
@@ -231,7 +235,7 @@ export function overviewView(data) {
     <section class="panelbox"><h3>Новые записи за 30 дней</h3>${data.per_day.length ? html`<div class="bars">${data.per_day.map(day => html`<i
       style="height:${Math.round(day.created / most * 100)}%" title="${shortDate(day.day)}: заведено ${day.created}, из них закрыто ${day.closed}"></i>`)}</div>`
       : html`<p class="muted">За 30 дней ничего не заводили.</p>`}</section>
-    <section class="panelbox"><h3>Разделы</h3>${sections.map(section => html`<form data-form="section" data-id="${section.id}" class="inline">
+    <section class="panelbox notpaper"><h3>Разделы</h3>${sections.map(section => html`<form data-form="section" data-id="${section.id}" class="inline">
       <input name="title" value="${section.title}" required aria-label="Название раздела"><button class="ghost">Сохранить</button>
       <button type="button" class="ghost" data-act="section-remove" data-id="${section.id}">Удалить</button></form>`)}
       ${canEdit() ? html`<form data-form="section" class="inline"><input name="title" required placeholder="Новый раздел" aria-label="Новый раздел">
@@ -260,7 +264,7 @@ export function myView({ todo, check, answer, blockers, sections }) {
     ${block("Ждут твоего ответа", answer)}${block("Ждут других", waiting)}${block("Блокеры студии", blockers)}</div>`;
 }
 
-const NOTICE_KINDS = [["", "Всё"], ["assigned", "Назначили"], ["mention,comment", "Написали"], ["due", "Сроки"], ["check", "Проверить"], ["status,free", "Изменилось"], ["blocker", "Блокеры"]];
+const NOTICE_KINDS = [["", "Всё"], ["assigned", "Назначили"], ["mention,comment,message", "Написали"], ["due", "Сроки"], ["check", "Проверить"], ["status,free", "Изменилось"], ["blocker", "Блокеры"]];
 
 export function inboxView(notices, chosen = "") {
   const chips = html`<div class="filters flat">${NOTICE_KINDS.map(([kind, title]) => html`<a class="chipbutton ${kind === chosen ? "on" : ""}" href="#/inbox${kind ? `?kind=${kind}` : ""}">${title}</a>`)}</div>`;
@@ -268,8 +272,8 @@ export function inboxView(notices, chosen = "") {
     return html`${chips}${empty(chosen ? "Такого нет" : "Входящих нет", "Сюда приходит то, что касается тебя: назначили, позвали через @, ответили, закрыли, подошёл срок.")}`;
   }
   return html`${chips}<div class="list"><p><button type="button" class="ghost" data-act="seen-all">Отметить всё прочитанным</button></p>
-    ${notices.map(notice => html`<a class="notice ${notice.seen ? "seen" : ""}" href="#/item/${notice.item}" data-notice="${notice.id}">
-    <span class="code">${notice.item}</span><span class="noticetext">${notice.text}</span><span class="muted">${notice.author}, ${ago(notice.created)}</span></a>`)}</div>`;
+    ${notices.map(notice => html`<a class="notice ${notice.seen ? "seen" : ""}" href="${notice.kind === "message" ? `#/message?id=${notice.item.slice(2)}` : `#/item/${notice.item}`}"
+    data-notice="${notice.id}"><span class="code">${notice.kind === "message" ? icon("comment") : notice.item}</span><span class="noticetext">${notice.text}</span><span class="muted">${notice.author}, ${ago(notice.created)}</span></a>`)}</div>`;
 }
 
 export function triageView(items) {
@@ -303,7 +307,7 @@ export function reportView({ days, done, reopened, left, late }, project) {
     <div class="number"><b>${reopened.length}</b><span>Вернулись после закрытия</span></div>
     <div class="number"><b>${late.length}</b><span>Просрочено</span></div></div>
     <p>${[7, 14, 30, 90].map(option => html`<a class="chipbutton ${option === days ? "on" : ""}" href="#/report?days=${option}${project ? `&project=${encodeURIComponent(project)}` : ""}">
-      ${plural(option, "день", "дня", "дней")}</a>`)}</p>
+      ${plural(option, "день", "дня", "дней")}</a>`)} ${slidesButton}</p>
     <section class="panelbox"><h3>Осталось по проектам</h3><table class="table"><thead><tr><th>Проект</th><th>Блокеры</th><th>Баги</th><th>Правки</th><th>Задачи</th>
       </tr></thead><tbody>${projects.map(key => html`<tr><td><a href="#/project/${encodeURIComponent(key)}/list">${projectTitle(key) || "Без проекта"}</a></td>
       <td>${count(key, entry => entry.priority === "blocker")}</td><td>${count(key, entry => entry.type === "bug")}</td>
@@ -358,10 +362,10 @@ function ruleText(rule) {
   return `если ${EVENT_LABEL[rule.event]}${condition ? ` и ${condition}` : ""}: ${action}`;
 }
 
-export function settingsView(me, people) {
+export function settingsView(me, people, connections) {
   return html`<div class="overview"><section class="panelbox"><h3>Я</h3><p>${me.name} · ${{ owner: "владелец", member: "участник", tester: "тестировщик" }[me.role]}</p>
     <button type="button" class="ghost" data-act="logout">Выйти на этом устройстве</button>
-    <button type="button" class="ghost" data-act="logout-all">Выйти везде</button></section>
+    <button type="button" class="ghost" data-act="logout-all">Выйти везде</button></section>${connectionsBlock(connections)}
     ${isOwner() ? html`<section class="panelbox"><h3>Люди</h3><p class="muted">Новый человек появляется сам, когда впервые попросит у Мурки код входа.</p>
       <table class="table"><thead><tr><th>Имя</th><th>Роль</th><th>Доступ</th></tr></thead><tbody>${people.map(person => html`<tr><td>${person.name}
       <span class="muted">${person.id}</span></td><td><select data-person-role="${person.id}" aria-label="Роль ${person.name}">
@@ -384,8 +388,13 @@ export function helpView() {
     <section class="panelbox"><h3>Приоритеты</h3><ul><li><b>Блокер</b>: играть или выпускать нельзя. Владелец узнаёт сразу.</li><li><b>Важно</b>: в ближайшую версию.</li>
       <li><b>Обычно</b>: по очереди.</li><li><b>Потом</b>: когда будет время.</li></ul></section>
     <section class="panelbox"><h3>Планы и люди</h3><ul><li><b>Таблица</b>: нажми на клетку, чтобы изменить. Под числами стоит сумма, столбцы выбираются.</li>
-      <li><b>Сроки</b>: тяни полосу или её край мышью. Кто ждёт эту запись, сдвинется сам.</li><li><b>Загрузка</b>: часы людей по неделям. Нужна оценка в карточке.</li>
+      <li><b>Сроки</b>: тяни полосу или её край мышью, на телефоне подержи палец и веди. Кто ждёт эту запись, сдвинется сам.</li><li><b>Загрузка</b>: часы людей по неделям. Нужна оценка в карточке.</li>
       <li><b>Цели</b>: к какому числу идём. <b>Портфель</b>: несколько проектов рядом.</li><li><b>Графики</b>: у проекта и у всей студии, можно собрать свои.</li></ul></section>
+    <section class="panelbox"><h3>Вместе</h3><ul><li>Чужие правки видны сразу. В карточке написано, кто ещё её смотрит.</li>
+      <li><b>Сообщения</b>: разговор не про одну запись. Ответ приходит во «Входящие».</li>
+      <li><b>Кто видит</b>: ведущий может закрыть проект, во вкладке «Обзор». Закрытого проекта нет ни в поиске, ни в отчёте у тех, кого не выбрали.</li>
+      <li><b>Подписаться</b> во вкладке «Календарь»: сроки сами появляются в Google, Apple или Outlook.</li>
+      <li>Печать и PDF: значок принтера сверху. Презентация .pptx: в «Обзоре», «Отчёте» и портфеле.</li></ul></section>
     <section class="panelbox"><h3>Чтобы не делать руками</h3><ul><li><b>Правила</b>: случилось одно, трекер сам делает другое.</li>
       <li><b>Форма</b>: страница с вопросами, ответ становится записью.</li><li><b>Шаблон проекта</b>: у проекта «Изменить» → «это шаблон». Новый проект возьмёт из него всё, сроки сдвинутся.</li>
       <li><b>CSV</b>: таблица из Asana или Excel загружается во вкладке «Таблица».</li></ul></section>

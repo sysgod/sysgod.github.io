@@ -13,13 +13,19 @@
 <script>
   // Pages are cached for ten minutes: one stamp for all files, so a half-old page never runs.
   var stamp = Date.now();
-  var names = ["api", "store", "view", "tools", "facts", "dom", "icons", "properties", "side", "screen", "list"];
-  var shared = ["objects", "geometry", "layout", "draw", "svg", "text", "canvas_format", "templates"];
+  var names = ["api", "store", "view", "paint", "tools", "tool_handles", "tool_create", "tool_text", "tool_actions", "tool_keys",
+    "tool_look", "tool_lines", "look_menus", "tool_layers", "tool_pen", "tool_names", "view_settings", "frames_panel",
+    "screen_menus", "screen_export", "tool_widgets", "widget_hands", "widget_starters", "facts", "dom", "icons", "forms",
+    "properties", "properties_widgets", "insert_panel", "side", "screen", "screen_windows", "screen_files", "screen_show", "list",
+    "pictures", "outside", "crop_dialog", "talktrack", "live", "live_board", "workshop", "manage"];
+  var shared = ["objects", "geometry", "layout", "diagram", "draw", "svg", "text", "canvas_format", "templates", "fields", "names",
+    "shapes", "lines", "track", "contents", "embeds", "emoji", "cluster", "recognise", "snapping", "pdf", "mermaid", "colors",
+    "cells", "widgets", "widget_table", "widget_kanban", "widget_mind", "widget_timeline", "widget_doc", "widget_chart"];
   var imports = {};
   names.concat(shared.map(function (name) { return "shared/" + name; })).forEach(function (name) {
     imports["./" + name + ".mjs"] = "./" + name + ".mjs?t=" + stamp;
   });
-  document.write('<link rel="stylesheet" href="boards.css?t=' + stamp + '">');
+  document.write('<link rel="stylesheet" href="boards.css?t=' + stamp + '"><link rel="stylesheet" href="together.css?t=' + stamp + '">');
   document.write('<script type="importmap">' + JSON.stringify({ imports: imports }) + '<\/script>');
   document.write('<script type="module" src="main.mjs?t=' + stamp + '"><\/script>');
 </script>

@@ -7,6 +7,8 @@ import { call, newKey } from "./api.mjs";
 const UNSENT_KEY = "boards_unsent_";
 const SEND_DELAY_MS = 250;
 const RETRY_MS = [1500, 3000, 6000, 12000];
+const POLL_LIVE_MS = 20000;   // the room says at once that something changed; this is only the safety net
+const REMOTE_DRAFT_MS = 1500;
 const same = (first, second) => first === second || JSON.stringify(first ?? null) === JSON.stringify(second ?? null);
 
 export class BoardStore extends EventTarget {
@@ -27,6 +29,12 @@ export class BoardStore extends EventTarget {
     this.failures = 0;
     this.isClosed = false;
     this.shownVersion = null;
+    this.meeting = {};
+    this.clockShift = 0;
+    this.isLive = false;
+    this.roomPeople = null;
+    this.polledPeople = [];
+    this.remoteDrafts = new Map();
   }
 
   emit(name, detail) {
@@ -38,11 +46,11 @@ export class BoardStore extends EventTarget {
   }
 
   get canEdit() {
-    return !this.shownVersion && !!this.me && this.me.role !== "tester";
+    return !this.shownVersion && ["edit", "manage"].includes(this.me?.level);
   }
 
   get canDiscuss() {
-    return !this.shownVersion && !!this.me;
+    return !this.shownVersion && !!this.me && this.me.level !== "view";
   }
 
   async open() {
@@ -55,6 +63,7 @@ export class BoardStore extends EventTarget {
     this.board = answer.board;
     this.me = answer.me;
     this.seq = answer.seq;
+    this.setMeeting(answer);
     this.confirmed = new Map(answer.objects.map(object => [object.id, object]));
     this.rebuildAll();
     this.emit("board");
@@ -64,6 +73,11 @@ export class BoardStore extends EventTarget {
 
   compose(id) {
     let object = this.confirmed.get(id);
+    for (const { sets } of this.remoteDrafts.values()) {
+      if (object && sets.has(id)) {
+        object = applySet(object, sets.get(id));
+      }
+    }
     for (const entry of this.pending) {
       for (const change of entry.changes) {
         if (change.id === id) {
@@ -112,6 +126,52 @@ export class BoardStore extends EventTarget {
     this.draft.clear();
     this.rebuildAll();
     this.emit("board");
+  }
+
+  // ---------------------------------------------------------------- the meeting and other people (live_board.mjs, workshop.mjs)
+
+  setMeeting({ meeting = {}, now }) {
+    this.clockShift = now ? now - Date.now() : this.clockShift;
+    if (!same(this.meeting, meeting)) {
+      this.meeting = meeting;
+      this.emit("meeting");
+    }
+  }
+
+  // null: the room is closed, the people come from sync again.
+  setRoomPeople(people) {
+    this.roomPeople = people;
+    this.showPeople();
+  }
+
+  showPeople() {
+    const live = new Set((this.roomPeople || []).map(person => person.person));
+    this.people = [...(this.roomPeople || []), ...this.polledPeople.filter(person => !this.roomPeople || !live.has(person.person))];
+    this.emit("people");
+  }
+
+  // What another person drags right now. When they let go, the draft stays until the saved change arrives, so nothing jumps back.
+  setRemoteDraft(connection, changes) {
+    const known = this.remoteDrafts.get(connection);
+    if (!changes && !known) {
+      return;
+    }
+    if (!changes) {
+      known.isOver = true;
+      setTimeout(() => this.dropRemoteDraft(connection, known), REMOTE_DRAFT_MS);
+      return;
+    }
+    const sets = new Map(changes.filter(change => Array.isArray(change) && this.confirmed.has(change[0]) && change[1]
+      && typeof change[1] === "object"));
+    this.remoteDrafts.set(connection, { sets, isOver: false });
+    this.rebuild(new Set([...sets.keys(), ...(known ? known.sets.keys() : [])]));
+  }
+
+  dropRemoteDraft(connection, draft) {
+    if (this.remoteDrafts.get(connection) === draft) {
+      this.remoteDrafts.delete(connection);
+      this.rebuild(new Set(draft.sets.keys()));
+    }
   }
 
   // ---------------------------------------------------------------- my changes
@@ -275,6 +335,9 @@ export class BoardStore extends EventTarget {
     if (document.hidden) {
       return BOARD_RULES.pollHiddenMs;
     }
+    if (this.isLive) {
+      return POLL_LIVE_MS;
+    }
     return this.people.length ? BOARD_RULES.pollTogetherMs : BOARD_RULES.pollAloneMs;
   }
 
@@ -296,7 +359,9 @@ export class BoardStore extends EventTarget {
     }
     this.isExchanging = false;
     this.emit("status");
-    this.schedule(this.pending.some(entry => !entry.ackedSeq) && !this.isOffline ? 0 : this.pollDelay());
+    const isUrgent = this.isHurried || this.pending.some(entry => !entry.ackedSeq);
+    this.isHurried = false;
+    this.schedule(isUrgent && !this.isOffline ? 0 : this.pollDelay());
   }
 
   async send() {
@@ -336,7 +401,9 @@ export class BoardStore extends EventTarget {
   async receive() {
     const cursor = this.cursor ? { x: Math.round(this.cursor[0]), y: Math.round(this.cursor[1]) } : {};
     const answer = await call("sync", { board: this.boardId, since: this.seq, client: this.client, ...cursor });
-    if (answer.reload) {
+    // Covered words come back whole, and new rights mean another page: both ask for the board again.
+    const isOtherView = !same(this.meeting.private, answer.meeting?.private) || (answer.level && answer.level !== this.me.level);
+    if (answer.reload || isOtherView) {
       this.accept(await call("open", { board: this.boardId }));
       this.settle(new Set());
       return;
@@ -346,14 +413,18 @@ export class BoardStore extends EventTarget {
       this.confirmed.set(change.id, applySet(this.confirmed.get(change.id) || { id: change.id }, change.set));
       touched.add(change.id);
     }
+    this.remoteDrafts.forEach((draft, connection) => draft.isOver && [...draft.sets.keys()].some(id => touched.has(id))
+      && this.dropRemoteDraft(connection, draft));
     this.seq = Math.max(this.seq, answer.seq);
+    this.setMeeting(answer);
     this.settle(touched);
     if (["title", "project", "folder"].some(field => this.board[field] !== answer[field])) {
       Object.assign(this.board, { title: answer.title, project: answer.project, folder: answer.folder });
       this.emit("board");
     }
-    this.people = answer.people;
-    this.emit("people");
+    this.polledPeople = answer.people;
+    this.showPeople();
+    this.emit("synced");
   }
 
   // My change leaves the pile only when it came back with its number, in the same order as everybody sees it.
@@ -388,7 +459,9 @@ export class BoardStore extends EventTarget {
     }
   }
 
+  // Asked in the middle of an exchange, the news may already have missed it: one more follows right after.
   hurry() {
+    this.isHurried = this.isExchanging;
     this.schedule(0);
   }
 

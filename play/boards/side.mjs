@@ -1,15 +1,20 @@
 // The side panel (on a phone a sheet from below): comments, frames and show, versions and journal, trash, search on the board.
-import { createObject, framesInOrder, shortText, topLayer, TYPE_LABEL } from "./shared/objects.mjs";
+import { createObject, shortText, topLayer, TYPE_LABEL } from "./shared/objects.mjs";
+import { findObjects, replaceWords } from "./shared/contents.mjs";
 import { call } from "./api.mjs";
+import { framesPanel } from "./frames_panel.mjs";
 import { confirmDialog, element, fullTime, iconButton, timeAgo, toast } from "./dom.mjs";
-import { icon } from "./icons.mjs";
 
 const TITLE = { comments: "Комментарии", frames: "Рамки и показ", history: "История", trash: "Корзина доски", search: "Найти на доске" };
 const FIELD_LABEL = {
   text: "текст", x: "место", y: "место", width: "размер", height: "размер", color: "цвет", frame: "рамка", z: "слой", shape: "форма",
     resolved: "вопрос", item: "запись трекера",
   fromId: "связь", toId: "связь", locked: "замок", group: "группа", order: "порядок", textSize: "вид текста", bold: "вид текста",
-    align: "вид текста", style: "вид линии",
+    align: "вид текста", style: "вид линии", italic: "вид текста", underline: "вид текста", strike: "вид текста", highlight: "вид текста",
+  textColor: "вид текста", bullets: "вид текста", valign: "вид текста", font: "вид текста", strokeColor: "обводка", stroke: "обводка",
+  lineWidth: "толщина", opacity: "прозрачность", angle: "поворот", flipX: "отражение", flipY: "отражение", crop: "обрезка",
+    hidden: "видимость",
+  tags: "метки", notes: "заметки", body: "текст", bends: "линия", rows: "строки", columns: "колонки", lockedBy: "замок", file: "файл",
 };
 
 export class SidePanel {
@@ -66,7 +71,7 @@ export class SidePanel {
     if (kind === "comments") {
       body.replaceChildren(...this.comments());
     } else if (kind === "frames") {
-      body.replaceChildren(...this.frames());
+      body.replaceChildren(...framesPanel(this));
     } else if (kind === "search") {
       body.replaceChildren(...this.search());
     } else {
@@ -184,31 +189,6 @@ export class SidePanel {
     return form;
   }
 
-  // ---------------------------------------------------------------- frames
-
-  frames() {
-    const { store, screen } = this;
-    const frames = framesInOrder([...store.objects.values()]);
-    if (!frames.length) {
-      return [element("p", { class: "empty" },
-        "Рамок ещё нет. Рамка держит вещи вместе, а по рамкам доску можно показать как презентацию.")];
-    }
-    const swap = (index, step) => {
-      const next = [...frames];
-      [next[index], next[index + step]] = [next[index + step], next[index]];
-      store.edit(next.map((frame, order) => ({ id: frame.id, set: { order: order + 1 } })));
-      this.fill();
-    };
-    return [
-      element("button", { type: "button", class: "primary", "data-action": "present", onclick: () => screen.present() }, icon("play", 18),
-        "Показать по порядку"),
-      element("ol", { class: "rows" }, frames.map((frame, index) => element("li", {},
-        element("button", { type: "button", class: "row", onclick: () => screen.showObject(frame) }, `${index + 1}. ${shortText(frame)}`),
-        store.canEdit && index > 0 ? iconButton("up", "Выше", () => swap(index, -1), { class: "tool small" }) : null,
-        store.canEdit && index < frames.length - 1 ? iconButton("down", "Ниже", () => swap(index, 1), { class: "tool small" }) : null))),
-    ];
-  }
-
   // ---------------------------------------------------------------- history
 
   async history() {
@@ -303,8 +283,11 @@ export class SidePanel {
     const results = element("ul", { class: "rows" });
     const show = text => {
       const words = text.trim().toLowerCase();
-      const found = words ? [...this.store.objects.values()].filter(
-        object => `${object.text || ""} ${object.code || ""} ${object.path || ""} ${object.url || ""}`.toLowerCase().includes(words)) : [];
+      const found = findObjects(this.store.objects.values(), words);
+      const { count } = replaceWords(this.store.objects.values(), words, "");
+      change.hidden = !words || !this.store.canEdit;
+      button.disabled = !count;
+      button.textContent = count ? `Заменить везде: ${count}` : "Заменять нечего";
       results.replaceChildren(...found.slice(0, 60)
         .map(object => element("li", {}, element("button", { type: "button", class: "row", onclick: () => this.screen.showObject(object) },
         element("b", {}, shortText(object, 90)), element("span", { class: "muted" }, TYPE_LABEL[object.type])))));
@@ -312,10 +295,21 @@ export class SidePanel {
         results.append(element("li", { class: "empty" }, "На этой доске такого нет"));
       }
     };
+    const replacement = element("input", { type: "text", placeholder: "Заменить на…", "aria-label": "Заменить на",
+      "data-replacement": "" });
+    const button = element("button", { type: "submit", class: "primary", "data-action": "replace" });
+    const change = element("form", { class: "stack replace", hidden: true, onsubmit: event => {
+      event.preventDefault();
+      const { changes, count } = replaceWords(this.store.objects.values(), input.value.trim(), replacement.value);
+      this.store.edit(changes);
+      const step = this.store.undoSteps.at(-1);
+      toast(`Заменено мест: ${count}`, { action: "Вернуть", onAction: () => this.store.undoOnly(step) });
+      show(input.value);
+    } }, replacement, button);
     const input = element("input", { type: "search", placeholder: "Слово с доски", "aria-label": "Найти на доске",
       oninput: () => show(input.value) });
     setTimeout(() => input.focus({ preventScroll: true }));
-    return [input, results];
+    return [input, change, results];
   }
 }
 

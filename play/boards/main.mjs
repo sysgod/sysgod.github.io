@@ -1,8 +1,8 @@
 // Studio Boards page: which screen is open, and what to say when there is no way in. Spec Tools/Boards/Docs/Specs/BD-01.
-import { hasService, loadConfig, readToken } from "./api.mjs";
+import { call, hasService, loadConfig, newKey, readToken, setGuest } from "./api.mjs";
 import { BoardList } from "./list.mjs";
 import { BoardScreen } from "./screen.mjs";
-import { closeMenu, element } from "./dom.mjs";
+import { closeMenu, element, field } from "./dom.mjs";
 import { icon } from "./icons.mjs";
 
 const root = document.getElementById("app");
@@ -39,24 +39,31 @@ function showProblem({ status, message }) {
   }
 }
 
-async function show() {
-  current?.close();
-  current = null;
-  closeMenu();
-  document.querySelectorAll(".layer").forEach(layer => layer.remove());
-  document.title = "Доски студии";
-  if (!hasService("api")) {
-    showState("Доски ещё не подключены", "В config.json рядом со страницей нет адреса сервиса.", again());
-    return;
-  }
-  if (!readToken()) {
-    showState("Доски студии", "Здесь схемы, мудборды и разборы команды. Вход общий с трекером: войдите там один раз.", toTracker());
-    return;
-  }
-  const [, boardId, focus] = location.hash.match(/^#\/(b_[0-9a-f]{12})(?:\/(o_[0-9a-f]{12}))?$/) || [];
-  const screen = boardId ? new BoardScreen(root, boardId, { focus, onLost: showProblem, onTitle: title => {
-    document.title = `${title} · Доски`;
-  } }) : new BoardList(root, { onLost: showProblem });
+// #/link/<key>: a person without a login. The key is in the part of the address that browsers never send to a server.
+function askGuestName(key) {
+  const name = element("input", { name: "guest", maxlength: 40, placeholder: "можно не заполнять", autocomplete: "name", autofocus: true });
+  const form = element("form", { class: "stack", onsubmit: async event => {
+    event.preventDefault();
+    const browser = localStorage.getItem("boards_guest") || newKey().slice(0, 12);
+    localStorage.setItem("boards_guest", browser);
+    localStorage.setItem("boards_guest_name", name.value.trim());
+    setGuest(`link_${key}.${browser}.${encodeURIComponent(name.value.trim()).replaceAll(".", "%2E")}`);
+    try {
+      const { board } = await call("link_open", {});
+      await openScreen(new BoardScreen(root, board, { onLost: showProblem, onTitle: title => {
+        document.title = title;
+      } }));
+    } catch (error) {
+      setGuest("");
+      showState("Ссылка не открывается", error.status === 401 ? "Её выключили или адрес неполный. Попросите новую у того, кто её прислал."
+        : error.message, again());
+    }
+  } }, field("Как вас зовут", name), element("button", { type: "submit", class: "primary" }, "Открыть доску"));
+  name.value = localStorage.getItem("boards_guest_name") || "";
+  showState("Доска студии", "Вам прислали ссылку на доску. Вход не нужен.", form);
+}
+
+async function openScreen(screen) {
   current = screen;
   try {
     await screen.open();
@@ -69,6 +76,33 @@ async function show() {
     }
     showProblem({ status: error.status, message: error.message });
   }
+}
+
+async function show() {
+  current?.close();
+  current = null;
+  closeMenu();
+  document.querySelectorAll(".layer").forEach(layer => layer.remove());
+  document.title = "Доски студии";
+  if (!hasService("api")) {
+    showState("Доски ещё не подключены", "В config.json рядом со страницей нет адреса сервиса.", again());
+    return;
+  }
+  setGuest("");
+  const [, linkKey] = location.hash.match(/^#\/link\/([0-9a-f]{48})$/) || [];
+  if (linkKey) {
+    askGuestName(linkKey);
+    return;
+  }
+  if (!readToken()) {
+    showState("Доски студии", "Здесь схемы, мудборды и разборы команды. Вход общий с трекером: войдите там один раз.", toTracker());
+    return;
+  }
+  const [, boardId, focus] = location.hash.match(/^#\/(b_[0-9a-f]{12})(?:\/(o_[0-9a-f]{12}))?$/) || [];
+  const screen = boardId ? new BoardScreen(root, boardId, { focus, onLost: showProblem, onTitle: title => {
+    document.title = `${title} · Доски`;
+  } }) : new BoardList(root, { onLost: showProblem });
+  await openScreen(screen);
 }
 
 window.addEventListener("hashchange", show);

@@ -45,7 +45,8 @@ const ICONS = {
   table: "M4 5h16v14H4zM4 10h16M4 15h16M10 5v14", charts: "M5 20V11M10 20V5M15 20v-6M20 20V8", goals: "M12 4a8 8 0 110 16 8 8 0 010-16zM12 9a3 3 0 110 6 3 3 0 010-6z",
   portfolio: "M4 8h16v11H4zM9 8V5h6v3M4 13h16", load: "M4 20h16M6 16h4v4H6zM11 11h4v9h-4zM16 6h3v14h-3z", clock: "M12 4a8 8 0 110 16 8 8 0 010-16zM12 8v4l3 2",
   heart: "M12 20C5 15 4 11 4 9a4 4 0 018-1 4 4 0 018 1c0 2-1 6-8 11z", form: "M5 4h14v16H5zM8 9h8M8 13h8M8 17h4", files: "M6 3h8l4 4v14H6zM14 3v4h4",
-  comment: "M4 5h16v11H9l-5 4z", link: "M10 14a4 4 0 006 0l3-3a4 4 0 00-6-6l-1 1M14 10a4 4 0 00-6 0l-3 3a4 4 0 006 6l1-1", repeat: "M4 11a7 7 0 0112-4l3 3M20 13a7 7 0 01-12 4l-3-3M19 4v6h-6M5 20v-6h6",
+  comment: "M4 5h16v11H9l-5 4z", print: "M7 9V4h10v5M7 17H4V9h16v8h-3M7 14h10v6H7z", lock: "M6 11h12v9H6zM9 11V8a3 3 0 016 0v3",
+  people: "M9 5a3 3 0 110 6 3 3 0 010-6zM3 19c0-3 3-5 6-5s6 2 6 5M16 6a3 3 0 010 5M17 14c2 0 4 2 4 5", link: "M10 14a4 4 0 006 0l3-3a4 4 0 00-6-6l-1 1M14 10a4 4 0 00-6 0l-3 3a4 4 0 006 6l1-1", repeat: "M4 11a7 7 0 0112-4l3 3M20 13a7 7 0 01-12 4l-3-3M19 4v6h-6M5 20v-6h6",
 };
 
 export function icon(name, size = 18) {

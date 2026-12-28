@@ -7,12 +7,14 @@
 <meta name="color-scheme" content="light dark">
 <meta name="referrer" content="no-referrer">
 <!-- Second lock after render.js, which never uses innerHTML: a script inside a document has nowhere to run and nowhere to send. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:;
-  connect-src 'self' https://*.workers.dev http://127.0.0.1:* http://localhost:*; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src blob:;
+  connect-src 'self' https://*.workers.dev wss://*.workers.dev http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*;
+  frame-src https://www.youtube-nocookie.com https://player.vimeo.com https://www.figma.com https://docs.google.com https://drive.google.com https://www.loom.com
+  https://sketchfab.com https://open.spotify.com https://codepen.io https://www.google.com/maps/; base-uri 'none'; form-action 'none'">
 <title>Вики студии</title>
 </head>
 <body>
-<!-- Studio Wiki (spec Tools/Wiki/Docs/Specs/WK-01). The site is public: this page holds no secrets, access is the key of the Tracker login. -->
+<!-- Studio Wiki (specs Tools/Wiki/Docs/Specs/WK-01, WK-02). The site is public: this page holds no secrets, access is the key of the Tracker login. -->
 <div id="app">Открываю вики…</div>
 <noscript>Для вики нужен JavaScript.</noscript>
 <script src="boot.js"></script>
