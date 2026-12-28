@@ -1,0 +1,204 @@
+// Small shared pieces of the tracker page: safe HTML, dates, Markdown, toasts, icons.
+
+class SafeHtml {
+  constructor(text) {
+    this.text = text;
+  }
+  toString() {
+    return this.text;
+  }
+}
+
+export function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, sign => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" })[sign]);
+}
+
+export const raw = text => new SafeHtml(String(text));
+
+function insert(value) {
+  if (value === null || value === undefined || value === false) {
+    return "";
+  }
+  if (Array.isArray(value)) {
+    return value.map(insert).join("");
+  }
+  return value instanceof SafeHtml ? value.text : escapeHtml(value);
+}
+
+// Every value is escaped; only another html`...` or raw() goes in as it is.
+export function html(strings, ...values) {
+  return raw(strings.reduce((text, part, index) => text + part + (index < values.length ? insert(values[index]) : ""), ""));
+}
+
+const ICONS = {
+  bug: "M8 9a4 4 0 018 0v5a4 4 0 01-8 0zM3 13h5M16 13h5M5 7l3 2M19 7l-3 2M5 19l3-2M19 19l-3-2M9 5l1.500-2M15 5l-1.500-2",
+  change: "M4 20l4-1L19 8l-3-3L5 16zM14 7l3 3",
+  task: "M4 12l5 5L20 6",
+  idea: "M9 18h6M10 21h4M8 14a6 6 0 118 0c-1 1-1 2-1 3H9c0-1 0-2-1-3z",
+  plus: "M12 5v14M5 12h14", close: "M6 6l12 12M18 6L6 18", menu: "M4 6h16M4 12h16M4 18h16", search: "M11 4a7 7 0 110 14 7 7 0 010-14zM16 16l4 4",
+  inbox: "M4 13l3-8h10l3 8v6H4zM4 13h5l1 2h4l1-2h5", mine: "M12 4a4 4 0 110 8 4 4 0 010-8zM5 20c0-4 3-6 7-6s7 2 7 6", triage: "M4 5h16l-6 8v5l-4 2v-7z",
+  art: "M4 5h16v14H4zM4 15l4-4 4 4 3-3 5 5M15 9h.01", report: "M5 20V10M12 20V4M19 20v-7", trash: "M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13",
+  help: "M9 9a3 3 0 115 2c-1 1-2 1.500-2 3M12 18h.01", settings: "M12 9a3 3 0 110 6 3 3 0 010-6zM12 3v3M12 18v3M3 12h3M18 12h3M6 6l2 2M16 16l2 2M18 6l-2 2M8 16l-2 2",
+  rules: "M13 3L5 14h6l-1 7 8-11h-6z", all: "M4 5h16M4 10h16M4 15h16M4 20h16", list: "M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01",
+  board: "M4 5h4v14H4zM10 5h4v9h-4zM16 5h4v12h-4z", calendar: "M4 6h16v14H4zM4 10h16M8 3v4M16 3v4", timeline: "M4 6h8M8 12h10M6 18h7",
+  gallery: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z", overview: "M4 19V5M4 19h16M8 15l3-4 3 2 4-6", clip: "M20 11l-8 8a5 5 0 01-7-7l8-8a3 3 0 015 5l-8 8a1.500 1.500 0 01-2-2l7-7",
+  comment: "M4 5h16v11H9l-5 4z", link: "M10 14a4 4 0 006 0l3-3a4 4 0 00-6-6l-1 1M14 10a4 4 0 00-6 0l-3 3a4 4 0 006 6l1-1", repeat: "M4 11a7 7 0 0112-4l3 3M20 13a7 7 0 01-12 4l-3-3M19 4v6h-6M5 20v-6h6",
+};
+
+export function icon(name, size = 18) {
+  return raw(`<svg class="icon" viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true"><path d="${ICONS[name] || ICONS.task}" fill="none"`
+    + " stroke=\"currentColor\" stroke-width=\"1.900\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>");
+}
+
+// ---------------------------------------------------------------- time
+
+const DAY = 86400000;
+
+export function isoDate(date) {
+  const two = number => String(number).padStart(2, "0");
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
+}
+
+export function fromIso(text) {
+  return new Date(`${text}T00:00:00`);
+}
+
+export function addDays(text, days) {
+  const date = fromIso(text);
+  date.setDate(date.getDate() + days);
+  return isoDate(date);
+}
+
+export function dayNumber(text) {
+  const [year, month, day] = text.split("-").map(Number);
+  return Math.round(Date.UTC(year, month - 1, day) / DAY);
+}
+
+export function shortDate(text) {
+  const date = fromIso(text);
+  const near = Math.abs(date.getTime() - Date.now()) < 200 * DAY;
+  return date.toLocaleDateString("ru-RU", { day: "numeric", month: "short", ...(near ? {} : { year: "numeric" }) });
+}
+
+export function ago(time) {
+  const minutes = Math.round((Date.now() - time) / 60000);
+  if (minutes < 1) {
+    return "только что";
+  }
+  if (minutes < 60) {
+    return `${minutes} мин назад`;
+  }
+  if (minutes < 60 * 24) {
+    return `${Math.round(minutes / 60)} ч назад`;
+  }
+  return minutes < 60 * 24 * 7 ? `${Math.round(minutes / 1440)} дн назад` : new Date(time).toLocaleDateString("ru-RU");
+}
+
+export function fullTime(time) {
+  return new Date(time).toLocaleString("ru-RU", { dateStyle: "medium", timeStyle: "short" });
+}
+
+// 1 запись, 2 записи, 5 записей
+export function plural(count, one, few, many) {
+  const tens = Math.abs(count) % 100;
+  const units = tens % 10;
+  if (tens > 10 && tens < 20) {
+    return `${count} ${many}`;
+  }
+  return `${count} ${units === 1 ? one : units > 1 && units < 5 ? few : many}`;
+}
+
+// ---------------------------------------------------------------- Markdown: a small safe part. The text is escaped first, then marked up.
+
+const CODE_LINK = /(^|[\s(,;])([BDITP]-\d+(?:\.\d+)?)(?=$|[\s).,:;!?])/g;
+
+function inline(escaped) {
+  const codes = [];
+  const kept = escaped.replace(/`([^`\n]+)`/g, (_, code) => `\u0000${codes.push(code) - 1}\u0000`);
+  const marked = kept
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, "<a href=\"$2\" target=\"_blank\" rel=\"noopener noreferrer\">$1</a>")
+    .replace(/(^|[\s(])(https?:\/\/[^\s<]+[^\s<.,;:!?)])/g, "$1<a href=\"$2\" target=\"_blank\" rel=\"noopener noreferrer\">$2</a>")
+    .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
+    .replace(/(^|\s)_([^_\n]+)_(?=$|\s)/g, "$1<i>$2</i>")
+    .replace(/~~([^~\n]+)~~/g, "<s>$1</s>")
+    .replace(CODE_LINK, "$1<a href=\"#/item/$2\">$2</a>")
+    .replace(/(^|\s)@([\w]+)/g, "$1<span class=\"mention\">@$2</span>");
+  return marked.replace(/\u0000(\d+)\u0000/g, (_, index) => `<code>${codes[Number(index)]}</code>`);
+}
+
+export function markdown(text) {
+  const lines = escapeHtml(text).split("\n");
+  const output = [];
+  let list = "";
+  const closeList = () => {
+    if (list) {
+      output.push(`</${list}>`);
+      list = "";
+    }
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.startsWith("```")) {
+      closeList();
+      const code = [];
+      for (i += 1; i < lines.length && !lines[i].startsWith("```"); i++) {
+        code.push(lines[i]);
+      }
+      output.push(`<pre><code>${code.join("\n")}</code></pre>`);
+      continue;
+    }
+    const heading = line.match(/^(#{1,4})\s+(.+)$/);
+    const item = line.match(/^\s*(?:([-*•])|\d+[.)])\s+(.+)$/);
+    if (item) {
+      const wanted = item[1] ? "ul" : "ol";
+      if (list !== wanted) {
+        closeList();
+        output.push(`<${wanted}>`);
+        list = wanted;
+      }
+      const box = item[2].match(/^\[([ xXхХ])\]\s+(.*)$/);
+      output.push(box ? `<li class="tick">${box[1] === " " ? "☐" : "☑"} ${inline(box[2])}</li>` : `<li>${inline(item[2])}</li>`);
+      continue;
+    }
+    closeList();
+    if (heading) {
+      output.push(`<h${heading[1].length + 2}>${inline(heading[2])}</h${heading[1].length + 2}>`);
+    } else if (line.startsWith("&gt; ")) {
+      output.push(`<blockquote>${inline(line.slice(5))}</blockquote>`);
+    } else if (line.trim()) {
+      output.push(`<p>${inline(line)}</p>`);
+    }
+  }
+  closeList();
+  return raw(output.join(""));
+}
+
+// ---------------------------------------------------------------- messages
+
+export function toast(text, { bad = false, action = "", onAction = null } = {}) {
+  const box = document.createElement("div");
+  box.className = `toast${bad ? " bad" : ""}`;
+  box.append(Object.assign(document.createElement("span"), { textContent: text }));
+  if (action) {
+    const button = Object.assign(document.createElement("button"), { type: "button", textContent: action });
+    button.addEventListener("click", () => {
+      box.remove();
+      onAction();
+    });
+    box.append(button);
+  }
+  const close = Object.assign(document.createElement("button"), { type: "button", textContent: "✕" });
+  close.setAttribute("aria-label", "Закрыть");
+  close.addEventListener("click", () => box.remove());
+  box.append(close);
+  document.getElementById("toasts").append(box);
+  setTimeout(() => box.remove(), action || bad ? 9000 : 4000);
+}
+
+export function debounce(callback, delay) {
+  let timer = 0;
+  return (...given) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => callback(...given), delay);
+  };
+}

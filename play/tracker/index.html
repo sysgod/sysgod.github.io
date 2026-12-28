@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<meta name="color-scheme" content="dark light">
+<title>Трекер студии</title>
+<!-- Studio tracker (spec Tools/Tracker/Docs/Specs/TR-01). The site is public: this page holds no data and no secrets.
+     Access = a personal token got for a one-time code from Мурка; it lives in localStorage and goes only into the Authorization header. -->
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script>
+  // Pages are cached for ten minutes: one stamp for all files, so a half-old page never runs.
+  var stamp = Date.now();
+  var names = ["base", "api", "views", "card", "dialogs"];
+  var imports = {};
+  names.forEach(function (name) {
+    imports["tracker/" + name] = new URL(name + ".js?t=" + stamp, location.href).href;
+  });
+  document.write('<link rel="stylesheet" href="tracker.css?t=' + stamp + '">');
+  document.write('<script type="importmap">' + JSON.stringify({ imports: imports }) + '<\/script>');
+  document.write('<script type="module" src="app.js?t=' + stamp + '"><\/script>');
+</script>
+</head>
+<body>
+<div id="app"><p class="loading">Открываю трекер…</p></div>
+<div id="layer"></div>
+<div id="toasts" role="status" aria-live="polite"></div>
+<noscript>Трекеру нужен JavaScript.</noscript>
+</body>
+</html>

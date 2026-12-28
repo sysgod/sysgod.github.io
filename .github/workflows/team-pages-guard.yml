@@ -1,0 +1,35 @@
+# Undo a team-page downgrade pushed by an old PrototypeForge publisher (owner 2026-12-18). Source of truth:
+# H:\TheGames\Tools\PrototypeForge\teamsite\pages_guard\ (deployed by `node teamsite/pages_guard/deploy.js`).
+name: team-pages-guard
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: team-pages-guard
+  cancel-in-progress: false
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          filter: blob:none
+          fetch-depth: 0
+      - name: restore canonical team pages
+        run: |
+          bash .github/team_pages_restore.sh . | tee /tmp/restore.log
+          git config user.name "team-pages-guard"
+          git config user.email "team-pages-guard@users.noreply.github.com"
+          git add -A play
+          if git diff --cached --quiet; then echo "nothing to restore"; exit 0; fi
+          git commit -m "play: restore team pages from .github/team_tpl (an old publisher overwrote them)" -m "$(cat /tmp/restore.log)"
+          for i in 1 2 3 4 5; do
+            if git push origin HEAD:main; then exit 0; fi
+            git pull --rebase origin main && bash .github/team_pages_restore.sh . && git add -A play && (git diff --cached --quiet || git commit -m "play: restore team pages (rebase)")
+            sleep 5
+          done
+          exit 1
