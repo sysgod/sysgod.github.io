@@ -12,7 +12,7 @@
 <script>
   // Pages are cached for ten minutes: one stamp for all files, so a half-old page never runs.
   var stamp = Date.now();
-  var names = ["base", "api", "views", "card", "dialogs"];
+  var names = ["base", "api", "views", "games", "card", "dialogs"];
   var imports = {};
   names.forEach(function (name) {
     imports["tracker/" + name] = new URL(name + ".js?t=" + stamp, location.href).href;

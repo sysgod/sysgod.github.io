@@ -3,6 +3,7 @@ import { debounce, html, icon, isoDate, toast } from "tracker/base";
 import { api, attempt, canEdit, countOf, isClosed, label, loadConfig, loadItems, loadStart, projectTitle, showPictures, state, token, vocabulary } from "tracker/api";
 import { PRIORITY_LABEL, TYPE_PLURAL, boardView, calendarView, codexView, empty, galleryView, groupOptions, helpView, inboxView, listView, myView, overviewView, reportView, rulesView,
   settingsView, timelineView, trashView, triageView } from "tracker/views";
+import { bugFrom, gameLine } from "tracker/games";
 import { closeCard, isBusy, openCard, openCode } from "tracker/card";
 import { ask, askProject, askRule, openNewItem, option, parseCustomFields, peopleOptions } from "tracker/dialogs";
 
@@ -88,10 +89,23 @@ const PAGE_DATA = {
   trash: async () => ({ items: (await loadItems({ trashed: true })).items, projects: (await api("projects", { trashed: true })).projects }),
   rules: async () => ({ rules: (await api("rules")).rules, templates: (await api("templates")).templates }),
   search: async ({ filter }) => (await api("search", { text: filter.text || " ", limit: 200 })).items,
-  projects: async () => (await api("projects", { status: "all" })).projects,
+  projects: () => loadProjects(),
   settings: async () => null,
   help: async () => null,
 };
+
+// The tools are a help, not the tracker itself: when their snapshots do not come, the rest of the page still opens.
+async function loadOverview(key) {
+  const noFacts = canEdit() ? api("game", { key }).catch(error => ({ facts: [], problem: error.message })) : { facts: [] };
+  const [project, { facts, problem }] = await Promise.all([api("project", { key }), noFacts]);
+  return { ...project, facts, facts_problem: problem };
+}
+
+async function loadProjects() {
+  const [{ projects }, { games }] = await Promise.all([api("projects", { status: "all" }),
+    canEdit() ? api("games").catch(() => ({ games: [] })) : { games: [] }]);
+  return projects.map(project => ({ ...project, numbers: games.filter(entry => entry.project === project.key) }));
+}
 
 async function show(hash, { quiet = false } = {}) {
   base = hash;
@@ -107,7 +121,7 @@ async function show(hash, { quiet = false } = {}) {
       return { items: [], extra: await PAGE_DATA[route.page](route) };
     }
     if (route.view === "overview") {
-      return { items: [], extra: await api("project", { key: route.project }) };
+      return { items: [], extra: await loadOverview(route.project) };
     }
     const [loaded, project] = await Promise.all([loadItems(serverFilter(route)),
       route.project ? api("project", { key: route.project }) : Promise.resolve(null)]);
@@ -228,6 +242,7 @@ function bulkBar() {
 function projectsPage(projects) {
   return html`<div class="projectgrid">${projects.map(project => html`<a class="panelbox projecttile" href="#/project/${encodeURIComponent(project.key)}/overview">
     <h3>${project.title}${project.status === "archived" ? " (архив)" : ""}</h3><p class="muted">баги ${project.open.bug || 0} · правки ${project.open.change || 0} · задачи ${project.open.task || 0}</p>
+    ${gameLine(project.numbers || [])}
     ${project.open.blockers ? html`<p class="late">Блокеры: ${project.open.blockers}</p>` : ""}</a>`)}</div>`;
 }
 
@@ -340,6 +355,7 @@ const ACTIONS = {
       refresh();
     }
   },
+  "fact-bug": dataset => openNewItem({ type: "bug", project: shown.route.project, steps: "", ...bugFrom(shown.extra.facts, dataset) }),
   "project-new": () => saveProject(null),
   async "project-edit"() {
     const { project } = shown.extra;

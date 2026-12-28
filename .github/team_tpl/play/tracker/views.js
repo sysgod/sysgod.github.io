@@ -1,5 +1,6 @@
 // The views of the tracker: list, board, calendar, timeline, gallery, overview and the special pages. Every function returns safe HTML.
 import { addDays, ago, dayNumber, fromIso, fullTime, html, icon, isoDate, markdown, plural, raw, shortDate } from "tracker/base";
+import { gameView } from "tracker/games";
 import { canEdit, isClosed, isOwner, label, personName, projectTitle, state, statusesOf, vocabulary } from "tracker/api";
 
 export const PRIORITY_LABEL = { blocker: "Блокер", high: "Важно", normal: "Обычно", low: "Потом" };
@@ -226,6 +227,7 @@ export function overviewView(data) {
       <div class="number"><b>${done}</b><span>Сделано всего</span></div>
       <div class="number"><b>${data.days_to_close ?? "–"}</b><span>Дней до закрытия в среднем</span></div>
       <div class="number"><b>${data.reopened}</b><span>Открывали снова</span></div></div>
+    ${canEdit() ? gameView(data.facts || [], data.facts_problem) : ""}
     <section class="panelbox"><h3>О проекте</h3>
       ${project.description ? html`<div class="text">${markdown(project.description)}</div>` : html`<p class="muted">Описания пока нет.</p>`}
       <p class="muted">Версия сейчас: <b>${data.current_version}</b>${project.owner ? html` · ведёт ${personName(project.owner)}` : ""}
@@ -390,6 +392,8 @@ export function helpView() {
       <li>Удалённое лежит в корзине, его можно вернуть. Любое изменение поля можно отменить в истории карточки.</li></ul></section>
     <section class="panelbox"><h3>Приоритеты</h3><ul><li><b>Блокер</b>: играть или выпускать нельзя. Владелец узнаёт сразу.</li><li><b>Важно</b>: в ближайшую версию.</li>
       <li><b>Обычно</b>: по очереди.</li><li><b>Потом</b>: когда будет время.</li></ul></section>
+    <section class="panelbox"><h3>Что с игрой</h3><p>Вкладка «Обзор» проекта показывает игроков, ошибки, магазин, сборки, настройки, проверки, документы и доски.
+      Ошибку оттуда можно завести одной кнопкой.</p></section>
     <section class="panelbox"><h3>Из Telegram</h3><ul><li>Замечания из тем «Прототипы», «Правки» и «Идеи» Мурка заводит сама.</li>
       <li>В чём она не уверена, лежит в «Разобрать».</li><li>Прямо в чате: <code>Мурка, баг RailEmpire: поезд едет сквозь станцию</code>.</li></ul></section>
     <section class="panelbox"><h3>Графика для Codex</h3><p>Задача с видом «графика» и полным брифом уходит в Codex кнопкой. Готовая картинка возвращается в карточку, рядом с референсом.</p></section>
