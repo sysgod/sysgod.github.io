@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=overlays-content">
+<meta name="robots" content="noindex,nofollow">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="object-src 'none'; base-uri 'none'">
+<title>Доски студии</title>
+<!-- Studio Boards (spec Tools/Boards/Docs/Specs/BD-01). The site is public: this page holds no data and no secrets.
+     Access = the personal token of the tracker in localStorage; it goes only into the Authorization header. -->
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script>
+  // Pages are cached for ten minutes: one stamp for all files, so a half-old page never runs.
+  var stamp = Date.now();
+  var names = ["api", "store", "view", "tools", "facts", "dom", "icons", "properties", "side", "screen", "list"];
+  var shared = ["objects", "geometry", "layout", "draw", "svg", "text", "canvas_format", "templates"];
+  var imports = {};
+  names.concat(shared.map(function (name) { return "shared/" + name; })).forEach(function (name) {
+    imports["./" + name + ".mjs"] = "./" + name + ".mjs?t=" + stamp;
+  });
+  document.write('<link rel="stylesheet" href="boards.css?t=' + stamp + '">');
+  document.write('<script type="importmap">' + JSON.stringify({ imports: imports }) + '<\/script>');
+  document.write('<script type="module" src="main.mjs?t=' + stamp + '"><\/script>');
+</script>
+</head>
+<body>
+<div id="app"><p class="loading">Открываю доски…</p></div>
+<div id="toasts" role="status" aria-live="polite"></div>
+<noscript>Доскам нужен JavaScript.</noscript>
+</body>
+</html>

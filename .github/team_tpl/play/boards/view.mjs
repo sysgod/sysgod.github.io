@@ -1,0 +1,541 @@
+// The canvas: camera, painting, pictures, hit tests, minimap. Chosen by test/renderer_bench.mjs (spec BD-01 §4 «Рисование»).
+import { BOARD_RULES, byLayer, isSolid } from "./shared/objects.mjs";
+import { boundsOf, growBounds, hits, holdsPoint, touches, uniteBounds } from "./shared/geometry.mjs";
+import { fillColor, partsOf, THEMES } from "./shared/draw.mjs";
+import { boundsForDrawing } from "./shared/svg.mjs";
+import { FONT_FAMILY, wrapClamped } from "./shared/text.mjs";
+import { readPicture } from "./api.mjs";
+
+const ALIGNMENTS = { start: "left", middle: "center", end: "right" };
+const SMALLEST_LETTERS = 3.2;
+// Every new scale makes the browser cut all letters again, and a pinch has a new scale in each frame. While the scale changes, letters too
+// small to read are left out, and each late frame leaves out larger ones; when the scale stands still, all of them are back.
+// (Ready pictures of the texts were tried: making them costs more than it saves.)
+const SMALLEST_WHILE_ZOOMING = 7;
+const LARGEST_LEFT_OUT = 16;
+const LATE_FRAME_MS = 25;
+const ZOOM_SETTLED_MS = 120;
+const PLAIN_BELOW = 14;
+const DOT_STEP = 26;
+const MOVE_MS = 250;
+const GLIDE = 0.22;
+const PIN_PIXELS = 34;
+const LARGEST_EXPORT = 8000;
+const LARGEST_RATIO = 2;
+const PERSON_COLORS = ["#e8590c", "#2f9e44", "#7048e8", "#d6336c", "#0c8599", "#1c7ed6", "#e03131"];
+
+export const personColor = name => PERSON_COLORS[[...String(name)].reduce((sum, letter) => sum + letter.charCodeAt(0),
+  0) % PERSON_COLORS.length];
+
+// Paints the parts of one object. zoom only decides what is too small to be seen.
+export function paintParts(context, parts, { zoom, pictures, smallest = SMALLEST_LETTERS }) {
+  for (const part of parts) {
+    if (part.path) {
+      if (part.opacity === 0.13 && zoom < 0.35) {
+        continue;
+      }
+      part.shape = part.shape || new Path2D(part.path);
+      context.globalAlpha = part.opacity ?? 1;
+      if (part.fill) {
+        context.fillStyle = part.fill;
+        context.fill(part.shape);
+      }
+      if (part.stroke) {
+        context.strokeStyle = part.stroke;
+        context.lineWidth = Math.max(part.strokeWidth, 0.7 / zoom);
+        context.lineCap = part.round ? "round" : "butt";
+        context.lineJoin = part.round ? "round" : "miter";
+        context.setLineDash(part.dash ? [part.strokeWidth * 3, part.strokeWidth * 2.5] : []);
+        context.stroke(part.shape);
+      }
+    } else if (part.lines) {
+      if (part.size * zoom < smallest) {
+        continue;
+      }
+      context.globalAlpha = part.opacity ?? 1;
+      context.fillStyle = part.color;
+      context.font = `${part.bold ? "600 " : ""}${part.size}px ${FONT_FAMILY}`;
+      context.textAlign = ALIGNMENTS[part.anchor];
+      for (const line of part.lines) {
+        context.fillText(line.text, line.x, line.y);
+      }
+    } else {
+      const image = pictures(part.picture);
+      if (image) {
+        context.globalAlpha = 1;
+        context.drawImage(image, part.x, part.y, part.width, part.height);
+      }
+    }
+  }
+  context.globalAlpha = 1;
+}
+
+export class BoardView {
+  constructor(canvas, store) {
+    this.canvas = canvas;
+    this.context = canvas.getContext("2d");
+    this.store = store;
+    this.camera = { x: 0, y: 0, zoom: 1 };
+    this.facts = new Map();
+    this.factsVersion = 0;
+    this.drawn = new WeakMap();
+    this.pictures = new Map();
+    this.cursors = new Map();
+    this.overlays = [];
+    this.selection = new Set();
+    this.hiddenId = "";
+    this.showsGrid = true;
+    this.isDirty = true;
+    this.zoomedAt = -Infinity;
+    this.drawnAt = 0;
+    this.smallest = SMALLEST_LETTERS;
+    this.reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+    const darkness = matchMedia("(prefers-color-scheme: dark)");
+    this.theme = darkness.matches ? THEMES.dark : THEMES.light;
+    this.stop = new AbortController();
+    darkness.addEventListener("change", () => {
+      this.theme = darkness.matches ? THEMES.dark : THEMES.light;
+      this.drawn = new WeakMap();
+      this.invalidate();
+    }, { signal: this.stop.signal });
+    store.addEventListener("objects", () => {
+      this.sorted = null;
+      this.invalidate();
+    });
+    store.addEventListener("people", () => this.placeCursors());
+    this.observer = new ResizeObserver(() => this.resize());
+    this.observer.observe(canvas);
+    this.resize();
+    const frame = () => {
+      if (this.stop.signal.aborted) {
+        return;
+      }
+      if (this.isDirty || (this.smallest > SMALLEST_LETTERS && !this.isZooming)) {
+        this.isDirty = false;
+        this.draw();
+      }
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  }
+
+  close() {
+    this.stop.abort();
+    this.observer.disconnect();
+    this.pictures.forEach(entry => entry.image && entry.image.close());
+  }
+
+  invalidate() {
+    this.isDirty = true;
+  }
+
+  resize() {
+    const box = this.canvas.getBoundingClientRect();
+    this.ratio = Math.min(LARGEST_RATIO, devicePixelRatio || 1);
+    this.width = box.width;
+    this.height = box.height;
+    this.left = box.left;
+    this.top = box.top;
+    this.canvas.width = Math.round(box.width * this.ratio);
+    this.canvas.height = Math.round(box.height * this.ratio);
+    this.isDirty = false;
+    this.draw();
+  }
+
+  // ---------------------------------------------------------------- camera
+
+  toWorld(x, y) {
+    return [this.camera.x + (x - this.left) / this.camera.zoom, this.camera.y + (y - this.top) / this.camera.zoom];
+  }
+
+  toScreen(x, y) {
+    return [(x - this.camera.x) * this.camera.zoom + this.left, (y - this.camera.y) * this.camera.zoom + this.top];
+  }
+
+  get visibleArea() {
+    return { x: this.camera.x, y: this.camera.y, width: this.width / this.camera.zoom, height: this.height / this.camera.zoom };
+  }
+
+  moveCamera(camera) {
+    cancelAnimationFrame(this.flight);
+    if (camera.zoom !== this.camera.zoom) {
+      this.zoomedAt = performance.now();
+    }
+    this.camera = camera;
+    this.invalidate();
+    this.onCamera && this.onCamera();
+  }
+
+  get isZooming() {
+    return performance.now() - this.zoomedAt < ZOOM_SETTLED_MS;
+  }
+
+  panBy(screenX, screenY) {
+    this.moveCamera({ ...this.camera, x: this.camera.x - screenX / this.camera.zoom, y: this.camera.y - screenY / this.camera.zoom });
+  }
+
+  // The point under the finger stays under the finger.
+  zoomAt(x, y, factor) {
+    const zoom = Math.min(BOARD_RULES.zoomMax, Math.max(BOARD_RULES.zoomMin, this.camera.zoom * factor));
+    const [worldX, worldY] = this.toWorld(x, y);
+    this.moveCamera({ zoom, x: worldX - (x - this.left) / zoom, y: worldY - (y - this.top) / zoom });
+  }
+
+  zoomCenter(factor) {
+    this.zoomAt(this.left + this.width / 2, this.top + this.height / 2, factor);
+  }
+
+  flyTo(target) {
+    if (this.reducedMotion.matches) {
+      this.moveCamera(target);
+      return;
+    }
+    const from = this.camera;
+    const startedAt = performance.now();
+    const tick = now => {
+      const progress = Math.min(1, (now - startedAt) / MOVE_MS);
+      const eased = 1 - (1 - progress) ** 3;
+      const zoom = from.zoom * (target.zoom / from.zoom) ** eased;
+      const mix = (start, end) => start + (end - start) * eased;
+      const middleX = mix(from.x + this.width / 2 / from.zoom, target.x + this.width / 2 / target.zoom);
+      const middleY = mix(from.y + this.height / 2 / from.zoom, target.y + this.height / 2 / target.zoom);
+      this.zoomedAt = from.zoom === target.zoom ? this.zoomedAt : now;
+      this.camera = progress === 1 ? target : { zoom, x: middleX - this.width / 2 / zoom, y: middleY - this.height / 2 / zoom };
+      this.invalidate();
+      this.onCamera && this.onCamera();
+      if (progress < 1) {
+        this.flight = requestAnimationFrame(tick);
+      }
+    };
+    cancelAnimationFrame(this.flight);
+    this.flight = requestAnimationFrame(tick);
+  }
+
+  // Bars lie over the canvas, so "the whole screen" is what they leave free. bottom: one more thing in the way, such as a sheet.
+  cameraFor(bounds, { margin = 40, bottom = 0, largest = 1.5, isBare = false } = {}) {
+    const bars = isBare ? { top: 0, left: 0, bottom } : this.width < 700
+      ? { top: 60, left: 0, bottom: Math.max(62, bottom) } : { top: 66, left: 66, bottom };
+    const wide = Math.max(60, this.width - margin * 2 - bars.left);
+    const high = Math.max(60, this.height - margin * 2 - bars.top - bars.bottom);
+    const zoom = Math.max(BOARD_RULES.zoomMin, Math.min(wide / bounds.width, high / bounds.height, largest));
+    return {
+      zoom, x: bounds.x + bounds.width / 2 - (this.width + bars.left) / 2 / zoom,
+        y: bounds.y + bounds.height / 2 - (this.height + bars.top - bars.bottom) / 2 / zoom,
+    };
+  }
+
+  contentBounds() {
+    return uniteBounds([...this.store.objects.values()].map(object => boundsForDrawing(object, this.store.objects)).filter(Boolean));
+  }
+
+  fitAll({ isInstant = false } = {}) {
+    const content = this.contentBounds() || { x: -400, y: -300, width: 800, height: 600 };
+    const camera = this.cameraFor(content, { margin: this.width < 700 ? 16 : 30, largest: 1 });
+    if (isInstant) {
+      this.moveCamera(camera);
+    } else {
+      this.flyTo(camera);
+    }
+  }
+
+  // ---------------------------------------------------------------- objects
+
+  layers() {
+    this.sorted = this.sorted || [...this.store.objects.values()].filter(object => object.type !== "reply").sort(byLayer);
+    return this.sorted;
+  }
+
+  // What to paint for an object. An object never changes in place, so the object itself is the key; a connector also looks at its two ends.
+  drawingOf(object) {
+    const { objects } = this.store;
+    const from = object.fromId && objects.get(object.fromId);
+    const to = object.toId && objects.get(object.toId);
+    const known = this.drawn.get(object);
+    const isCard = object.type === "card" || object.type === "wiki";
+    if (known && known.from === from && known.to === to && (!isCard || known.factsVersion === this.factsVersion)) {
+      return known;
+    }
+    const parts = partsOf(object, { objects, theme: this.theme, facts: this.facts });
+    const drawing = { from, to, factsVersion: this.factsVersion, parts, bounds: boundsForDrawing(object, objects) };
+    this.drawn.set(object, drawing);
+    return drawing;
+  }
+
+  // The same without memory: for an object that is being typed on right now.
+  partsFor(object) {
+    return partsOf(object, { objects: this.store.objects, theme: this.theme, facts: this.facts });
+  }
+
+  // A comment pin keeps its size on the screen; its tail stays on the place it was put on.
+  pinBounds(pin) {
+    const side = PIN_PIXELS / this.camera.zoom;
+    return { x: pin.x, y: pin.y - side, width: side, height: side };
+  }
+
+  isPinShown(pin) {
+    return pin.type === "comment" && (!pin.resolved || this.showsResolved || this.selection.has(pin.id));
+  }
+
+  pictureOf(id) {
+    const known = this.pictures.get(id);
+    if (known) {
+      return known.image;
+    }
+    const entry = { image: null };
+    this.pictures.set(id, entry);
+    readPicture(id).then(createImageBitmap).then(image => {
+      entry.image = image;
+      this.invalidate();
+    }).catch(() => setTimeout(() => this.pictures.delete(id), 15000));
+    return null;
+  }
+
+  // The topmost object at a point of the board. A frame is taken by its title or edge: its inside is free for panning and selecting.
+  objectAt(x, y, { tolerance = 6, accepts = () => true } = {}) {
+    const reach = tolerance / this.camera.zoom;
+    const layers = this.layers();
+    for (let i = layers.length - 1; i >= 0; i--) {
+      if (this.isPinShown(layers[i]) && accepts(layers[i]) && holdsPoint(growBounds(this.pinBounds(layers[i]), reach / 2), x, y)) {
+        return layers[i];
+      }
+    }
+    for (let i = layers.length - 1; i >= 0; i--) {
+      const object = layers[i];
+      if (object.type === "comment") {
+        continue;
+      }
+      const drawing = this.drawingOf(object);
+      if (!accepts(object) || !drawing.bounds || !holdsPoint(growBounds(drawing.bounds, reach + 12), x, y)) {
+        continue;
+      }
+      const isHit = object.type === "frame" ? this.isOnFrame(object, x, y, reach) : hits(object, x, y, reach, this.store.objects);
+      if (isHit) {
+        return object;
+      }
+    }
+    return null;
+  }
+
+  isOnFrame(frame, x, y, reach) {
+    const title = { x: frame.x, y: frame.y - 34 / Math.min(1, this.camera.zoom), width: frame.width,
+      height: 34 / Math.min(1, this.camera.zoom) };
+    const outer = holdsPoint(growBounds(boundsOf(frame), reach), x, y);
+    const inner = holdsPoint(growBounds(boundsOf(frame), -reach), x, y);
+    return holdsPoint(title, x, y) || (outer && !inner);
+  }
+
+  objectsIn(area) {
+    return this.layers().filter(object => {
+      const { bounds } = this.drawingOf(object);
+      return bounds && touches(bounds, area) && (object.type !== "frame" || holdsPoint(area, object.x, object.y));
+    });
+  }
+
+  // ---------------------------------------------------------------- painting
+
+  draw() {
+    const { context, camera, ratio, theme } = this;
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    context.globalAlpha = 1;
+    context.fillStyle = theme.board;
+    context.fillRect(0, 0, this.width, this.height);
+    if (this.showsGrid) {
+      this.drawDots();
+    }
+    const area = this.visibleArea;
+    const { zoom } = camera;
+    const transform = () => context.setTransform(zoom * ratio, 0, 0, zoom * ratio, -camera.x * zoom * ratio, -camera.y * zoom * ratio);
+    transform();
+    this.smallest = this.smallestLetters();
+    const paint = { zoom, pictures: id => this.pictureOf(id), smallest: this.smallest };
+    const titles = [];
+    const pins = [];
+    for (const object of this.layers()) {
+      if (object.type === "comment") {
+        pins.push(object);
+        continue;
+      }
+      const { bounds, parts } = this.drawingOf(object);
+      if (!bounds || !touches(bounds, area)) {
+        continue;
+      }
+      if (object.type === "frame") {
+        titles.push(object);
+      }
+      if (object.type !== "frame" && object.type !== "connector" && object.type !== "pen"
+        && Math.max(object.width, object.height) * zoom < PLAIN_BELOW) {
+        this.drawPlain(object);
+      } else if (object.id === this.hiddenId) {
+        paintParts(context, parts.filter(part => part.path && !(object.type === "connector")), paint);
+      } else {
+        paintParts(context, parts, paint);
+      }
+    }
+    context.setLineDash([]);
+    pins.filter(pin => this.isPinShown(pin)).forEach(pin => this.drawPin(pin, paint));
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    titles.forEach(frame => this.drawTitle(frame));
+    this.overlays.forEach(overlay => overlay(context, this));
+    this.drawCursors();
+    this.onDraw && this.onDraw();
+  }
+
+  smallestLetters() {
+    const now = performance.now();
+    const isLate = now - this.drawnAt > LATE_FRAME_MS;
+    this.drawnAt = now;
+    if (!this.isZooming) {
+      return SMALLEST_LETTERS;
+    }
+    const before = Math.max(SMALLEST_WHILE_ZOOMING, this.smallest);
+    return this.smallest > SMALLEST_LETTERS && isLate ? Math.min(LARGEST_LEFT_OUT, before * 1.3) : before;
+  }
+
+  drawPin(pin, paint) {
+    const { context, camera, ratio } = this;
+    const scale = PIN_PIXELS / pin.height * ratio;
+    context.setTransform(scale, 0, 0, scale, (pin.x - camera.x) * camera.zoom * ratio - pin.x * scale,
+      (pin.y - camera.y) * camera.zoom * ratio - (pin.y + pin.height) * scale);
+    paintParts(context, this.drawingOf(pin).parts, { ...paint, zoom: 1, smallest: SMALLEST_LETTERS });
+  }
+
+  drawPlain(object) {
+    const { context, theme } = this;
+    if (object.type === "text") {
+      context.globalAlpha = 0.25;
+      context.fillStyle = theme.ink;
+    } else {
+      context.fillStyle = object.type === "picture" ? theme.muted : fillColor(object.color
+        || (object.type === "sticky" ? "yellow" : "gray"));
+    }
+    context.fillRect(object.x, object.y, object.width, object.height);
+    context.globalAlpha = 1;
+  }
+
+  drawDots() {
+    const { context, camera, theme } = this;
+    let step = BOARD_RULES.grid;
+    while (step * camera.zoom < DOT_STEP) {
+      step *= 2;
+    }
+    const size = step * camera.zoom;
+    const startX = -((camera.x * camera.zoom) % size + size) % size;
+    const startY = -((camera.y * camera.zoom) % size + size) % size;
+    context.fillStyle = theme.dot;
+    for (let x = startX; x < this.width; x += size) {
+      for (let y = startY; y < this.height; y += size) {
+        context.fillRect(x - 0.8, y - 0.8, 1.6, 1.6);
+      }
+    }
+  }
+
+  drawTitle(frame) {
+    const { context, camera, theme } = this;
+    const width = frame.width * camera.zoom;
+    if (width < 44 || frame.id === this.hiddenId) {
+      return;
+    }
+    const size = Math.max(12, Math.min(22 * camera.zoom, 30));
+    const [text] = wrapClamped(frame.text || "", width, size, 1, true);
+    context.fillStyle = this.selection.has(frame.id) ? theme.accent : theme.muted;
+    context.font = `600 ${size}px ${FONT_FAMILY}`;
+    context.textAlign = "left";
+    context.fillText(text, (frame.x - camera.x) * camera.zoom + 2, (frame.y - camera.y) * camera.zoom - size * 0.45);
+  }
+
+  placeCursors() {
+    const present = new Set(this.store.people.map(person => person.client));
+    this.store.people.forEach(({ client, name, ...place }) => {
+      const known = this.cursors.get(client) || { x: place.x, y: place.y };
+      this.cursors.set(client, { ...known, name, toX: place.x, toY: place.y });
+    });
+    this.cursors.forEach((_, client) => present.has(client) || this.cursors.delete(client));
+    this.invalidate();
+  }
+
+  drawCursors() {
+    const { context, camera } = this;
+    let isMoving = false;
+    this.cursors.forEach(cursor => {
+      if (!Number.isFinite(cursor.toX)) {
+        return;
+      }
+      const glide = this.reducedMotion.matches || !Number.isFinite(cursor.x) ? 1 : GLIDE;
+      cursor.x = (cursor.x ?? cursor.toX) + (cursor.toX - (cursor.x ?? cursor.toX)) * glide;
+      cursor.y = (cursor.y ?? cursor.toY) + (cursor.toY - (cursor.y ?? cursor.toY)) * glide;
+      isMoving = isMoving || Math.hypot(cursor.toX - cursor.x, cursor.toY - cursor.y) * camera.zoom > 0.5;
+      const x = (cursor.x - camera.x) * camera.zoom;
+      const y = (cursor.y - camera.y) * camera.zoom;
+      const color = personColor(cursor.name);
+      context.fillStyle = color;
+      context.strokeStyle = "#ffffff";
+      context.lineWidth = 1.5;
+      const arrow = new Path2D(`M${x} ${y}l5 15l3.4-6.2l6.8-1.6z`);
+      context.fill(arrow);
+      context.stroke(arrow);
+      context.font = `600 12px ${FONT_FAMILY}`;
+      context.textAlign = "left";
+      const width = context.measureText(cursor.name).width + 12;
+      context.beginPath();
+      context.roundRect(x + 12, y + 14, width, 20, 6);
+      context.fillStyle = color;
+      context.fill();
+      context.fillStyle = "#ffffff";
+      context.fillText(cursor.name, x + 18, y + 28);
+    });
+    if (isMoving) {
+      this.invalidate();
+    }
+  }
+
+  // The minimap shows plain boxes only; it is painted after the board and never slows a drag.
+  drawMinimap(canvas) {
+    const context = canvas.getContext("2d");
+    const { width, height } = canvas;
+    const content = this.contentBounds();
+    context.fillStyle = this.theme.card;
+    context.fillRect(0, 0, width, height);
+    const view = this.visibleArea;
+    const all = growBounds(content ? uniteBounds([content, view]) : view, 20);
+    const scale = Math.min(width / all.width, height / all.height);
+    const place = { scale, x: all.x - (width / scale - all.width) / 2, y: all.y - (height / scale - all.height) / 2 };
+    for (const object of this.layers()) {
+      if (isSolid(object)) {
+        context.fillStyle = object.type === "frame" ? this.theme.sheetLine : fillColor(object.color || "gray");
+        context.globalAlpha = object.type === "frame" ? 0.5 : 1;
+        context.fillRect((object.x - place.x) * scale, (object.y - place.y) * scale, Math.max(1.5, object.width * scale),
+          Math.max(1.5, object.height * scale));
+      }
+    }
+    context.globalAlpha = 1;
+    context.strokeStyle = this.theme.accent;
+    context.lineWidth = 2 * (canvas.width / canvas.clientWidth || 1);
+    context.strokeRect((view.x - place.x) * scale, (view.y - place.y) * scale, view.width * scale, view.height * scale);
+    return place;
+  }
+
+  async toPicture(area, { type = "image/png" } = {}) {
+    const objects = this.layers().filter(object => object.type !== "comment"
+      && touches(this.drawingOf(object).bounds || { x: 1e9, y: 1e9, width: 0, height: 0 }, area));
+    await Promise.all(objects.filter(object => object.type === "picture" && !(this.pictures.get(object.file) || {}).image)
+      .map(async object => this.pictures.set(object.file, { image: await createImageBitmap(await readPicture(object.file)) })));
+    const scale = Math.min(2, LARGEST_EXPORT / Math.max(area.width, area.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.ceil(area.width * scale);
+    canvas.height = Math.ceil(area.height * scale);
+    const context = canvas.getContext("2d");
+    context.fillStyle = this.theme.board;
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.setTransform(scale, 0, 0, scale, -area.x * scale, -area.y * scale);
+    for (const object of objects) {
+      paintParts(context, this.drawingOf(object).parts, { zoom: 1, pictures: id => this.pictures.get(id).image });
+      if (object.type === "frame") {
+        context.fillStyle = this.theme.muted;
+        context.font = `600 22px ${FONT_FAMILY}`;
+        context.textAlign = "left";
+        context.fillText(wrapClamped(object.text || "", object.width, 22, 1, true)[0], object.x + 2, object.y - 10);
+      }
+    }
+    return new Promise(resolve => canvas.toBlob(resolve, type));
+  }
+}
