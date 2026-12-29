@@ -15,8 +15,6 @@
 <link rel="search" type="application/opensearchdescription+xml" title="Доски студии" href="opensearch.xml">
 <meta name="theme-color" content="#ffffff">
 <script>
-  // Pages are cached for ten minutes: one stamp for all files, so a half-old page never runs.
-  var stamp = Date.now();
   // The theme before the first paint, or a dark board would flash white. The rest is in preferences.mjs.
   try {
     var theme = (JSON.parse(localStorage.getItem("boards.settings") || "{}") || {}).theme || "system";
@@ -25,95 +23,6 @@
   } catch (error) {
     document.documentElement.dataset.theme = "light";
   }
-  var names = ["api", "store", "view", "scene", "tiles", "paint", "tools", "tool_handles", "tool_create", "tool_text", "tool_actions", "tool_keys",
-    "tool_look", "tool_lines", "look_menus", "tool_layers", "tool_pen", "tool_names", "view_settings", "frames_panel",
-    "screen_menus", "screen_export", "tool_widgets", "widget_hands", "widget_starters", "facts", "dom", "icons", "forms",
-    "properties", "properties_widgets", "insert_panel", "side", "screen", "screen_windows", "screen_files", "screen_show", "list",
-    "pictures", "outside", "crop_dialog", "talktrack", "live", "live_board", "workshop", "manage", "blocks", "block_list", "preferences",
-    "assistant", "assistant_panel", "ai_kit", "ai_text", "ai_talk", "ai_voice", "ai_lists", "ai_mates", "ai_meeting", "ai_owner", "ai_filewords",
-    "murka", "call", "install", "offline"];
-  var shared = ["objects", "geometry", "layout", "diagram", "draw", "svg", "text", "canvas_format", "templates", "fields", "names",
-    "shapes", "lines", "track", "contents", "embeds", "emoji", "cluster", "recognise", "snapping", "pdf", "mermaid", "colors",
-    "cells", "widgets", "widget_table", "widget_kanban", "widget_mind", "widget_timeline", "widget_code", "widget_chart",
-    "rules", "kinds", "drawers", "parts"];
-  // One line per block: its modules, its shared modules, its css (AGENTS.md, "Новый блок").
-  var blocks = [
-    { names: ["block_formats", "focus", "scheme_focus"], shared: ["kinds_formats", "draw_formats", "format_part", "format_starts", "formats",
-      "zip", "xml"], css: "block_formats" },
-    { names: ["block_records", "data_actions", "data_dom", "data_drag", "data_files", "data_focus", "data_hands", "data_history",
-      "data_menus", "data_place", "home_data", "record_panel", "task_hands", "task_tags", "tracker_watch", "value_editors"], shared: ["kinds_records",
-      "tracker_rows", "draw_records",
-      "records", "records_make", "records_query", "formula", "view_parts", "view_table", "view_lanes", "view_timeline", "task_card"],
-      css: "block_records" },
-    { names: ["block_docs", "people", "doc_board", "doc_bar", "doc_files", "doc_editor", "doc_keys", "doc_hints", "doc_hands",
-      "doc_dom", "format_viewer", "slide_picture"], shared: ["kinds_docs", "draw_docs", "doc_marks", "doc_blocks", "doc_markdown",
-      "doc_dates", "doc_layout", "doc_sync", "doc_word", "doc_make"], css: "block_docs" },
-    { names: ["block_decks", "deck_files", "deck_focus", "deck_hands"], shared: ["kinds_decks", "draw_decks", "deck_slides", "deck_layouts",
-      "deck_make", "deck_pdf", "deck_pptx", "pdf_read"], css: "block_decks" },
-    { names: ["block_diagrams", "bring_files", "cloud_panel", "kit_window", "scheme_actions", "scheme_hands", "scheme_panel", "scheme_text", "shape_hands",
-      "shape_shelf"], shared: ["bpmn_xml", "cloud_files", "cloud_prices", "csv", "csv_diagram", "drawio", "draw_diagrams", "foreign_pages", "glyphs",
-      "graffle", "graph_actions", "graph_build", "graph_layout", "graph_model", "graph_patch", "graph_read", "graph_script", "graph_templates",
-      "graph_themes", "kinds_diagrams", "kit_forms", "kit_labels", "line_actions", "math_words", "mermaid_charts", "mermaid_flow", "mermaid_kinds",
-      "path_box", "plantuml", "route_around", "scheme_files", "shape_facts", "shape_names", "sql_tables", "svg_shape", "visio", "widget_entity",
-      "widget_pool", "yaml_words"], css: "block_diagrams" },
-    { names: ["block_extras", "extras_cells", "extras_chart", "extras_dates", "extras_grid", "extras_mind", "extras_people", "extras_sheets", "extras_wire"], shared: ["kinds_extras", "draw_extras", "xlsx", "cell_looks",
-      "mind_more", "people_rows", "widget_dates", "widget_grid", "widget_people", "wire_forms", "wire_labels", "wireframes"], css: "block_extras" },
-    { names: ["block_brand", "brand_form", "brand_panel", "brand_store"], shared: ["kinds_brand", "draw_brand", "brand_apply"], css: "block_brand" },
-    { names: ["block_look", "speech", "settings_window", "alt_text", "access_panel", "access_keys", "access_bars", "access_mirror",
-      "sounds", "gif"], shared: ["kinds_look", "marks", "accessibility"], css: "block_look" },
-    { names: ["block_shell", "tabs", "board_info", "display", "touch_hands"],
-      shared: ["kinds_shell", "install_policy", "pen_shape", "qr"], css: "block_shell" },
-    { names: ["block_sharing", "access_more", "guest_door", "page_parts", "take_guard"], shared: [], css: "block_sharing" },
-    { names: ["block_spaces", "drag_order", "space_screen", "space_windows", "spaces_page"], shared: ["blueprints", "fresh_copy"], css: "block_spaces" },
-    { names: ["block_home", "board_windows", "help_corner", "list_select", "search_window"], shared: ["news"], css: "block_home" },
-    { names: ["block_gallery", "preview_picture", "put_template", "shelf"], shared: ["template_shelf"], css: "block_gallery" },
-    { names: ["block_talk", "talk_state", "talk_nodes", "talk_composer", "talk_panel", "typing_hints", "voice_note", "feed", "catch_up",
-      "story_recorder", "story_player", "story_cut", "story_panel", "record_page"],
-      shared: ["kinds_talk", "draw_talk", "talk_words"], css: "block_talk" },
-    { names: ["block_history", "history_panel"], shared: [], css: "block_history" },
-    { names: ["block_office", "office_boards", "office_data", "office_log", "office_page", "office_rules"], css: "block_office" },
-    { names: ["block_exchange", "area_picker", "pdf_sheets", "board_files", "embed_door", "embed_options", "embed_things", "shelf_window"],
-      shared: ["pdf_font", "pdf_vector", "backup", "pdf_board", "clips", "fig_kiwi", "sheet_pages"], css: "block_exchange" },
-    { names: ["block_depend"], shared: ["kinds_depend", "dependencies"], css: "block_depend" },
-    { names: ["block_canvas", "board_commands", "board_links", "command_window", "own_bar", "synced_copies", "canvas_media", "crop_here", "find_pictures", "stickers_panel", "films", "file_reader", "photo_heic", "notes_panel", "planner_window", "canvas_hands", "canvas_colors", "canvas_looks", "canvas_sizes", "layers_panel",
-      "canvas_bundles", "canvas_frames", "canvas_pens", "photo_notes", "canvas_things", "canvas_windows", "frame_files", "own_fonts", "rich_editor", "type_bar"],
-      shared: ["kinds_canvas", "draw_canvas", "board_settings", "board_layers", "copies", "picture_cut", "shades", "fonts", "frame_order",
-        "bundles", "frames", "photo_blobs", "foreign_docs", "old_office", "open_office", "rich_text", "photoshop", "heif_box", "synced", "signs", "sticker_art", "notes", "pinned_strokes", "things", "word_looks"], css: "block_canvas" },
-    { names: ["block_care", "bug_window", "chat_panel", "chosen_counts", "closed_ticks", "day_board", "office_care", "page_health", "page_log", "sparing", "state_page",
-      "why_window", "year_window"], shared: [], css: "block_care" },
-    { names: ["block_people", "entry_door", "my_entry", "office_people"], shared: [], css: "block_people" },
-    { names: ["block_api", "office_api", "hooks_window", "chat_wishes", "calendar_window", "space_links", "help_page", "picker_page"], shared: [],
-      css: "block_api" },
-    { names: ["block_apps", "app_host", "app_bridge", "apps_page"], shared: ["kinds_apps", "draw_apps"], css: "block_apps" },
-    { names: ["block_prototypes", "html_frame", "proto_hands", "proto_panel", "proto_show", "proto_windows"], shared: ["kinds_prototypes", "draw_prototypes",
-      "closed_page", "css_look", "html_words", "proto_devices", "proto_draw", "proto_icons", "proto_links", "proto_make", "proto_page", "proto_parts",
-      "proto_ready", "proto_screens", "proto_skins", "proto_wire"], css: "block_prototypes" },
-    { names: ["block_meeting", "action_hands", "call_box", "call_looks", "call_record", "call_words", "callable_people", "frame_styles",
-      "meeting_cursor", "meeting_groups", "meeting_hub", "meeting_people", "meeting_show", "meeting_sound", "meeting_voting", "speaker_window"],
-      shared: ["kinds_meeting", "draw_meeting", "meeting_words", "frame_looks"], css: "block_meeting" },
-    { names: ["block_activities", "activity_answer", "activity_form", "activity_panel", "join_page", "own_widgets", "play_hands", "token_hands"],
-      shared: ["activity_rules", "draw_activities", "kinds_activities", "live_states", "own_widget", "tokens", "wheel"], css: "block_activities" },
-    { names: ["block_ai", "helper_chains", "helper_cursor", "helper_doc", "helper_line", "helper_make", "helper_menu", "helper_panel", "helper_sounds", "helper_talks",
-      "helper_windows", "helper_work"], shared: ["draw_ai", "helper_formats", "helper_process", "helper_words", "kinds_ai", "smart_templates"], css: "block_ai" },
-  ];
-  var styles = ["boards", "together"];
-  blocks.forEach(function (block) {
-    names = names.concat(block.names);
-    shared = shared.concat(block.shared);
-    styles.push(block.css);
-  });
-  var imports = {};
-  names.concat(shared.map(function (name) { return "shared/" + name; })).forEach(function (name) {
-    imports["./" + name + ".mjs"] = "./" + name + ".mjs?t=" + stamp;
-  });
-  styles.forEach(function (name) {
-    document.write('<link rel="stylesheet" href="' + name + '.css?t=' + stamp + '">');
-  });
-  document.write('<script type="importmap">' + JSON.stringify({ imports: imports }) + '<\/script>');
-  // All parts at once. Asked level after level of imports, the first opening took 8.6 s on the site (2026-12-29).
-  Object.keys(imports).forEach(function (name) {
-    document.write('<link rel="modulepreload" href="' + imports[name] + '">');
-  });
   // For some minutes after a release the site answers "no such file" for a part of the new files, and the page would say "opening" for ever.
   function partIsLate() {
     var place = document.getElementById("app");
@@ -125,8 +34,10 @@
     setTimeout(function () { location.reload(); }, 30000);
     return true;
   }
-  document.write('<script type="module" src="main.mjs?t=' + stamp + '" onerror="partIsLate()"><\/script>');
 </script>
+<!-- On the site this loader is replaced by a few bundled files (Tools/ServiceKit/page_bundle.mjs); here the modules run as they lie in the folder. -->
+<link rel="stylesheet" href="page-F674096E.css">
+<script type="module" src="page-3P5PE67M.js" onerror="partIsLate()"></script>
 </head>
 <body>
 <div id="app"><p class="loading">Открываю доски…</p></div>
