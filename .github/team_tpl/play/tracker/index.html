@@ -12,50 +12,6 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <link rel="manifest" href="manifest.json">
 <script>
-  // Pages are cached for ten minutes: one stamp for all files, so a half-old page never runs.
-  var stamp = Date.now();
-  // The common files, then one line per block: its own files besides block_<name>.js and block_<name>.css.
-  var common = ["hooks", "blocks", "base", "api", "views", "card", "dialogs"];
-  var blocks = {
-    work: ["my_work", "project_page", "messages", "room", "word_box", "talk", "text_merge", "lines", "look", "item_files", "item_menu", "item_parts", "list_view", "list_tools", "list_keys", "list_drag", "table_keys", "project_tabs", "home_page", "person_page",
-      "pages_page", "news_page", "overview_parts", "search_page", "inbox_page", "my_modes", "first_steps"],
-    access: ["project_access", "staff", "account", "account_people", "qr", "access_kit", "access_links", "access_requests", "teams", "people_care", "studio_page",
-      "studio_keep", "studio_look", "programs", "my_access", "account.css"],
-    fields: ["table", "table_page", "kinds_look", "field_look", "field_lines", "field_window", "fields_page", "people_fields", "kinds_page", "my_fields", "tables_page", "thing_talk"],
-    dates: ["calendar", "clock", "gantt", "gantt_drag", "gantt_tools", "plan_view", "plan_public", "workdays", "ties", "repeat"],
-    rules: ["rules", "rule_words", "rule_edit", "templates_page", "bundles_page", "forms", "form_edit"],
-    capacity: ["scale_parts", "strip_drag", "workload", "people_plan", "load_compare", "time", "timesheet", "time_setup", "budgets", "plots"],
-    reports: ["health", "goals", "goal_words", "goal_ask", "goal_page", "goal_map", "thing_views", "portfolios", "portfolio_table", "portfolio_plan", "portfolio_talk",
-      "charts", "chart_words", "own_charts", "chart_image", "chart_drag", "sheets", "live_links", "report", "slides"],
-    clients: ["service_kit", "service_desk", "service_rules", "service_ask", "kb_page", "clients_page", "client_portal", "mail_page"],
-    develop: ["games", "codex", "develop_kit", "develop_team", "develop_releases", "develop_git"],
-    links: ["connections", "meetings", "meeting_items", "dev_page", "doors_page", "card_apps", "imports_page", "focus", "link_shows", "board_shows"],
-    app: ["offline_desk"],
-    ai: ["ai_panel", "ai_places", "ai_words", "ai_step", "ai_desk", "ai_call"],
-  };
-  var imports = {};
-  function add(name) {
-    imports["tracker/" + name] = new URL(name + ".js?t=" + stamp, location.href).href;
-  }
-  function style(name) {
-    document.write('<link rel="stylesheet" href="' + name + '.css?t=' + stamp + '">');
-  }
-  common.forEach(add);
-  imports["tracker/live"] = new URL("live.mjs?t=" + stamp, location.href).href;
-  imports["tracker/offline"] = new URL("offline.mjs?t=" + stamp, location.href).href;
-  imports["tracker/install"] = new URL("install.mjs?t=" + stamp, location.href).href;
-  style("tracker");
-  Object.keys(blocks).forEach(function (name) {
-    ["block_" + name].concat(blocks[name]).forEach(function (file) {
-      file.endsWith(".css") ? style(file.slice(0, -4)) : add(file);
-    });
-    style("block_" + name);
-  });
-  document.write('<script type="importmap">' + JSON.stringify({ imports: imports }) + '<\/script>');
-  // All parts at once, not level after level of imports. The cold site still needs about 9 s for the 540 files of the boards (2026-12-29).
-  Object.keys(imports).forEach(function (name) {
-    document.write('<link rel="modulepreload" href="' + imports[name] + '">');
-  });
   // One lost connection is no update of the site: the page tries again at once, twice, and only then says anything.
   function triesAgainAtOnce() {
     try {
@@ -86,8 +42,10 @@
     setTimeout(function () { location.reload(); }, 30000);
     return true;
   }
-  document.write('<script type="module" src="app.js?t=' + stamp + '" onerror="partIsLate()"><\/script>');
 </script>
+<!-- On the site this loader is replaced by a few bundled files (Tools/ServiceKit/page_bundle.mjs); here the modules run as they lie in the folder. -->
+<link rel="stylesheet" href="page-D6D0378E.css">
+<script type="module" src="page-X7YH47RZ.js" onerror="partIsLate()"></script>
 </head>
 <body>
 <div id="app"><p class="loading">Открываю трекер…</p></div>
