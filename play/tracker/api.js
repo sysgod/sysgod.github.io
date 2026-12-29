@@ -60,6 +60,13 @@ export const serviceAddress = path => new URL(`${state.config.api}${path}`, loca
 
 export async function loadConfig() {
   const response = await fetch(`config.json?t=${Date.now()}`);
+  if (!response.ok) {
+    // For a minute after a release the site does not find even its old files; index.html says so and opens the page again.
+    if (window.partIsLate?.()) {
+      await new Promise(() => {});
+    }
+    throw new Error(`config.json: ${response.status}`);
+  }
   state.config = await response.json();
   if (here()) {
     state.config.api += `/s/${here()}`;
