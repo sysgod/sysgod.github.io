@@ -90,6 +90,7 @@ textarea { resize: vertical; }
   padding: 12vh 20px; }
 .state p { max-width: 460px; color: var(--soft); }
 .state.whole { padding-top: 22vh; }
+.state .actions { justify-content: center; }
 .state.whole > svg { color: var(--accent); }
 
 /* ---------------- a board */

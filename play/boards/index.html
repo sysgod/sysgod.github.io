@@ -110,6 +110,10 @@
     document.write('<link rel="stylesheet" href="' + name + '.css?t=' + stamp + '">');
   });
   document.write('<script type="importmap">' + JSON.stringify({ imports: imports }) + '<\/script>');
+  // All parts at once. Asked level after level of imports, the first opening took 8.6 s on the site (2026-12-29).
+  Object.keys(imports).forEach(function (name) {
+    document.write('<link rel="modulepreload" href="' + imports[name] + '">');
+  });
   // For some minutes after a release the site answers "no such file" for a part of the new files, and the page would say "opening" for ever.
   function partIsLate() {
     var place = document.getElementById("app");
