@@ -322,6 +322,7 @@ async function start() {
     return;
   }
   state.config = settings?.ok ? await settings.json().catch(() => ({})) : {};
+  window.partsAreHere?.();
   if (!address) {
     showGate("Вики ещё не подключена", "Сервис документов не развёрнут: в config.json рядом со страницей нет его адреса.",
       make("a", { class: "quiet", href: state.config.tracker || "../tracker/", text: "Открыть трекер" }));

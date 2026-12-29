@@ -29,7 +29,24 @@ Promise.all(FILES.map(file => fetch(file, { cache: "no-cache" }).catch(() => nul
   return import("./app.js");
 }).catch(partIsLate);
 
+// Called once the settings are here too (app.js): counted off earlier, a page without them would open itself again for ever.
+function partsAreHere() {
+  try {
+    sessionStorage.removeItem("late_tries");
+  } catch { /* nothing was kept */ }
+}
+
 function partIsLate() {
+  // One lost connection is no update of the site: the page tries again at once, twice, and only then says anything.
+  let tries = 2;
+  try {
+    tries = Number(sessionStorage.getItem("late_tries")) || 0;
+    sessionStorage.setItem("late_tries", tries + 1);
+  } catch { /* no storage: the words come at once */ }
+  if (navigator.onLine && tries < 2) {
+    setTimeout(() => location.reload(), 1000);
+    return;
+  }
   // For some minutes after a release the site answers "no such file" for a part of the new files: the page tries again by itself.
   const again = Object.assign(document.createElement("button"), { type: "button", textContent: "Попробовать сейчас" });
   again.addEventListener("click", () => location.reload());
