@@ -315,7 +315,13 @@ async function loadPeople(fresh = false) {
 async function start() {
   takeShared();
   const address = await loadAddress();
-  state.config = await fetch("config.json").then(answer => answer.json()).catch(() => ({}));
+  const settings = await fetch("config.json").catch(() => null);
+  if (!address && !settings?.ok && window.partIsLate) {
+    // Right after a release the site does not find even its old files for a minute (boot.js).
+    window.partIsLate();
+    return;
+  }
+  state.config = settings?.ok ? await settings.json().catch(() => ({})) : {};
   if (!address) {
     showGate("Вики ещё не подключена", "Сервис документов не развёрнут: в config.json рядом со страницей нет его адреса.",
       make("a", { class: "quiet", href: state.config.tracker || "../tracker/", text: "Открыть трекер" }));

@@ -27,7 +27,9 @@ Promise.all(FILES.map(file => fetch(file, { cache: "no-cache" }).catch(() => nul
   document.head.append(...FILES.filter(file => /\.m?js$/.test(file))
     .map(href => Object.assign(document.createElement("link"), { rel: "modulepreload", href })));
   return import("./app.js");
-}).catch(() => {
+}).catch(partIsLate);
+
+function partIsLate() {
   // For some minutes after a release the site answers "no such file" for a part of the new files: the page tries again by itself.
   const again = Object.assign(document.createElement("button"), { type: "button", textContent: "Попробовать сейчас" });
   again.addEventListener("click", () => location.reload());
@@ -35,4 +37,4 @@ Promise.all(FILES.map(file => fetch(file, { cache: "no-cache" }).catch(() => nul
     Object.assign(document.createElement("p"), { textContent: navigator.onLine
       ? "Вики обновляется. Она откроется сама, обычно в течение десяти минут." : "Нет связи. Вики откроется сама, когда связь вернётся." }), again);
   setTimeout(() => location.reload(), 30000);
-});
+}
