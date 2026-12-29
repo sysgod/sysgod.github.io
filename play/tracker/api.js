@@ -68,6 +68,7 @@ export async function loadConfig() {
     throw new Error(`config.json: ${response.status}`);
   }
   state.config = await response.json();
+  window.partsAreHere?.();
   if (here()) {
     state.config.api += `/s/${here()}`;
   }

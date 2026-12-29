@@ -56,11 +56,30 @@
   Object.keys(imports).forEach(function (name) {
     document.write('<link rel="modulepreload" href="' + imports[name] + '">');
   });
+  // One lost connection is no update of the site: the page tries again at once, twice, and only then says anything.
+  function triesAgainAtOnce() {
+    try {
+      var tries = Number(sessionStorage.getItem("late_tries")) || 0;
+      sessionStorage.setItem("late_tries", tries + 1);
+      if (tries < 2) {
+        setTimeout(function () { location.reload(); }, 1000);
+        return true;
+      }
+    } catch (error) { /* no storage: the words come at once */ }
+    return false;
+  }
+  // Called once the settings are here too (loadConfig): counted off earlier, a page without them would open itself again for ever.
+  window.partsAreHere = function () {
+    try { sessionStorage.removeItem("late_tries"); } catch (error) { /* nothing was kept */ }
+  };
   // For some minutes after a release the site answers "no such file" for a part of the new files, and the page would say "opening" for ever.
   function partIsLate() {
     var place = document.getElementById("app");
     if (!place || !place.querySelector(".loading")) {
       return false;
+    }
+    if (navigator.onLine && triesAgainAtOnce()) {
+      return true;
     }
     place.innerHTML = '<div class="state whole" data-part="late"><h1>' + (navigator.onLine ? "Сайт обновляется" : "Нет связи") + '</h1>'
       + '<p>Страница откроется сама, обычно в течение десяти минут.</p><button type="button" onclick="location.reload()">Попробовать сейчас</button></div>';
