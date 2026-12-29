@@ -10,6 +10,9 @@ const FOLDER = new URL("./", self.location.href).href;
 // The three pages of the studio share one address and with it all caches: each touches its own only.
 const WHOLE = `studio-whole:${FOLDER}:`;
 
+// A bundled file is named after its content (page_bundle.mjs): what lies here under that name is right for ever, so the site is not asked at all.
+const NAMED_BY_CONTENT = /\/page-[0-9A-Z]{8}\.(?:js|css)$/;
+
 // Every file is asked for with a time stamp (?t=...): without cutting it off the cache would grow with every visit and never be found again.
 const keyOf = url => url.split("?")[0].split("#")[0];
 
@@ -40,6 +43,9 @@ async function keepWhole({ version, files }) {
     }));
     await cache.put(FOLDER + READY, new Response(String(Date.now())));
   }
+  const common = await caches.open(CACHE);
+  const outdated = (await common.keys()).filter(({ url }) => url.startsWith(FOLDER) && NAMED_BY_CONTENT.test(url) && !files[url.slice(FOLDER.length)]);
+  await Promise.all(outdated.map(request => common.delete(request)));
   const older = (await caches.keys()).filter(other => other.startsWith(WHOLE) && other !== name);
   await Promise.all(older.map(other => caches.delete(other)));
 }
@@ -63,6 +69,12 @@ self.addEventListener("message", event => {
 
 async function answer(request) {
   const cache = await caches.open(CACHE);
+  if (NAMED_BY_CONTENT.test(keyOf(request.url))) {
+    const same = await cache.match(keyOf(request.url)) || await fromWhole(keyOf(request.url));
+    if (same) {
+      return same;
+    }
+  }
   try {
     const fresh = await fetch(request);
     // A part of a film (206) cannot be kept, and a full disk must not take the answer away from the page.
