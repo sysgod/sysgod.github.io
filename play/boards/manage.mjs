@@ -1,11 +1,15 @@
 // Who sees a board, the link for guests, stars and templates (server: Tools/Boards/core/access.mjs, manage.mjs).
-import { call, hasService } from "./api.mjs";
+import { accessParts } from "./access_more.mjs";
+import { call, isGuest } from "./api.mjs";
+import { seeAddress } from "./board_links.mjs";
 import { element, iconButton, openDialog, toast } from "./dom.mjs";
+import { picker, studioPeople } from "./page_parts.mjs";
 
-const LEVEL = [["view", "смотрит"], ["comment", "комментирует"], ["edit", "меняет"], ["manage", "решает, кому открыто"]];
+export const LEVEL = [["view", "смотрит"], ["comment", "комментирует"], ["edit", "меняет"], ["manage", "совладелец"]];
 const TEAM = [["", "Вся студия, каждый по своей роли"], ["comment", "Вся студия, но только смотрит и комментирует"],
   ["view", "Вся студия, но только смотрит"], ["closed", "Только люди из списка"]];
-const LINK = [["", "Выключена"], ["view", "Кто угодно со ссылкой смотрит"], ["comment", "Кто угодно со ссылкой смотрит и комментирует"]];
+export const LINK = [["", "Выключена"], ["view", "Кто угодно со ссылкой смотрит"], ["comment", "Кто угодно со ссылкой смотрит и комментирует"],
+  ["edit", "Кто угодно со ссылкой рисует и пишет"]];
 
 const select = (options, value, onchange, more = {}) => {
   const node = element("select", { onchange: () => onchange(node.value), ...more },
@@ -26,11 +30,42 @@ export async function copyText(text, message) {
 export const guestAddress = key => `${location.href.split("#")[0]}#/link/${key}`;
 
 // Every choice is saved at once; there is no «Сохранить» to forget.
+// The window has three pages; the one a person looked at stays while the window is drawn again.
+let shownTab = "people";
+function accessTabs(tabs) {
+  const pages = tabs.map(([name, , nodes]) => element("section", { class: "stack", role: "tabpanel", id: `access-${name}`, "data-tab-page": name,
+    "aria-labelledby": `access-tab-${name}`, hidden: name !== shownTab }, nodes.filter(Boolean)));
+  const buttons = tabs.map(([name, label]) => element("button", { type: "button", role: "tab", id: `access-tab-${name}`, "data-tab": name, "aria-controls": `access-${name}`,
+    "aria-selected": String(name === shownTab), tabindex: name === shownTab ? 0 : -1, onclick: () => turn(name) }, label));
+  const turn = name => {
+    shownTab = name;
+    pages.forEach(page => {
+      page.hidden = page.dataset.tabPage !== name;
+    });
+    buttons.forEach(button => {
+      button.setAttribute("aria-selected", String(button.dataset.tab === name));
+      button.tabIndex = button.dataset.tab === name ? 0 : -1;
+    });
+  };
+  const bar = element("div", { class: "segments accesstabs", role: "tablist", "aria-label": "Кому открыта доска", onkeydown: event => {
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+    if (step) {
+      event.preventDefault();
+      event.stopPropagation();
+      const next = tabs[(tabs.findIndex(([name]) => name === shownTab) + step + tabs.length) % tabs.length][0];
+      turn(next);
+      buttons.find(button => button.dataset.tab === next).focus();
+    }
+  } }, buttons);
+  return [bar, ...pages];
+}
+
 export async function openAccess(boardId, onChange = () => {}) {
+  shownTab = "people";
   const box = element("div", { class: "access stack" }, element("p", { class: "muted" }, "Открываю…"));
   openDialog("Кому открыта доска", box);
   const saved = element("p", { class: "muted saved", role: "status" });
-  let known = [];
+  let known = { people: [], groups: [] };
   const change = (operation, given, message) => async () => {
     try {
       show(await call(operation, { board: boardId, ...given }));
@@ -49,14 +84,26 @@ export async function openAccess(boardId, onChange = () => {}) {
     mayChange ? iconButton("close", `Убрать из списка: ${name || id}`,
       change("board_access", { people: [{ person: id, name, level: "" }] }, "Человек убран из списка"), { class: "tool small" }) : null);
 
-  function show({ level, team, people, link, owner, owner_name: ownerName }) {
-    const mayChange = level === "manage";
-    const free = known.filter(entry => entry.id !== owner && !people.some(listed => listed.person === entry.id));
-    const adding = select([["", "Добавить человека…"], ...free.map(({ id, name }) => [id, name])], "", id => id && change("board_access",
-      { people: [{ person: id, name: known.find(entry => entry.id === id).name, level: "edit" }] }, "Человек добавлен")(),
-    { "data-action": "add-person", "aria-label": "Добавить человека" });
-    box.replaceChildren(...[
-      saved,
+  // Who is from outside of the studio is seen at once (catalogue "users-internal").
+  let strangers = null;
+  async function markOutside() {
+    strangers ||= isGuest() ? { outside: [] } : await call("outside_mark", {}).catch(() => ({ outside: [] }));
+    box.querySelectorAll(".person-row[data-person]").forEach(row => {
+      const isOutside = strangers.outside.includes(row.dataset.person);
+      if (isOutside && !row.querySelector(".sidemark")) {
+        row.firstElementChild.append(element("span", { class: "sidemark" }, "со стороны"));
+      }
+    });
+  }
+
+  function show(state) {
+    const { level, team, people, link, owner, owner_name: ownerName } = state;
+    const mayChange = level === "manage" && !isGuest();
+    const adding = picker(known, [owner, ...people.map(entry => entry.person)], ({ id, name }) => change("board_access",
+      { people: [{ person: id, name, level: "edit" }] }, "Человек добавлен")(), { "data-action": "add-person" });
+    const more = accessParts({ boardId, state, known, change, refresh: load });
+    const inside = [
+      ...more.first,
       element("h3", {}, "Студия"),
       mayChange ? select(TEAM, team, value => change("board_access", { team: value }, "Доступ изменён")(), { "data-action": "team",
         "aria-label": "Доступ студии" }) : element("p", {}, TEAM.find(([key]) => key === team)?.[1]),
@@ -64,25 +111,32 @@ export async function openAccess(boardId, onChange = () => {}) {
       element("div", { class: "person-row" }, element("span", { class: "grow" }, ownerName || owner || "Автор"),
         element("span", { class: "muted" }, "автор")),
       ...people.map(entry => person(entry, mayChange)),
-      mayChange && free.length ? adding : null,
+      mayChange || state.may_invite ? adding : null,
+      ...more.people,
       element("p", { class: "muted" }, "Владелец студии видит все доски. Агенты видят то же, что человек, с чьим ключом они работают."),
-      element("h3", {}, "Ссылка без входа"),
+      ...more.last,
+    ];
+    const outside = [
       mayChange ? select(LINK, link.level, value => change("board_link", { level: value }, value ? "Ссылка включена"
         : "Ссылка выключена")(),
         { "data-action": "link", "aria-label": "Ссылка без входа" }) : element("p", {}, LINK.find(([key]) => key === link.level)?.[1]),
       link.key ? element("button", { type: "button", class: "primary", "data-action": "copy-link",
         onclick: () => copyText(guestAddress(link.key), "Адрес для гостей скопирован") }, "Скопировать адрес для гостей") : null,
+      link.key ? element("button", { type: "button", class: "ghost", "data-action": "copy-see",
+        onclick: () => copyText(seeAddress(link.key), "Адрес скопирован: в чате он покажет имя и обложку") }, "Адрес с именем и картинкой для чатов") : null,
       link.level ? element("p", { class: "muted" },
         "Доску увидит каждый, у кого есть адрес. Выключите ссылку, и старый адрес перестанет работать.") : null,
-    ].filter(Boolean));
+      ...more.link,
+    ];
+    box.replaceChildren(saved, ...accessTabs([["people", "Люди", inside], ["link", link.level ? "Ссылка: есть" : "Ссылка", outside], ["embed", "Встраивание", more.embed]]));
   }
 
   async function load() {
     try {
-      const [state, people] = await Promise.all([call("board_people", { board: boardId }),
-        hasService("tracker") ? call("people", {}, { service: "tracker" }).catch(() => ({ people: [] })) : { people: [] }]);
-      known = people.people.filter(entry => entry.active !== 0 && entry.active !== false);
+      const [state, people] = await Promise.all([call("board_people", { board: boardId }), studioPeople()]);
+      known = people;
       show(state);
+      markOutside();
     } catch (error) {
       box.replaceChildren(element("p", { class: "problem" }, error.message));
     }

@@ -1,11 +1,15 @@
 // Studio Boards geometry: bounds, connector routes, hit tests, snapping, alignment. No browser, no server.
-import { SIDES } from "./objects.mjs";
+import { SIDES, TRAITS } from "./objects.mjs";
+import { rowBounds } from "./widget_entity.mjs";
 
 const STUB = 28;
 const CURVE_SAMPLES = 24;
 const DIRECTION = { top: [0, -1], right: [1, 0], bottom: [0, 1], left: [-1, 0] };
 
 export function boundsOf(object) {
+  if (object.inDoc || TRAITS.placeless.includes(object.type)) {
+    return null;
+  }
   return { x: object.x || 0, y: object.y || 0, width: object.width || 1, height: object.height || 1 };
 }
 
@@ -35,7 +39,8 @@ export function turnedBounds(object) {
   return uniteBounds(corners.map(corner => ({ x: corner[0], y: corner[1], width: 0, height: 0 })));
 }
 
-export function uniteBounds(list) {
+export function uniteBounds(given) {
+  const list = given.filter(Boolean);
   if (!list.length) {
     return null;
   }
@@ -97,12 +102,24 @@ export function nearestSide(bounds, x, y) {
 function endOf(connector, end, objects) {
   const holder = connector[`${end}Id`] && objects.get(connector[`${end}Id`]);
   if (holder) {
-    return { bounds: turnedBounds(holder), side: connector[`${end}Side`] };
+    // A line to one row of a table of a base goes out of the row, to the left or to the right.
+    const row = connector[`${end}Part`] && holder.type === "entity" ? rowBounds(holder, connector[`${end}Part`]) : null;
+    return { bounds: row || turnedBounds(holder), side: connector[`${end}Side`], isRow: !!row, isMiddle: !!connector[`${end}Middle`]
+      && (connector.style || "elbow") !== "elbow" };
   }
   if (Number.isFinite(connector[`${end}X`]) && Number.isFinite(connector[`${end}Y`])) {
     return { point: [connector[`${end}X`], connector[`${end}Y`]] };
   }
   return null;
+}
+
+// The line looks at the middle of an object and stops where it meets its edge.
+function towardMiddle(bounds, towards) {
+  const [middleX, middleY] = centerOf(bounds);
+  const [alongX, alongY] = [towards[0] - middleX, towards[1] - middleY];
+  const share = Math.min(1, Math.min(bounds.width / 2 / (Math.abs(alongX) || 0.001), bounds.height / 2 / (Math.abs(alongY) || 0.001)));
+  const length = Math.hypot(alongX, alongY) || 1;
+  return { point: [middleX + alongX * share, middleY + alongY * share], direction: [alongX / length, alongY / length], bounds };
 }
 
 function settleEnd(end, towards) {
@@ -112,7 +129,10 @@ function settleEnd(end, towards) {
     const direction = horizontal ? [Math.sign(towards[0] - x) || 1, 0] : [0, Math.sign(towards[1] - y) || 1];
     return { point: end.point, direction };
   }
-  const side = end.side || sideToward(end.bounds, towards);
+  if (end.isMiddle) {
+    return towardMiddle(end.bounds, towards);
+  }
+  const side = end.isRow ? (towards[0] < centerOf(end.bounds)[0] ? "left" : "right") : end.side || sideToward(end.bounds, towards);
   return { point: sidePoint(end.bounds, side), direction: DIRECTION[side], bounds: end.bounds };
 }
 

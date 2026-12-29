@@ -9,6 +9,7 @@ import { EDITABLE } from "./tool_text.mjs";
 const SMALLEST_SIDE = 20;
 const STROKE_NUMBERS = 6000;
 const FREE_RINGS = 40;
+const EVEN_PRESSURE = 6;   // a pen without a sensor says the same number all the way
 export const boxBetween = (x, y, toX, toY) => (
   { x: Math.min(x, toX), y: Math.min(y, toY), width: Math.abs(toX - x), height: Math.abs(toY - y) });
 export const rounded = bounds => Object.fromEntries(Object.entries(bounds).map(([name, value]) => [name, Math.round(value)]));
@@ -43,9 +44,9 @@ export const withCreation = Base => class extends Base {
     const { places, ...block } = layPictures(pictures, BOARD_RULES.gap);
     const [middleX, middleY] = point && pictures.length === 1 ? point : this.freePoint("picture", block, point);
     const layer = topLayer(this.store.objects.values());
-    const objects = pictures.map(({ file, name, url }, index) => {
+    const objects = pictures.map(({ file, name, url, credit }, index) => {
       const { x, y, width, height } = places[index];
-      const object = createObject("picture", { file, name, ...(url ? { url } : {}), width, height, z: layer + index + 1,
+      const object = createObject("picture", { file, name, ...(url ? { url } : {}), ...(credit ? { credit } : {}), width, height, z: layer + index + 1,
         x: Math.round(middleX - block.width / 2 + x), y: Math.round(middleY - block.height / 2 + y) });
       const frame = frameAt(boundsOf(object), this.store.objects);
       return frame ? { ...object, frame: frame.id } : object;
@@ -64,7 +65,7 @@ export const withCreation = Base => class extends Base {
       this.store.edit([changeFor(object), ...inside]);
       return;
     }
-    const frame = frameAt(boundsOf(object), this.store.objects);
+    const frame = frameAt(boundsOf(object), this.store.objects, { type: object.type });
     this.store.add([frame ? { ...object, frame: frame.id } : object]);
   }
 
@@ -101,7 +102,10 @@ export const withCreation = Base => class extends Base {
   beginStroke(start) {
     const { tool, options } = this;
     const { color, lineWidth } = options[tool];
-    const points = [start.world];
+    // Only a pen knows how hard it is pressed; a mouse always says one half. The third number of a point is that pressure.
+    const isPen = start.kind === "pen" && tool === "pen";
+    const pointOf = event => [...this.view.toWorld(event.clientX, event.clientY), ...(isPen ? [Math.round(event.pressure * 100)] : [])];
+    const points = [pointOf(start.event)];
     this.stroke = { points, color, tool, lineWidth };
     const finish = () => {
       this.stroke = null;
@@ -116,17 +120,19 @@ export const withCreation = Base => class extends Base {
       const top = Math.min(...kept.map(point => point[1]));
       const width = Math.max(1, Math.max(...kept.map(point => point[0])) - left);
       const height = Math.max(1, Math.max(...kept.map(point => point[1])) - top);
+      const pressure = kept.map(point => point[2] ?? 50);
+      const isPressed = isPen && Math.max(...pressure) - Math.min(...pressure) > EVEN_PRESSURE;
       this.place(createObject("pen", {
         ...rounded({ x: left, y: top, width, height }), pen: tool, color,
           lineWidth: Math.max(1, Math.min(60, Math.round(lineWidth / zoom))),
-        points: kept.flatMap(point => [Math.round(point[0] - left), Math.round(point[1] - top)]),
+        points: kept.flatMap(point => [Math.round(point[0] - left), Math.round(point[1] - top)]), ...(isPressed ? { pressure } : {}),
           z: topLayer(this.store.objects.values()) + 1,
       }));
     };
     return {
       move: ({ event }) => {
         const samples = event.getCoalescedEvents?.() || [];
-        (samples.length ? samples : [event]).forEach(sample => points.push(this.view.toWorld(sample.clientX, sample.clientY)));
+        (samples.length ? samples : [event]).forEach(sample => points.push(pointOf(sample)));
         this.view.invalidate();
       },
       finish, click: finish,

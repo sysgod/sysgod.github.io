@@ -3,18 +3,25 @@ import { CHART_KINDS } from "./shared/objects.mjs";
 import { cellField, linesOf, paintField, paintOf } from "./shared/cells.mjs";
 import { addCard, addColumn } from "./shared/widget_kanban.mjs";
 import { addBrother, addNode, foldNode, nodeOf, paintNode } from "./shared/widget_mind.mjs";
-import { addLine, paintCell, parseRows, pasteRows, removeLine, rowsOf, toCsv } from "./shared/widget_table.mjs";
+import { addLine, parseRows, pasteRows, removeLine, rowsOf, toCsv } from "./shared/widget_table.mjs";
 import { addBar, addTimelineRow, barsOf, dayText, linkBars, moveBar } from "./shared/widget_timeline.mjs";
+import { CODE_SIZES, LANGUAGES, layoutCode } from "./shared/widget_code.mjs";
+import { sheetOf } from "./shared/cell_looks.mjs";
+import { writeXlsx, XLSX_TYPE } from "./shared/xlsx.mjs";
 import { moveTableLine, newLane } from "./widget_hands.mjs";
+import { blockWidget } from "./blocks.mjs";
+import { chartButtons } from "./extras_chart.mjs";
+import { mindExtras } from "./extras_mind.mjs";
+import { cellPanel, edgePanel, lineEntries, mergeButton } from "./extras_cells.mjs";
 import { element, field, formDialog, openMenu, pickFiles, saveFile } from "./dom.mjs";
 
 const DIRECTIONS = [["right", "Вправо"], ["left", "Влево"], ["both", "В обе стороны"], ["down", "Вниз"]];
-const SCALES = [["day", "По дням"], ["week", "По неделям"], ["month", "По месяцам"]];
-const LANGUAGES = ["", "js", "c#", "python", "json", "sql", "html", "css", "bash"];
+const SCALES = [["day", "По дням"], ["week", "По неделям"], ["month", "По месяцам"], ["quarter", "По кварталам"],
+  ["year", "По годам"]];
 
 const checked = (isChosen, entry) => ({ icon: isChosen ? "check" : "", ...entry });
 
-function colorMenu(bar, current, scopes) {
+export function colorMenu(bar, current, scopes) {
   const button = element("button", { type: "button", class: "tool", title: "Цвет", "aria-label": "Цвет", "data-action": "color",
     onclick: () => {
     let [scope] = scopes;
@@ -35,6 +42,9 @@ function colorMenu(bar, current, scopes) {
   return button;
 }
 
+const saveTable = async ({ screen }, object) => saveFile(`${screen.store.board.title}, таблица.xlsx`,
+  new Blob([await writeXlsx([sheetOf(object)])], { type: XLSX_TYPE }));
+
 function tableButtons(bar, object, spot) {
   const { tools, screen } = bar;
   const edit = set => tools.editInside(object, set);
@@ -52,22 +62,30 @@ function tableButtons(bar, object, spot) {
         run: () => edit(moveTableLine(object, kind, key, -1)) } : null,
       index < keys.length - 1 ? { name: `${kind}_on`, label: isRow ? "Передвинуть ниже" : "Передвинуть вправо",
         run: () => edit(moveTableLine(object, kind, key, 1)) } : null,
+      ...lineEntries(bar, object, kind, spot),
       keys.length > 1 ? { name: `${kind}_remove`, icon: "trash", label: isRow ? "Убрать строку" : "Убрать колонку", isBad: true,
         run: () => edit(removeLine(object, kind, key)) } : null,
     ];
   };
-  const paint = set => edit(set);
+  const cells = tools.partCells;
+  const paint = fieldOf => color => edit(Object.fromEntries(cells.map(entry => [fieldOf(entry), color || null])));
   return [
-    spot ? colorMenu(bar, cell[0], [{ name: "cell", label: "Ячейка", run: color => paint(paintCell(spot.key, spot.name, color)) },
-      { name: "row", label: "Строка", run: color => paint({ [paintField(spot.key)]: color || null }) },
-      { name: "column", label: "Колонка", run: color => paint({ [paintField(spot.name)]: color || null }) }]) : null,
+    spot ? colorMenu(bar, cell[0], [{ name: "cell", label: cells.length > 1 ? `Ячейки: ${cells.length}` : "Ячейка",
+      run: paint(({ key, name }) => paintField(key, name)) },
+      { name: "row", label: "Строка", run: paint(({ key }) => paintField(key)) },
+      { name: "column", label: "Колонка", run: paint(({ name }) => paintField(name)) }]) : null,
+    bar.panelButton("text", spot ? "Вид текста в ячейке" : "Вид текста в таблице", () => cellPanel(bar, object.id)),
+    mergeButton(bar, object),
+    spot?.style?.href ? bar.button("arrow_line", "Открыть ссылку", () => window.open(spot.style.href, "_blank", "noopener")) : null,
     spot ? bar.menuButton("row", "Строка", line("row", spot.key)) : null,
     spot ? bar.menuButton("column", "Колонка", line("column", spot.name)) : null,
     bar.button("header", object.header ? "Без строки заголовков" : "Первая строка заголовки", () => edit({ header: !object.header }),
       { "aria-pressed": String(!!object.header) }),
     bar.menuButton("chart", "График по таблице", () => Object.entries(CHART_KINDS)
       .map(([kind, label]) => ({ name: `chart_${kind}`, icon: `chart_${kind}`, label, run: () => tools.addChart(kind, object) }))),
+    bar.panelButton("edges", "Цвет линий", () => edgePanel(bar, object.id)),
     bar.menuButton("export", "Таблица в файл и из файла", () => [
+      { name: "xlsx_out", icon: "export", label: "Скачать Excel", run: () => saveTable(bar, object) },
       { name: "csv_out", icon: "export", label: "Скачать CSV", run: () => saveFile(`${screen.store.board.title}, таблица.csv`,
         new Blob([toCsv(rowsOf(object))], { type: "text/csv" })) },
       { name: "csv_in", icon: "import", label: spot ? "Вставить CSV с этой ячейки" : "Вставить CSV", run: async () => {
@@ -97,6 +115,7 @@ function mindButtons(bar, object, spot) {
     bar.menuButton("mindmap", "Куда растёт карта", () => DIRECTIONS.map(([direction, label]) => checked((object.direction
       || "right") === direction,
       { name: `to_${direction}`, label, run: () => tools.editInside(object, { direction }) }))),
+    ...mindExtras(bar, object, spot),
   ];
 }
 
@@ -188,36 +207,34 @@ function laneButtons(bar, object, spot) {
   ];
 }
 
-function chartButtons(bar, object) {
+function codeButtons(bar, object) {
   const { tools } = bar;
-  const { objects } = tools.store;
-  const tables = [...objects.values()].filter(entry => entry.type === "table");
+  const size = object.textSize || 14;
+  // Another size of letters needs another height of the block.
+  const change = set => tools.store.edit([{ id: object.id, set: { ...set, height: Math.round(layoutCode({ ...object,
+    ...set }).height) } }]);
   return [
-    ...Object.entries(CHART_KINDS).map(([kind, label]) => bar.button(`chart_${kind}`, label, () => tools.change({ chart: kind }),
-      { "aria-pressed": String((object.chart || "bar") === kind) })),
-    bar.button("edit", "Заголовок", () => tools.edit(object.id)),
-    tables.length > 1 ? bar.menuButton("table", "Из какой таблицы", () => tables.map(table => checked(table.id === object.source,
-      { name: "source", label: rowsOf(table).flat().filter(Boolean).slice(0, 3).join(", ") || "Пустая таблица",
-        run: () => tools.change({ source: table.id }) }))) : null,
+    bar.button("edit", "Писать", () => tools.edit(object.id)),
+    bar.menuButton("code", "Язык", () => Object.entries(LANGUAGES).map(([language, label]) => checked((object.language || "") === language,
+      { name: `language_${language}`, label, run: () => tools.change({ language: language || null }) }))),
+    bar.menuButton("size", "Размер букв", () => CODE_SIZES.map(value => checked(value === size, { name: `codesize_${value}`,
+      label: String(value), run: () => change({ textSize: value === 14 ? null : value }) }))),
+    bar.button("numbers", object.noNumbers ? "Показать номера строк" : "Убрать номера строк", () => change({ noNumbers: object.noNumbers
+      ? null
+      : true }), { "aria-pressed": String(!object.noNumbers) }),
+    bar.button("tag", object.noTitle ? "Показать название" : "Скрыть название", () => change({ noTitle: object.noTitle ? null : true }),
+      { "data-action": "codetitle", "aria-pressed": String(!object.noTitle) }),
   ];
 }
 
-const textButtons = (bar, object) => [
-  bar.button("edit", "Писать", () => bar.tools.edit(object.id)),
-  object.type === "doc" ? colorMenu(bar, object.color, [{ name: "whole", label: "Цвет",
-    run: color => bar.tools.change({ color: color || null }) }]) : null,
-  object.type === "code" ? bar.menuButton("code", "Язык", () => LANGUAGES.map(language => checked((object.language || "") === language,
-    { name: `language_${language}`, label: language || "Не указан", run: () => bar.tools.change({ language: language || null }) }))) : null,
-];
-
 const BUTTONS = { table: tableButtons, mindmap: mindButtons, kanban: kanbanButtons, timeline: timelineButtons, lanes: laneButtons,
-  chart: chartButtons, doc: textButtons, code: textButtons };
+  chart: chartButtons, code: codeButtons };
 const PART_NAME = { card: "Убрать карточку", column: "Убрать колонку", bar: "Убрать полосу", row: "Убрать ряд", node: "Убрать ветку",
-  lane: "Убрать дорожку" };
+  lane: "Убрать дорожку", person: "Убрать человека, подчинённые перейдут выше" };
 
 export function widgetButtons(bar, object) {
   const spot = bar.tools.partSpot;
-  return BUTTONS[object.type](bar, object, spot);
+  return (blockWidget(object.type)?.buttons || BUTTONS[object.type])(bar, object, spot);
 }
 
 // The bin takes the chosen part; the whole widget goes through «Ещё» or when no part is chosen.

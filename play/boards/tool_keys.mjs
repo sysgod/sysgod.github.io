@@ -1,6 +1,8 @@
 // The keyboard on a board.
-import { BOARD_RULES, isHidden, isSolid } from "./shared/objects.mjs";
+import { BOARD_RULES, isHidden, isSolid, isThing } from "./shared/objects.mjs";
 import { boundsOf, touches, uniteBounds } from "./shared/geometry.mjs";
+import { keyOfBlock, toolByKey } from "./blocks.mjs";
+import { preferences } from "./preferences.mjs";
 import { isTyping } from "./tool_actions.mjs";
 import { WRITTEN } from "./tool_look.mjs";
 
@@ -17,7 +19,14 @@ export const withKeys = Base => class extends Base {
       return;
     }
     const isControl = event.ctrlKey || event.metaKey;
-    const run = isControl ? this.controlKey(event) : this.plainKey(event);
+    // A program that reads the screen takes single keys for itself, and a voice program types letters (WCAG 2.1.4).
+    if (!isControl && !event.altKey && event.key.length === 1 && event.key !== " " && !preferences.get("hasSingleKeys")) {
+      return;
+    }
+    // A chosen cell takes letters and digits before any tool key: "2" over a cell is a number, not the second tool of the bar.
+    const isForPlace = !!this.partSpot && !isControl && !event.altKey && event.key.length === 1 && event.key !== " ";
+    const brought = isForPlace ? null : keyOfBlock(event, this.screen);
+    const run = brought ? () => brought.run(this.screen, event) : isControl ? this.controlKey(event) : this.plainKey(event);
     if (run) {
       event.preventDefault();
       run();
@@ -39,7 +48,7 @@ export const withKeys = Base => class extends Base {
     }
     return {
       KeyZ: () => (shiftKey ? store.redo() : store.undo()), KeyY: () => store.redo(), KeyD: () => this.duplicate(),
-      KeyA: () => this.select([...store.objects.values()].filter(object => !["comment", "reply"].includes(object.type))
+      KeyA: () => this.select([...store.objects.values()].filter(isThing).filter(object => this.view.isHere(object))
         .map(object => object.id), { isAlone: true }),
       KeyF: () => this.emit("command", { name: "find" }), KeyK: () => this.emit("command", { name: "link" }),
       KeyP: () => this.emit("command", { name: "print" }), KeyS: () => this.emit("command", { name: "saved" }),
@@ -60,7 +69,7 @@ export const withKeys = Base => class extends Base {
 
   // The next thing in reading order, so a board can be walked without a mouse.
   walk(step) {
-    const order = [...this.store.objects.values()].filter(object => isSolid(object) && !isHidden(object, this.store.objects))
+    const order = [...this.store.objects.values()].filter(object => isSolid(object) && this.view.isHere(object) && !isHidden(object, this.store.objects))
       .sort((first, second) => Math.round((first.y - second.y) / ROW) || first.x - second.x);
     const index = order.findIndex(object => this.selection.has(object.id));
     const next = order[(index + step + order.length) % order.length];
@@ -118,7 +127,8 @@ export const withKeys = Base => class extends Base {
     if (code === "Enter" && this.selection.size === 1) {
       return () => this.edit([...this.selection][0]);
     }
-    return KEY_TOOL[code] && !shiftKey && !event.altKey ? () => this.setTool(KEY_TOOL[code]) : null;
+    const tool = KEY_TOOL[code] || toolByKey(code);
+    return tool && !shiftKey && !event.altKey ? () => this.setTool(tool) : null;
   }
 
   keyUp(event) {

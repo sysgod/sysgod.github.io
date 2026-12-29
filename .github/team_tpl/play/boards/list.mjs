@@ -1,13 +1,17 @@
 // The list of boards: projects and folders, pictures, search, copy, trash, new board from a template.
-import { fillColor } from "./shared/draw.mjs";
 import { call } from "./api.mjs";
 import { confirmDialog, element, iconButton, openMenu, pickFiles, timeAgo, toast } from "./dom.mjs";
 import { boardForm, readCanvasFile } from "./forms.mjs";
 import { openAccess, toggleTemplate } from "./manage.mjs";
 import { icon } from "./icons.mjs";
+import { collect, isTaken } from "./blocks.mjs";
+import { openCopy } from "./board_windows.mjs";
+import { guarded } from "./page_parts.mjs";
+import { previewPicture } from "./preview_picture.mjs";
+import { makeBoard, openShelf } from "./shelf.mjs";
 
-const SPACE = "http://www.w3.org/2000/svg";
 const SEARCH_DELAY_MS = 300;
+const READY_AT_ONCE = 7;
 const NO_PROJECT = "Без проекта";
 const LOOK_KEY = "boards_list_look";
 const SORTS = { updated: ["Сначала изменённые", (first, second) => second.updated - first.updated],
@@ -16,39 +20,15 @@ const SORTS = { updated: ["Сначала изменённые", (first, second)
   title: ["По названию", (first, second) => first.title.localeCompare(second.title, "ru", { numeric: true })] };
 const SHOWN = { all: ["Все доски", () => true], starred: ["Со звездой", board => board.starred],
   mine: ["Мои", (board, me) => board.owner === me],
+  others: ["Не мои", (board, me) => board.owner !== me], lent: ["Открытые лично мне", board => board.lent],
   opened: ["Недавно открытые", board => board.opened > 0], shared: ["Со ссылкой для гостей", board => board.shared],
   templates: ["Шаблоны", board => board.template] };
 
-function shape(tag, attributes) {
-  const node = document.createElementNS(SPACE, tag);
-  Object.entries(attributes).forEach(([name, value]) => node.setAttribute(name, value));
-  return node;
-}
-
-// The service sends the board as a few boxes and lines; the picture needs no files.
-function previewPicture(items) {
-  const picture = shape("svg", { viewBox: "0 0 320 180", class: "preview", "aria-hidden": "true" });
-  for (const [kind, x, y, width, height, color] of items) {
-    if (kind === "line") {
-      picture.append(shape("line", { x1: x, y1: y, x2: width, y2: height, class: "wire" }));
-    } else if (kind === "frame") {
-      picture.append(shape("rect", { x, y, width, height, rx: 2, class: "sheet" }));
-    } else if (kind === "ellipse") {
-      picture.append(shape("ellipse", { cx: x + width / 2, cy: y + height / 2, rx: width / 2, ry: height / 2,
-        fill: fillColor(color || "white"), class: "thing" }));
-    } else if (kind === "diamond") {
-      picture.append(shape("path",
-        { d: `M${x + width / 2} ${y}l${width / 2} ${height / 2}l${-width / 2} ${height / 2}l${-width / 2} ${-height / 2}z`,
-        fill: fillColor(color || "white"), class: "thing" }));
-    } else if (kind === "text") {
-      picture.append(shape("rect", { x, y, width, height, rx: 1, class: "words" }));
-    } else {
-      const isPlain = ["picture", "pen", "card", "wiki", "link"].includes(kind);
-      picture.append(shape("rect", { x, y, width, height, rx: 1.5, class: isPlain ? "thing plain" : "thing",
-        ...(isPlain ? {} : { fill: fillColor(color || (kind === "sticky" ? "yellow" : "white")) }) }));
-    }
-  }
-  return picture;
+// Who threw it away, from where, how long it can still be returned.
+function trashWords({ trashed_by: name, leaves, project, folder, space_title: space }) {
+  const days = leaves ? Math.max(0, Math.ceil((leaves - Date.now()) / 86400000)) : 0;
+  return [name && `убрал(а) ${name}`, leaves ? `осталось дней: ${days}` : "", [space || project, folder].filter(Boolean).join(" / ")]
+    .filter(Boolean).join(" · ");
 }
 
 export class BoardList {
@@ -56,6 +36,8 @@ export class BoardList {
     this.root = root;
     this.onLost = onLost;
     this.filter = { query: "", project: null, trash: false };
+    // What a page of its own asks the service besides: { space }, { owner }, { status }.
+    this.where = {};
     this.boards = [];
     this.look = { sort: "updated", shown: "all", rows: false, ...JSON.parse(localStorage.getItem(LOOK_KEY) || "{}") };
   }
@@ -75,7 +57,8 @@ export class BoardList {
     };
     this.rowsButton = iconButton("rows", "Списком или картинками", () => this.setLook({ rows: !this.look.rows }),
       { "data-action": "rows" });
-    return element("div", { class: "listtools" }, pick("shown", SHOWN, "Какие доски"), pick("sort", SORTS, "Порядок"), this.rowsButton);
+    return element("div", { class: "listtools" }, pick("shown", SHOWN, "Какие доски"), pick("sort", SORTS, "Порядок"), this.rowsButton,
+      ...collect("listTools", this));
   }
 
   async open() {
@@ -98,6 +81,7 @@ export class BoardList {
         "aria-label": "Все инструменты" }, icon("back")), element("h1", {}, "Доски"),
         element("div", { class: "searchbox" }, icon("search", 18), this.searchInput), element("span", { class: "grow" }), this.trashButton,
         iconButton("import", "Загрузить JSON Canvas новой доской", () => this.importBoard(), { "data-action": "import" }),
+        ...collect("listTop", this),
         element("button", { type: "button", class: "primary", "data-action": "new", onclick: () => this.openNew() }, icon("plus", 18),
           element("span", {}, "Новая доска"))),
       this.lookTools(), this.projects, this.grid));
@@ -115,7 +99,7 @@ export class BoardList {
     this.request = (this.request || 0) + 1;
     const mine = this.request;
     try {
-      const { boards, me } = await call("boards", { ...(query ? { query } : {}), ...(trash ? { trash } : {}) });
+      const { boards, me } = await call("boards", { ...(query ? { query } : {}), ...(trash ? { trash } : {}), ...this.where });
       if (mine !== this.request || this.isClosed) {
         return;
       }
@@ -206,13 +190,17 @@ export class BoardList {
   card(board) {
     const about = [board.project, board.folder].filter(Boolean).join(" / ");
     const { trash } = this.filter;
-    const face = [previewPicture(board.preview), element("b", {}, board.title, this.marksOf(board)),
-      element("span", { class: "muted" }, [about, `${timeAgo(board.updated)}, ${board.updated_by}`].filter(Boolean).join(" · "))];
+    const signs = collect("listMarks", this, board);
+    const face = [collect("listFace", this, board)[0] || previewPicture(board.preview), element("b", {}, board.title, this.marksOf(board)),
+      element("span", { class: "muted" }, trash ? trashWords(board) : [about, `${timeAgo(board.updated)}, ${board.updated_by}`]
+        .filter(Boolean).join(" · "))];
     const main = trash ? element("div", { class: "cardface" }, face) : element("a", { class: "cardface", href: `#/${board.id}` }, face);
     const menu = iconButton("more", `Действия: ${board.title}`, () => openMenu(menu, this.menuOf(board)), { class: "tool cardmenu" });
     const star = trash ? null : iconButton("star", board.starred ? "Снять звезду" : "Отметить звездой", () => this.star(board),
       { class: "tool star", "aria-pressed": String(board.starred) });
-    return element("article", { class: "card", "data-board": board.id }, main, star, menu);
+    const card = element("article", { class: "card", "data-board": board.id }, main, signs, star, menu);
+    collect("listCard", this, board, card);
+    return card;
   }
 
   marksOf(board) {
@@ -261,29 +249,39 @@ export class BoardList {
         await call("board_set", { board: board.id, ...given });
         this.load();
       }) },
-      { icon: "copy", label: "Сделать копию", run: run("board_copy", {}, "Копия готова") },
+      { name: "copy", icon: "copy", label: "Сделать копию", run: guarded(() => openCopy(board, () => {
+        toast("Копия готова");
+        this.load();
+      })) },
+      ...collect("listMenu", this, board),
       mayEdit && { icon: "trash", label: "В корзину", isBad: true, run: async () => {
         await run("board_trash", {}, "Доска в корзине")();
       } },
     ];
   }
 
-  async openNew() {
+  // more = { space }: where the new board stands besides the project.
+  async openNew(more = {}) {
     const { templates: known } = await call("templates", {}).catch(() => ({ templates: [] }));
-    const options = [{ id: "", title: "Пустая", summary: "чистый холст" }, ...known];
+    // The first ready ones and the templates of the studio; the rest stand on the shelf.
+    const options = [{ id: "", title: "Пустая", summary: "чистый холст" }, ...known.filter((template, index) => template.own || index < READY_AT_ONCE)];
     const templates = element("div", { class: "templates choice", role: "radiogroup", "aria-label": "Шаблон" },
       options.map(({ id, title, summary }) => element("label", { class: "template" },
       element("input", { type: "radio", name: "template", value: id, ...(id ? {} : { checked: true }) }), element("b", {}, title),
         element("span", { class: "muted" }, summary))));
     boardForm("Новая доска", { project: this.filter.project || "" }, "Создать", async given => {
-      const { id } = await call("board_create", Object.fromEntries(Object.entries(given).filter(([, value]) => value)));
+      const { id } = await call("board_create", Object.fromEntries(Object.entries({ ...given, ...more }).filter(([, value]) => value)));
       location.hash = `#/${id}`;
-    }, [templates]);
+    }, [templates, element("button", { type: "button", class: "ghost", "data-action": "shelf", onclick: event => {
+      const form = event.currentTarget.closest("form");
+      const place = Object.fromEntries(["title", "project", "folder"].map(name => [name, form.elements[name].value.trim()]).filter(([, value]) => value));
+      guarded(() => openShelf({ onTake: (template, look) => makeBoard(template, { ...look, ...place, ...more }) }))();
+    } }, "Вся полка шаблонов…")]);
   }
 
   async importBoard() {
-    const [file] = await pickFiles(".canvas,.json,application/json");
-    if (!file) {
+    const [file] = await pickFiles(".canvas,.json,.boardzip,application/json");
+    if (!file || isTaken("takeBoardFile", this, file)) {
       return;
     }
     try {

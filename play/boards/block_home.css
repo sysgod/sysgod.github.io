@@ -1,0 +1,40 @@
+/* Block "home": signs on the cards, the bar of many boards, search from anywhere, the corner of help (spec BD-03 §8b). */
+.signs { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 14px 12px; }
+.sign { font-style: normal; font-size: 12px; padding: 2px 8px; border-radius: 9px; border: 1px solid var(--line-strong);
+  --sign: var(--soft); }
+.sign[data-label] { border-color: var(--sign); box-shadow: inset 3px 0 0 var(--sign); }
+.sign[data-state=accepted], .sign[data-state=done] { border-color: var(--good); }
+.card b > .ownicon { margin-right: 6px; }
+.grid.selecting .card { cursor: pointer; }
+.grid.selecting .star, .grid.selecting .cardgrip { display: none; }
+.card.chosen { outline: 2px solid var(--accent); outline-offset: -1px; }
+.card .cardtick { position: absolute; left: 12px; top: 12px; width: 26px; height: 26px; min-height: 0; margin: 0; padding: 0; z-index: 2;
+  accent-color: var(--accent); }
+.selectbar { position: fixed; z-index: 20; left: 50%; bottom: max(16px, env(safe-area-inset-bottom)); transform: translateX(-50%);
+  display: flex; align-items: center; gap: 8px;
+  background: var(--surface-1); border: 1px solid var(--line-strong); border-radius: 14px; padding: 8px 12px; box-shadow: 0 8px 30px #0004;
+  max-width: calc(100vw - 24px); }
+.selectbar[hidden] { display: none; }
+.selectbar b { white-space: nowrap; min-width: 110px; }
+.grid.selecting { padding-bottom: 96px; }
+.searchfilters { display: flex; flex-wrap: wrap; gap: 8px; }
+.searchfilters select { width: auto; flex: 1 1 140px; min-width: 0; }
+.searchall mark { background: var(--accent-soft); color: inherit; border-radius: 3px; }
+.tips { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+.helptip { border: 1px solid var(--line); border-radius: 12px; padding: 10px; display: flex; flex-direction: column; gap: 4px; }
+.tipmovie { width: 100%; background: var(--surface-2, var(--hover)); border-radius: 8px; }
+@media (max-width: 700px) {
+  .selectbar { left: 8px; right: 8px; transform: none; flex-wrap: wrap; max-width: none; }
+  .selectbar b { flex: 1 1 100%; }
+  .selectbar .ghost { flex: 1; padding: 0 8px; }
+  .listtools { flex-wrap: wrap; }
+  .tips { grid-template-columns: 1fr 1fr; }
+}
+.helpcorner > * { flex: none; }
+.tipmovie { display: block; aspect-ratio: 5 / 3; height: auto; }
+.boardinfo dl { grid-template-columns: 150px minmax(0, 1fr); }
+.grid:not(.rows, .spacegrid) .card .cardmenu { top: calc(100% - 20px - 44px); bottom: auto; }
+.grid:not(.rows, .spacegrid) .card:has(.signs) .cardmenu { top: auto; bottom: 48px; }
+.grid:not(.rows) { align-items: start; }
+.grid.rows .signs { position: absolute; right: 60px; top: 50%; transform: translateY(-50%); padding: 0; }
+@media (max-width: 700px) { .grid.rows .signs { display: none; } }

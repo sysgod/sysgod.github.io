@@ -9,12 +9,15 @@ import { BoardView, personColor } from "./view.mjs";
 import { Workshop } from "./workshop.mjs";
 import { BoardTools } from "./tools.mjs";
 import { CardFacts } from "./facts.mjs";
+import { toolLook } from "./shape_shelf.mjs";
 import { colorRow, openPanel, shapeFace, shapeKits, stickySizes } from "./look_menus.mjs";
 import { OutsideLayer } from "./outside.mjs";
 import { PropertyBar } from "./properties.mjs";
 import { STICKY_SIZES } from "./tool_look.mjs";
 import { TOOL_LABEL } from "./tool_names.mjs";
+import { barTools } from "./own_bar.mjs";
 import { PEN_TOOLS } from "./tool_pen.mjs";
+import { eraserSizes, penPresets } from "./canvas_pens.mjs";
 import { Talktrack } from "./talktrack.mjs";
 import { applySettings, readSettings, turnGrid } from "./view_settings.mjs";
 import { withExport } from "./screen_export.mjs";
@@ -22,6 +25,7 @@ import { withMenus } from "./screen_menus.mjs";
 import { askRestoreVersion, SidePanel } from "./side.mjs";
 import { closeMenu, element, fullTime, iconButton, openDialog, openMenu, toast } from "./dom.mjs";
 import { icon } from "./icons.mjs";
+import { blockTool, collect, isTaken, toolsIn } from "./blocks.mjs";
 import { face } from "./forms.mjs";
 import { withFiles } from "./screen_files.mjs";
 import { withShow } from "./screen_show.mjs";
@@ -91,6 +95,7 @@ export class BoardScreen extends withMenus(withExport(withShow(withFiles(withWin
     this.view = new BoardView(this.canvas, store);
     window.boardView = this.view;   // for the gates and for looking into a problem from the console
     this.tools = new BoardTools(this.view, store, this.stage);
+    this.tools.screen = this;
     applySettings(this.view, this.tools, readSettings());
     this.facts = new CardFacts(this.view, store);
     this.properties = new PropertyBar(this.propertyNode, this);
@@ -99,6 +104,7 @@ export class BoardScreen extends withMenus(withExport(withShow(withFiles(withWin
     this.side = new SidePanel(this.sideNode, this);
     this.live = new LiveBoard(this);
     this.workshop = new Workshop(this);
+    this.parts = collect("start", this);
 
     // Only our own events carry their message in detail: a mouse or drag event has a number there (0), and `event.detail ?? event`
     // gave that number to the handlers, so dropping files and the minimap did nothing (2026-12-28).
@@ -112,11 +118,18 @@ export class BoardScreen extends withMenus(withExport(withShow(withFiles(withWin
       this.showEmpty();
       this.minimapIsOld = true;
     });
+    listen(store, "reading", ({ count, isOver }) => this.showReading(count, isOver));
     listen(store, "refused", ({ message }) => toast(`Не сохранено: ${message}`, { isBad: true }));
     listen(store, "restored", ({ count }) => toast(`Отправляю изменения, которые остались с прошлого раза: ${count}`));
     listen(store, "lost", details => this.onLost(details));
-    listen(this.tools, "selection", () => this.properties.update());
-    listen(this.tools, "tool", () => this.showTool());
+    listen(this.tools, "selection", () => {
+      this.properties.update();
+      this.parts.forEach(part => part.selected?.());
+    });
+    listen(this.tools, "tool", () => {
+      this.showTool();
+      this.showEmpty();
+    });
     listen(this.tools, "hint", ({ text }) => this.say(text));
     listen(this.tools, "help", () => this.openHelp());
     listen(this.tools, "lostwords", ({ text }) => toast(text ? `Это место на доске убрали. Ваш текст: ${text.slice(0, 300)}`
@@ -144,7 +157,7 @@ export class BoardScreen extends withMenus(withExport(withShow(withFiles(withWin
       ? this.side.open("comments", { thread: details.thread }) : this.side.open("comments", { draft: details })));
     listen(this.tools, "openlink", ({ object }) => this.openLink(object));
     listen(this.tools, "command", ({ name }) => ({ find: () => this.side.open("search"), link: () => store.canEdit && this.openLinkForm(),
-      minimap: () => this.toggleMinimap(), print: () => this.print([]).catch(error => toast(error.message, { isBad: true })),
+      minimap: () => this.toggleMinimap(), print: () => (this.exportOpened = [], this.print([])).catch(error => toast(error.message, { isBad: true })),
       grid: () => turnGrid(this.view, this.tools), saved: () => toast("Сохраняется само, за каждым изменением") })[name]());
     listen(this.tools, "linked", ({ id }) => this.describeLink(id));
     listen(this.tools, "pictures", ({ pictures, world }) => this.addPictures(pictures, world));
@@ -174,6 +187,7 @@ export class BoardScreen extends withMenus(withExport(withShow(withFiles(withWin
     if (this.view) {
       this.live.close();
       this.workshop.close();
+      this.parts.forEach(part => part.close?.());
       this.outside.hide();
       this.talktrack.close();
       this.tools.close();
@@ -195,6 +209,7 @@ export class BoardScreen extends withMenus(withExport(withShow(withFiles(withWin
       { "data-side": kind, "aria-pressed": String(this.side?.kind === kind), class: "tool wideonly" });
     this.status = element("span", { class: "status", role: "status" });
     this.people = element("div", { class: "people" });
+    this.shownPeople = "";   // a new row is empty: without this the faces were gone after every change of the board's name, mode or rights
     const title = element("button", { type: "button", class: "boardtitle", title: "Название, проект, папка", disabled: !store.canEdit,
       onclick: () => this.openBoardForm() },
       element("b", {}, store.board.title), store.board.project ? element("span", { class: "muted" }, store.board.project) : null);
@@ -205,7 +220,7 @@ export class BoardScreen extends withMenus(withExport(withShow(withFiles(withWin
       ...(store.canDiscuss ? [iconButton("undo", "Отменить своё (Ctrl+Z)", () => store.undo(), { "data-action": "undo" }),
         iconButton("redo", "Вернуть (Ctrl+Shift+Z)", () => store.redo(), { "data-action": "redo" })] : []),
       side("search", "search", "Найти на доске"), side("comment", "comments", "Комментарии"), side("play", "frames", "Рамки и показ"),
-        side("history", "history", "Версии и журнал"),
+        side("history", "history", "Версии и журнал"), ...collect("top", this),
       iconButton("clock", "Встреча: таймер, голосование, реакции", event => this.workshop.openMeeting(event.currentTarget),
         { "data-action": "meeting" }),
       isGuest() ? "" : iconButton("people", "Кому открыта доска", () => openAccess(this.boardId, () => this.store.hurry()),
@@ -227,7 +242,7 @@ export class BoardScreen extends withMenus(withExport(withShow(withFiles(withWin
     if (!version) {
       return;
     }
-    const canRestore = ["edit", "manage"].includes(this.store.me.level);
+    const canRestore = ["edit", "manage"].includes(this.store.me.level) && this.store.mayRestore;
     this.banner.replaceChildren(element("span", {}, `Старая версия: ${version.title || "автоматическая"}, ${fullTime(version.created)}`),
       canRestore ? element("button", { type: "button", class: "primary", "data-action": "restore-version",
         onclick: () => askRestoreVersion(version, () => this.restoreVersion(version)) }, "Вернуть эту версию") : null,
@@ -239,7 +254,7 @@ export class BoardScreen extends withMenus(withExport(withShow(withFiles(withWin
     const { store } = this;
     const count = store.unsentCount;
     const [text, state] = store.isOffline ? [count ? `Нет связи. Изменения сохранены здесь: ${count}` : "Нет связи", "offline"]
-      : count ? ["Сохраняю…", "busy"] : ["Сохранено", "saved"];
+      : count || store.isTyping ? ["Сохраняю…", "busy"] : ["Сохранено", "saved"];
     this.status.textContent = text;
     this.status.dataset.state = state;
     this.top.querySelector("[data-action=undo]")?.toggleAttribute("disabled", !store.undoSteps.length);
@@ -248,10 +263,16 @@ export class BoardScreen extends withMenus(withExport(withShow(withFiles(withWin
 
   showPeople() {
     const { people } = this.store;
+    // Cursors move all the time; the buttons are made anew only for other people, or a press would lose its button.
+    const shown = JSON.stringify([people.length, people.slice(0, PEOPLE_SHOWN).map(({ client, name }) => [client, name])]);
+    if (shown === this.shownPeople) {
+      return;
+    }
+    this.shownPeople = shown;
     this.people.replaceChildren(...people.slice(0, PEOPLE_SHOWN).map(person => element("button", {
       type: "button", class: "person", title: `${person.name} на доске. Нажмите, чтобы посмотреть, где`, "aria-label": person.name,
         style: `--person: ${personColor(person.name)}`, "data-client": person.client,
-      onclick: event => this.live.openPerson(event.currentTarget, person),
+      onclick: event => this.live.openPerson(event.currentTarget, this.store.people.find(({ client }) => client === person.client) || person),
     }, person.name.slice(0, 1).toUpperCase())), people.length > PEOPLE_SHOWN
       ? element("span", { class: "person more" }, `+${people.length - PEOPLE_SHOWN}`) : "");
   }
@@ -265,12 +286,31 @@ export class BoardScreen extends withMenus(withExport(withShow(withFiles(withWin
     view.flyTo({ zoom: view.camera.zoom, x: x - view.width / 2 / view.camera.zoom, y: y - view.height / 2 / view.camera.zoom });
   }
 
+  // Looking only, by the person's own choice: a finger that moves the board changes nothing on it.
+  setViewing(isOn) {
+    this.store.isViewing = isOn;
+    this.tools.setTool("select");
+    this.tools.select([]);
+    this.showTop();
+    this.showEmpty();
+  }
+
   showTools() {
     const { store, tools } = this;
     const isPhone = matchMedia("(max-width: 700px)").matches;
     const button = name => iconButton(name, TOOL_LABEL[name], () => tools.setTool(tools.tool === name ? "select" : name),
       { "data-tool": name, "aria-pressed": String(tools.tool === name) });
-    const names = !store.canDiscuss ? [] : store.canEdit ? (isPhone ? PHONE_TOOLS : SHOWN_TOOLS) : ["select", "hand", "comment", "vote"];
+    const brought = isPhone ? toolsIn("phone") : toolsIn("bar", "phone");
+    const names = !store.canDiscuss ? [] : store.canEdit ? barTools([...(isPhone ? PHONE_TOOLS : SHOWN_TOOLS), ...brought], isPhone)
+      : ["select", "hand", "comment", "vote"];
+    if (store.isViewing && !store.shownVersion) {
+      this.bar.replaceChildren(...(store.canDiscuss ? [button("comment")] : []),
+        element("button", { type: "button", class: "primary startedit",
+        "data-action": "start-edit", onclick: () => this.setViewing(false) }, icon("edit", 18), "Править"));
+      this.bar.hidden = false;
+      this.showTool();
+      return;
+    }
     this.bar.replaceChildren(...names.map(button));
     this.bar.hidden = !names.length;
     if (store.canEdit) {
@@ -288,7 +328,7 @@ export class BoardScreen extends withMenus(withExport(withShow(withFiles(withWin
     this.hint.hidden = true;
     const choose = (name, value) => () => tools.setTool(tools.tool, { [name]: value });
     const colors = (name, isStrong) => colorRow(tools.options[name].color,
-      { isStrong, theme: this.view.theme, run: color => choose("color", color)() });
+      { isStrong, theme: this.view.theme, isSticky: name === "sticky", isCompact: matchMedia("(max-width: 700px)").matches, run: color => choose("color", color)() });
     const pick = (list, name, face) => list.map(([value, label]) => element("button",
       { type: "button", class: "tool", title: label, "aria-label": label, "data-option": value,
       "aria-pressed": String(tools.options[tools.tool][name] === value), onclick: choose(name, value) }, face(value)));
@@ -299,9 +339,9 @@ export class BoardScreen extends withMenus(withExport(withShow(withFiles(withWin
     const { shape: current } = tools.options.shape;
     const shapes = FIRST_SHAPES.includes(current) ? FIRST_SHAPES : [current, ...FIRST_SHAPES.slice(1)];
     const moreShapes = () => iconButton("more", "Все фигуры", event => openPanel(event.currentTarget,
-      ({ close }) => shapeKits(current, shape => {
+      ({ close }) => shapeKits(current, (shape, look) => {
       close();
-      tools.setTool("shape", { shape });
+      tools.setTool("shape", { shape, ...toolLook(look) });
     })), { "data-option": "all" });
     const build = {
       sticky: () => [stickySizes({ ...STICKY_SIZES.medium, ...tools.options.sticky }, size => tools.setTool("sticky",
@@ -312,21 +352,22 @@ export class BoardScreen extends withMenus(withExport(withShow(withFiles(withWin
       connector: () => [element("div", { class: "row3" },
         pick([["elbow", "Ломаная"], ["curve", "Плавная"], ["straight", "Прямая"]], "style", face))],
       pen: () => [pens, strokes([[1, "Волосок"], [2, "Тонкий"], [4, "Обычный"], [8, "Толстый"], [14, "Очень толстый"]]),
-        colors("pen", true)],
+        colors("pen", true), penPresets(this)],
       marker: () => [pens, strokes([[10, "Тонкий"], [14, "Уже"], [18, "Обычный"], [28, "Толстый"], [40, "Очень толстый"]]),
-        colors("marker", true)],
-      smart: () => [pens, strokes([[2, "Тонкий"], [3, "Обычный"], [5, "Толстый"]]), colors("smart", true)],
-      eraser: () => [pens], lasso: () => [pens],
+        colors("marker", true), penPresets(this)],
+      smart: () => [pens, strokes([[2, "Тонкий"], [3, "Обычный"], [5, "Толстый"]]), colors("smart", true), penPresets(this)],
+      eraser: () => [pens, eraserSizes(tools)], lasso: () => [pens],
       frame: () => [element("div", { class: "frames" }, Object.entries(FRAME_SIZES).map(([size, preset]) => element("button",
         { type: "button",
         class: "framesize", "data-option": size, "aria-pressed": String((tools.options.frame.size || "free") === size),
         onclick: () => tools.setTool("frame", { size, width: preset.width, height: preset.height }) }, frameFace(preset), preset.label)))],
-    }[tools.tool];
+    }[tools.tool] || blockTool(tools.tool)?.build;
     this.optionsNode.hidden = !build;
-    this.optionsNode.replaceChildren(...(build ? build() : []));
+    this.optionsNode.replaceChildren(...(build ? build(this) : []));
     const words = { eraser: "Ластик стирает карандаш и маркер", lasso: "Обведите то, что выбрать",
-      smart: "Нарисуйте фигуру или стрелку, она станет ровной", vote: "Нажимайте на стикеры: каждое нажатие отдаёт голос",
-      comment: "Нажмите на место, о котором вопрос", connector: "Проведите от одного объекта к другому" }[tools.tool];
+      smart: "Фигура или стрелка станет ровной, квадрат без угла стикером. Зачеркните лишнее, оно уйдёт", vote: "Нажимайте на стикеры: каждое нажатие отдаёт голос",
+      comment: "Нажмите на место, о котором вопрос", connector: "Проведите от одного объекта к другому" }[tools.tool]
+      || blockTool(tools.tool)?.words;
     if (words) {
       this.say(words, true);
     }
@@ -349,10 +390,21 @@ export class BoardScreen extends withMenus(withExport(withShow(withFiles(withWin
     this.minimapIsOld = true;
   }
 
+  // A large board comes in parts: how much of it is here already.
+  showReading(count, isOver) {
+    this.readingNode ||= this.page.appendChild(element("div", { class: "readingstrip", role: "status", "data-part": "reading" }));
+    this.readingNode.textContent = `Читаю доску: ${count.toLocaleString("ru-RU")}`;
+    if (isOver) {
+      this.readingNode.remove();
+      this.readingNode = null;
+    }
+  }
+
   // Runs after a frame: the bar follows its object; the minimap is repainted at most five times a second.
   afterDraw() {
     this.workshop?.place();
     this.outside?.place();
+    this.parts?.forEach(part => part.place?.());
     if (!this.properties) {
       return;
     }
@@ -388,7 +440,9 @@ export class BoardScreen extends withMenus(withExport(withShow(withFiles(withWin
   }
 
   showEmpty() {
-    const isEmpty = !this.store.objects.size && !this.store.shownVersion;
+    // With a tool in the hand the next press is for the canvas: the buttons of the hint stood just where people press first.
+    const isFree = ["select", "hand"].includes(this.tools?.tool ?? "select");
+    const isEmpty = !this.store.objects.size && !this.store.shownVersion && isFree;
     if (this.emptyNode.hidden === !isEmpty) {
       return;
     }
@@ -397,20 +451,24 @@ export class BoardScreen extends withMenus(withExport(withShow(withFiles(withWin
       element("p", {}, this.store.canEdit ? "Возьмите стикер и нажмите на холст или начните с шаблона." : "Здесь пока ничего нет."),
       this.store.canEdit ? element("div", { class: "actions" },
         element("button", { type: "button", class: "primary", onclick: () => this.tools.setTool("sticky") }, icon("sticky", 18), "Стикер"),
-        element("button", { type: "button", class: "ghost", "data-action": "template", onclick: () => this.openTemplates() },
-          icon("template", 18), "Шаблон")) : null);
+        isGuest() ? null : element("button", { type: "button", class: "ghost", "data-action": "template", onclick: () => this.openTemplates() },
+          icon("template", 18), "Шаблон")) : null, ...collect("emptyBoard", this));
   }
 
   sideChanged() {
     this.top.querySelectorAll("[data-side]")
       .forEach(button => button.setAttribute("aria-pressed", String(button.dataset.side === this.side.kind)));
     this.page.classList.toggle("has-side", !!this.side.kind);
+    this.parts?.forEach(part => part.sideChanged?.(this.side.kind));
   }
 
   // ---------------------------------------------------------------- going to things
 
   showObject(object) {
     const { view, tools } = this;
+    if (isTaken("showThing", this, object)) {
+      return;
+    }
     const bounds = view.drawingOf(object).bounds || boundsOf(object);
     const isSmallScreen = view.width < 700;
     view.flyTo(view.cameraFor(bounds, { margin: isSmallScreen ? 24 : 100, bottom: isSmallScreen && this.side.kind ? view.height * 0.55 : 0,
@@ -421,10 +479,16 @@ export class BoardScreen extends withMenus(withExport(withShow(withFiles(withWin
   }
 
   commentOn(object) {
-    this.side.open("comments", { draft: { x: Math.round(object.x + object.width), y: Math.round(object.y), target: object.id } });
+    const spot = object.type === "mindmap" ? this.tools.partSpot : null;
+    const place = spot || object;
+    this.side.open("comments", { draft: { x: Math.round(place.x + place.width), y: Math.round(place.y), target: object.id,
+      ...(spot ? { part: spot.key } : {}) } });
   }
 
   openLink(object) {
+    if (isTaken("openLink", this, object)) {
+      return;
+    }
     if (object.type === "picture") {
       this.openPicture(object);
       return;

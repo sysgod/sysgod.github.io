@@ -1,5 +1,7 @@
 // Text without a browser: the widest of Segoe UI and Arial per letter, measured in Chrome 2026-12-28 (thousandths of the font size).
 // The page and the server wrap with the same table, so the picture an agent sees has the same lines as the board.
+import { FONT_STACKS } from "./fonts.mjs";
+
 const WIDTH_GROUPS = {
   240: "'’", 260: "ijl|", 280: " ,.:;I", 300: "!", 320: "[]f", 340: "()`t{}", 360: "r", 380: "\\„“”", 400: "\"-/г°", 420: "*•", 460: "зт",
   500: "Jcksvxyzксух", 520: "э", 540: "вь", 560: "$0123456789?L_aeГаеяё«»–", 580: "hnuбнпч", 600: "#bdgopqКдийлор", 620: "FTZЗТц",
@@ -12,10 +14,8 @@ const BOLD_FACTOR = 1.08;
 const FIT_CACHE_LIMIT = 6000;
 const CUT_WORDS_AT = 14;   // a long address is cut rather than shown in letters nobody can read
 export const LINE_HEIGHT = 1.28;
-export const FONT_FAMILY = "\"Segoe UI\", Arial, sans-serif";
-export const FONT_STACKS = { sans: FONT_FAMILY, serif: "Georgia, \"Times New Roman\", serif",
-  mono: "Consolas, Menlo, \"Courier New\", monospace",
-  hand: "\"Segoe Print\", \"Comic Sans MS\", cursive" };
+export const FONT_FAMILY = FONT_STACKS.sans;
+export { FONT_STACKS };
 
 const letterWidth = new Map();
 for (const [width, letters] of Object.entries(WIDTH_GROUPS)) {
@@ -118,7 +118,7 @@ export function wrapClamped(text, width, size, count, bold = false) {
 export const CONNECTOR_TEXT = 16;
 
 // The plate with the words of a connector: drawing and the automatic layout must agree about its size.
-export function labelPlate(text, size = CONNECTOR_TEXT) {
-  const lines = wrapClamped(text, 200, size, 3);
+export function labelPlate(text, size = CONNECTOR_TEXT, longest = 200) {
+  const lines = wrapClamped(text, longest, size, 3);
   return { lines, width: Math.max(...lines.map(line => measureText(line, size))) + 12, height: lines.length * size * LINE_HEIGHT + 4 };
 }

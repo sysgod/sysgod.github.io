@@ -222,11 +222,11 @@ function shareOf(points, [x, y]) {
 // Returns places relative to 0, 0, the way of every edge ({ bends, sides, textAt }) and the size with the outer tracks.
 // Nothing lies on anything: the words of an edge stand in a row of their own between the layers, lines turn only in the gaps between rows,
 // and lines of different origin have different tracks there (2026-12-28: every line ran through the middle, the words covered each other).
-export function layerNodes(nodes, edges, direction) {
+export function layerNodes(nodes, edges, direction, { layerGap = LAYER_GAP, plateOf = labelPlate } = {}) {
   const sideways = direction === "right";
   const across = size => (sideways ? size.height : size.width);
   const along = size => (sideways ? size.width : size.height);
-  const plates = new Map(edges.filter(edge => edge.label).map(edge => [edge.id, labelPlate(edge.label)]));
+  const plates = new Map(edges.filter(edge => edge.label).map(edge => [edge.id, plateOf(edge.label)]));
   const acrossOf = edge => (plates.has(edge.id) ? across(plates.get(edge.id)) : 0);
   // Lines from a shape to itself stand beside it, one outside of the other; loopSide = how far from the shape.
   const loops = new Map();
@@ -351,7 +351,7 @@ export function layerNodes(nodes, edges, direction) {
     const above = isFirst ? 0 : marginOf(index - 1);
     const below = isLast ? 0 : marginOf(index);
     const needed = count ? above + below + (count - 1) * TRACK : 0;
-    const least = isFirst || isLast ? 0 : (isWordsRow(index - 1) || isWordsRow(index) ? SHAPE_MARGIN + LABEL_MARGIN : LAYER_GAP);
+    const least = isFirst || isLast ? 0 : (isWordsRow(index - 1) || isWordsRow(index) ? SHAPE_MARGIN + LABEL_MARGIN : layerGap);
     const height = Math.max(needed, least);
     groups.forEach(group => {
       group.line = Math.round(line + above + (height - needed) / 2 + group.track * TRACK);

@@ -1,0 +1,113 @@
+/* Block "docs" (spec BD-03): the paper has the same sizes as the picture on the board (shared/doc_layout.mjs BLOCK_LOOK). */
+.docpaper { position: relative; background: var(--surface-1); color: var(--text); padding: 28px; font-size: 16px; line-height: 1.3824; }
+.doctext { outline: none; min-height: 40px; overflow-wrap: anywhere; white-space: pre-wrap; tab-size: 4; }
+.doctext.has-chosen { caret-color: transparent; }
+.docblock { position: relative; margin-top: 6px; padding-left: calc(var(--level, 0) * 24px); border-radius: 4px; }
+.docblock:first-child { margin-top: 0; }
+.docblock[data-mark]::before { content: attr(data-mark); position: absolute; left: calc(var(--level, 0) * 24px + 4px); color: var(--soft);
+  font-weight: 400; user-select: none; }
+.k-h1 { font-size: 28px; font-weight: 600; margin-top: 16px; }
+.k-h2 { font-size: 22px; font-weight: 600; margin-top: 14px; }
+.k-h3 { font-size: 18px; font-weight: 600; margin-top: 10px; }
+.k-bullet, .k-number { margin-top: 3px; padding-left: calc(var(--level, 0) * 24px + 26px); }
+.k-check { margin-top: 3px; padding-left: calc(var(--level, 0) * 24px + 30px); }
+.k-check::before { cursor: pointer; font-size: 19px; line-height: 1.18; color: var(--text) !important; }
+.k-check.is-done { text-decoration: line-through; color: var(--soft); }
+.k-quote { padding-left: calc(var(--level, 0) * 24px + 18px); color: var(--soft); border-radius: 0;
+  background: linear-gradient(var(--accent), var(--accent)) calc(var(--level, 0) * 24px) 0 / 3px 100% no-repeat; }
+.k-callout { margin-top: 8px; padding: 12px 12px 12px calc(var(--level, 0) * 24px + 44px); border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.k-callout::before { left: calc(var(--level, 0) * 24px + 14px) !important; cursor: pointer; }
+.k-code { margin-top: 8px; padding: 10px 14px; border-radius: 8px; background: var(--hover);
+  font: 14px/1.3824 Consolas, Menlo, monospace; }
+.k-line { height: 18px; cursor: default; }
+.k-line::after { content: ""; position: absolute; left: 0; right: 0; top: 8px; border-top: 1.5px solid var(--line-strong); }
+.k-embed { margin-top: 10px; cursor: default; user-select: none; }
+.k-embed canvas { display: block; max-width: 100%; }
+.docblock.is-chosen { background-color: var(--accent-soft); box-shadow: 0 0 0 3px var(--accent-soft); }
+.k-embed.is-chosen, .k-line.is-chosen { outline: 2px solid var(--accent); outline-offset: 3px; }
+.docblock.is-plus { box-shadow: -4px 0 0 #2b9a3e; }
+.docgone { color: var(--soft); border: 1.5px dashed var(--line-strong); border-radius: 8px; padding: 18px; text-align: center; }
+
+.m-bold { font-weight: 700; }
+.m-italic { font-style: italic; }
+.m-underline { text-decoration: underline; }
+.m-strike { text-decoration: line-through; }
+.m-underline.m-strike { text-decoration: underline line-through; }
+.m-code { font-family: Consolas, Menlo, monospace; font-size: .92em; background: var(--hover); border-radius: 4px; padding: 1px 3px; }
+.m-link { color: var(--accent); text-decoration: underline; }
+.m-talk { border-bottom: 3px solid #e8a200; cursor: pointer; }
+.m-added { color: #0a7a1f; text-decoration: underline; cursor: pointer; }
+.m-removed { color: #b02a2a; text-decoration: line-through; cursor: pointer; }
+:root[data-theme=dark] .m-added { color: #5fd672; }
+:root[data-theme=dark] .m-removed { color: #ff8f8f; }
+.docchip { background: var(--accent-soft); color: var(--accent); border-radius: 6px; padding: 1px 6px; white-space: nowrap; cursor: default;
+  }
+[contenteditable=true] .docchip { cursor: pointer; }
+
+.docnote { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 14px; padding: 8px 12px; border-radius: 10px;
+  background: var(--surface-2); font-size: 14px; }
+.docnote[hidden] { display: none; }
+.docmode { font-weight: 600; }
+.docroom { color: var(--critical); }
+.dochandle { position: absolute; left: 1px; width: 26px; height: 26px; padding: 0; display: grid; place-items: center; border: 0;
+  border-radius: 6px; background: transparent; color: var(--soft); cursor: grab; touch-action: none; }
+.dochandle[hidden] { display: none; }
+.dochandle:hover { background: var(--hover); }
+.docdrop { position: absolute; left: 28px; right: 28px; height: 3px; border-radius: 2px; background: var(--accent); pointer-events: none; }
+.docdrop[hidden] { display: none; }
+
+/* On the board: the paper lies over the document in the size of the board, the bar keeps its own size. */
+.docboard { position: absolute; transform-origin: 0 0; pointer-events: auto; }
+.docboard .docpaper { min-height: inherit; border-radius: 8px; box-shadow: 0 0 0 2px var(--accent), var(--shadow); }
+.docbar { position: absolute; display: flex; align-items: center; gap: 2px; padding: 4px; border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-1); box-shadow: var(--shadow); pointer-events: auto; max-width: calc(100% - 16px); overflow-x: auto; }
+.docbar .tool { width: 34px; min-width: 34px; height: 34px; }
+.docbar [hidden] { display: none; }
+.dockind { display: inline-flex; align-items: center; gap: 4px; min-width: 128px; height: 34px; justify-content: space-between; border: 0;
+  border-radius: 8px; background: transparent; color: var(--text); padding: 0 10px; font: inherit; cursor: pointer; white-space: nowrap; }
+.dockind:hover { background: var(--hover); }
+
+.docfocus { display: flex; flex-direction: column; min-height: 0; }
+.docfocus .docbar { position: sticky; top: 0; z-index: 2; align-self: center; margin: 8px 0; flex: none; }
+.docsheet { flex: 1; overflow-y: auto; padding: 8px 12px 40vh; }
+.docsheet .docpaper { width: min(820px, 100%); min-height: 60vh; margin: 0 auto; padding: 40px 48px; border-radius: 12px;
+  border: 1px solid var(--line); }
+.docsheet .dochandle { left: 14px; }
+.docsheet .docdrop { left: 48px; right: 48px; }
+.docname { font-size: 32px; margin: 0 0 18px; }
+
+.dochint { min-width: 250px; max-height: 330px; overflow-y: auto; }
+.dochint .menuitem.is-on { background: var(--hover); }
+.dochint .menuitem .muted { margin-left: auto; padding-left: 12px; font-size: 13px; }
+.dochint > p { padding: 8px 12px; }
+.dochintface { font-style: normal; width: 22px; text-align: center; font-size: 18px; }
+.menutitle { padding: 6px 12px 2px; margin: 0; font-size: 13px; color: var(--soft); }
+.dockinds, .docemoji { display: grid; grid-template-columns: repeat(6, 1fr); gap: 2px; padding: 2px 6px; }
+.docemoji { font-size: 18px; }
+/* Only named colours stand in a text: they are readable in the light and in the dark. */
+.doccolors .own, .doccolors .pipette { display: none; }
+.docquote { margin: 0; padding: 4px 12px; border-left: 3px solid #e8a200; color: var(--soft); overflow-wrap: anywhere; }
+.doctalkmenu { width: min(340px, calc(100vw - 16px)); }
+.dockeys { display: grid; grid-template-columns: 1fr auto; gap: 8px 16px; margin: 0; }
+.dockeys dd { margin: 0; text-align: right; }
+.doctemplates { max-width: min(360px, calc(100vw - 16px)); }
+
+.sharedformat { height: 100%; display: flex; flex-direction: column; background: var(--surface-0); overflow: hidden; }
+.sharedformat .docsheet { padding-top: 24px; padding-bottom: 60px; }
+.slideshow { flex: 1; min-height: 0; display: flex; flex-direction: column; background: #14161a; color: #f2f4f7; }
+.slidestage { flex: 1; min-height: 0; display: grid; place-items: center; overflow: hidden; touch-action: pan-y; cursor: pointer; }
+.slidebar { display: flex; align-items: center; gap: 8px; padding: 6px 12px calc(6px + env(safe-area-inset-bottom)); }
+.slidebar .grow { flex: 1; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.slidebar .tool { color: inherit; }
+
+@media (pointer: coarse) {
+  .docbar .tool, .dockind { min-width: 44px; height: 44px; }
+  .dockind { min-width: 118px; }
+}
+@media (max-width: 760px) {
+  .docsheet { padding: 0 0 45vh; }
+  .docsheet .docpaper { border: 0; border-radius: 0; padding: 18px 18px 30px; min-height: 100%; }
+  .docfocus .docbar { align-self: stretch; margin: 0; border-radius: 0; border-width: 0 0 1px; max-width: 100%; box-shadow: none; }
+}

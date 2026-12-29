@@ -1,6 +1,7 @@
 // The way of the page to the services: addresses, the studio token, calls, pictures with the Authorization header (never a token in an
 // address).
 import { BOARD_RULES } from "./shared/objects.mjs";
+import { note } from "./page_log.mjs";
 
 const TOKEN_KEY = "studio_token";
 const TIMEOUT_MS = 20000;
@@ -23,8 +24,13 @@ let guestToken = "";
 export const setGuest = token => {
   guestToken = token;
 };
+// A board inside of another page: the browser hides our own memory from the frame, so its sign-in lives here only (embed_door.mjs).
+let ownToken = "";
+export const setOwnToken = token => {
+  ownToken = token;
+};
 export const isGuest = () => !!guestToken;
-export const readToken = () => guestToken || localStorage.getItem(TOKEN_KEY) || "";
+export const readToken = () => guestToken || ownToken || localStorage.getItem(TOKEN_KEY) || "";
 export const hasService = name => !!config[name] && (name === "api" || !guestToken);
 export const addressOf = name => config[name];
 
@@ -41,7 +47,30 @@ export function newKey() {
   return [...crypto.getRandomValues(new Uint8Array(12))].map(byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-export async function call(operation, given = {}, { key = newKey(), service = "api" } = {}) {
+// 428 = the studio asks to agree to its terms first (block "office"). askTerms(terms) -> true when the person said yes; then it goes again.
+let askTerms = null;
+export const setTermsWindow = ask => {
+  askTerms = ask;
+};
+
+// Before something that no operation begins: a recording. true = go on.
+export async function agreesTo(place) {
+  const { needs, terms } = await call("terms", { place }).catch(() => ({ needs: false }));
+  return !needs || !askTerms || askTerms({ ...terms, place });
+}
+
+export async function call(operation, given = {}, options = {}) {
+  try {
+    return await send(operation, given, options);
+  } catch (error) {
+    if (error.status === 428 && error.details.terms && askTerms && await askTerms(error.details.terms)) {
+      return send(operation, given, options);
+    }
+    throw error;
+  }
+}
+
+async function send(operation, given, { key = newKey(), service = "api" }) {
   let response;
   try {
     response = await fetch(`${config[service]}/v1/${operation}`, {
@@ -49,6 +78,7 @@ export async function call(operation, given = {}, { key = newKey(), service = "a
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${readToken()}`, "X-Request-Key": key },
     });
   } catch (error) {
+    note("вызов", `${operation}: нет связи (${error.name})`);
     throw new ApiError(0, "Нет связи с сервисом");
   }
   const received = await response.json().catch(() => null);
@@ -57,8 +87,11 @@ export async function call(operation, given = {}, { key = newKey(), service = "a
   }
   const answer = received || {};
   if (!response.ok) {
+    note("вызов", `${operation}: ${response.status}`);
     throw new ApiError(response.status, answer.error || `Сервис ответил ошибкой ${response.status}`, answer);
   }
+  // Something did not go along with a copy: said wherever the copy was asked for (block_prototypes.mjs).
+  answer.lost_words && window.dispatchEvent(new CustomEvent("lostwords", { detail: answer.lost_words }));
   return answer;
 }
 
@@ -69,6 +102,8 @@ export async function readPicture(id, { service = "api" } = {}) {
   }
   return response.blob();
 }
+
+export const serviceAddress = path => `${config.api}${path}`;
 
 export function blobToAddress(blob) {
   return new Promise((resolve, reject) => {
@@ -86,7 +121,9 @@ async function reducePicture(file) {
   });
   const scale = Math.min(1, BOARD_RULES.pictureSide / Math.max(bitmap.width, bitmap.height));
   const size = { width: Math.round(bitmap.width * scale), height: Math.round(bitmap.height * scale) };
-  const isReady = scale === 1 && /^image\/(png|jpeg|webp|gif)$/.test(file.type) && file.size < BOARD_RULES.partBytes * 2;
+  // Drawn on a canvas a GIF would lose its movement, so it goes up as it is.
+  const isReady = file.type === "image/gif" ? file.size <= BOARD_RULES.fileBytes
+    : scale === 1 && /^image\/(png|jpeg|webp)$/.test(file.type) && file.size < BOARD_RULES.partBytes * 2;
   if (isReady) {
     return { blob: file, ...size };
   }
@@ -105,10 +142,11 @@ export async function uploadPicture(board, file, onProgress = () => {}) {
 
 export async function uploadBlob(board, blob, title, onProgress = () => {}) {
   const name = title.slice(0, 200);
-  if (blob.size > BOARD_RULES.fileBytes) {
-    throw new Error(`«${name}» больше ${Math.round(BOARD_RULES.fileBytes / 1048576)} МБ. Положите его на Google Диск и вставьте ссылку`);
+  const most = blob.type.startsWith("video/") ? BOARD_RULES.videoBytes : BOARD_RULES.fileBytes;
+  if (blob.size > most) {
+    throw new Error(`«${name}» больше ${Math.round(most / 1048576)} МБ. Положите его на Google Диск и вставьте ссылку`);
   }
-  const { id } = await call("file_start", { board, name, type: blob.type });
+  const { id } = await call("file_start", { board, name, type: blob.type, size: blob.size });
   const parts = Math.ceil(blob.size / BOARD_RULES.partBytes);
   for (let part = 0; part < parts; part++) {
     const address = await blobToAddress(blob.slice(part * BOARD_RULES.partBytes, (part + 1) * BOARD_RULES.partBytes));

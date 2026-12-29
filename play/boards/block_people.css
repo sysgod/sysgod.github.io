@@ -1,0 +1,8 @@
+/* Block "people": signing in on the start screen, my sign-in in the profile, parts about people in the office. */
+.entrydoor { width: min(420px, 100%); margin: 6px auto 0; text-align: left; }
+.entrydoor .actions { justify-content: center; }
+.lastways .row b { overflow-wrap: anywhere; }
+.officebody .rows > li { flex-wrap: wrap; }
+.officebody .rows code { overflow-wrap: anywhere; font-size: 13px; }
+.sidemark { margin-left: 6px; padding: 1px 7px; border-radius: 9px; background: var(--hover); color: var(--soft); font-size: 12px; }
+.officebody .rows > li > .row:not(a, button) { flex: 1 1 260px; flex-direction: column; justify-content: center; align-items: flex-start; text-align: left; }

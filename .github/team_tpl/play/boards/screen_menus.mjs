@@ -4,9 +4,11 @@ import { boundsOf, uniteBounds } from "./shared/geometry.mjs";
 import { freePlace } from "./shared/layout.mjs";
 import { fromMermaid } from "./shared/mermaid.mjs";
 import { hasService, isGuest } from "./api.mjs";
+import { collect, isTaken, joinGroups, toolsIn } from "./blocks.mjs";
 import { element, formDialog, openMenu, pickFiles } from "./dom.mjs";
 import { insertPanel } from "./insert_panel.mjs";
-import { emojiPanel, openPanel } from "./look_menus.mjs";
+import { openPanel } from "./look_menus.mjs";
+import { ART_SIZE, stickersPanel } from "./stickers_panel.mjs";
 import { openAccess } from "./manage.mjs";
 import { hostOf } from "./pictures.mjs";
 import { TURNED } from "./tool_layers.mjs";
@@ -15,15 +17,26 @@ import { TOOL_LABEL } from "./tool_names.mjs";
 import { FILE_KINDS } from "./screen_files.mjs";
 import { settingsPanel } from "./view_settings.mjs";
 
+// A guest by a link draws and writes; what the service would refuse is not offered (Tools/Boards/core/block_sharing.mjs, GUEST_TYPES).
+const VISITOR_TILES = ["smile", "many", "scheme", "frame", "hand", "marker", "smart", "lasso", "eraser", "vote"];
+const forVisitor = groups => (isGuest() ? groups.map(([title, tiles]) => [title, tiles.filter(tile => VISITOR_TILES.includes(tile.name))])
+  : groups);
+
 export const withMenus = Base => class extends Base {
   openInsert(button, isPhone) {
+    const close = openMenu(button, insertPanel(forVisitor(this.insertGroups(button, isPhone)), () => close()), { isBeside: !isPhone });
+  }
+
+  // [[title, [{ name, label, run }]]]: the window of commands shows the same things.
+  insertGroups(button, isPhone) {
     const { tools } = this;
     const tool = name => ({ name, label: TOOL_LABEL[name].replace(/ \(.\)$/, ""), run: () => tools.setTool(name) });
     const widget = (name, label) => ({ name, label, run: () => tools.addWidget(name) });
-    const close = openMenu(button, insertPanel([
+    return joinGroups([
+      ["Форматы", []],
       ["Списки и схемы", [widget("mindmap", "Карта мыслей"), widget("table", "Таблица"), widget("kanban", "Канбан"),
         widget("timeline", "План по датам"),
-        widget("lanes", "Дорожки"), { name: "chart", label: "График", run: () => tools.addChart() }, widget("doc", "Документ"),
+        widget("lanes", "Дорожки"), { name: "chart", label: "График", run: () => tools.addChart() },
           widget("code", "Код")]],
       ["Вставить", [
         { name: "picture", label: "Картинка", run: async () => this.addPictures((await pickFiles("image/*",
@@ -39,8 +52,8 @@ export const withMenus = Base => class extends Base {
         { name: "many", label: "Много стикеров", run: () => this.openManyStickies() },
         { name: "scheme", label: "Схема из текста", run: () => this.openScheme() }]],
       ["Инструменты", [...(isPhone ? [tool("frame"), tool("hand")] : []), tool("marker"), tool("smart"), tool("lasso"), tool("eraser"),
-        tool("vote")]],
-    ], () => close()), { isBeside: !isPhone });
+        tool("vote"), ...toolsIn("insert").map(tool)]],
+    ], collect("insert", this, button));
   }
 
   // Pasted lines as one sticky each: the sticky they came in goes away.
@@ -69,12 +82,13 @@ export const withMenus = Base => class extends Base {
   }
 
   openStickers(button) {
-    openPanel(button, ({ close }) => emojiPanel(emoji => {
-      close();
+    openPanel(button, panel => stickersPanel(look => {
+      panel.close();
       const { tools } = this;
       const { width, height } = createObject("sticker");
-      tools.create("sticker", tools.freePoint("sticker", { width, height }), { emoji });
-    })());
+      const size = look.art ? { width: ART_SIZE, height: ART_SIZE } : { width, height };
+      tools.create("sticker", tools.freePoint("sticker", size), { ...look, ...size });
+    })(panel));
   }
 
   openManyStickies() {
@@ -103,6 +117,7 @@ export const withMenus = Base => class extends Base {
       { name: "view", icon: "eye", label: "Вид доски", run: () => openPanel(this.top.querySelector("[data-action=menu]"),
         settingsPanel(this.view, this.tools)) },
       { name: "stats", icon: "rows", label: "Что на доске: числа", run: () => this.openStatistics() },
+      ...collect("boardMenu", this),
       { icon: "help", label: "Клавиши и жесты", run: () => this.openHelp() },
       canEdit ? { name: "board-trash", icon: "trash", label: "Убрать доску в корзину", isBad: true, run: () => this.trashBoard() } : null,
     ];
@@ -142,6 +157,7 @@ export const withMenus = Base => class extends Base {
       { icon: "link", label: "Ссылка на это место", run: () => this.copyLink(first.id) },
       { icon: "export", label: "Скачать выбранное", run: () => this.openExport() },
       store.canEdit && first.type === "frame" ? { icon: "play", label: "Показ с этой рамки", run: () => this.present(first.id) } : null,
+      ...collect("objectMenu", this, selected),
     ];
   }
 
@@ -156,7 +172,7 @@ export const withMenus = Base => class extends Base {
         canEdit ? { name: "replace", icon: "picture", label: "Заменить картинку", run: () => this.replacePicture(object) } : null];
     }
     return [
-      type === "media" ? { name: "download", icon: "export", label: "Скачать файл", run: () => this.downloadFile(object) } : null,
+      type === "media" && object.file ? { name: "download", icon: "export", label: "Скачать файл", run: () => this.downloadFile(object) } : null,
       canEdit && type === "link" ? { name: "page-picture", icon: "picture", label: "Взять картинку со страницы",
         run: () => this.addPictures([{ url }], this.besideOf(object)) } : null,
       canEdit && type === "card" && hasService("tracker") ? { name: "item-pictures", icon: "picture", label: `Картинки из ${code}`,
@@ -176,6 +192,7 @@ export const withMenus = Base => class extends Base {
       { icon: "comment", label: "Комментарий сюда", run: () => this.side.open("comments",
         { draft: { x: Math.round(world[0]), y: Math.round(world[1]), target: "" } }) },
       { icon: "fit", label: "Показать всё", hint: "Shift 1", run: () => this.view.fitAll() },
+      ...collect("placeMenu", this, world),
     ]);
   }
 
@@ -189,6 +206,9 @@ export const withMenus = Base => class extends Base {
 
   addScheme(text) {
     const { store, view, tools } = this;
+    if (isTaken("takeScheme", this, text)) {
+      return;
+    }
     const { objects } = fromMermaid(text, { ...freePlace(store.objects), z: topLayer(store.objects.values()) + 1 });
     store.add(objects);
     tools.setTool("select");

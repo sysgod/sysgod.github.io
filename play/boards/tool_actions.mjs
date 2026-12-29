@@ -1,17 +1,24 @@
 // Actions of buttons, menus and keys on the chosen objects: delete, copy, paste, align, layers, groups, locks, votes.
-import { BOARD_RULES, isSolid, isWidget, MAX_VOTES, newObjectId, reactorOf, shortText, topLayer, voterOf } from "./shared/objects.mjs";
+import { isInDeck } from "./shared/deck_slides.mjs";
+import { BOARD_RULES, isSolid, isThing, isWidget, MAX_VOTES, shortText } from "./shared/objects.mjs";
+import { copiesOf } from "./shared/copies.mjs";
 import { alignObjects, boundsOf, distributeObjects, holdsPoint, looseEnds, touches, uniteBounds } from "./shared/geometry.mjs";
 import { carriedWith, shiftChanges, tidyPlaces } from "./shared/layout.mjs";
 import { embedOf } from "./shared/embeds.mjs";
+import { languageOf } from "./shared/graph_read.mjs";
 import { kindOfMermaid } from "./shared/mermaid.mjs";
+import { packedRows, unpackedRows } from "./shared/records.mjs";
 import { rowsOf } from "./shared/widget_table.mjs";
 import { describeWidget } from "./shared/widgets.mjs";
+import { isGuest } from "./api.mjs";
 import { picturesIn } from "./pictures.mjs";
 import { linesIn } from "./tool_look.mjs";
+import { mayTake } from "./take_guard.mjs";
+import { isTaken } from "./blocks.mjs";
 
 const COPY_TYPE = "application/x-studio-boards";
 // What another program gets: a table as rows for Excel, a mind map as a list with indents.
-function wordsOf(object) {
+export function wordsOf(object) {
   if (object.type === "table") {
     return rowsOf(object).map(row => row.map(text => (/[\t\n"]/.test(text) ? `"${text.replace(/"/g, "\"\"")}"`
       : text)).join("\t")).join("\n");
@@ -33,16 +40,18 @@ export const withActions = Base => class extends Base {
       this.emit("hint", { text: "Закреплено замком. Сначала снимите замок" });
       return;
     }
-    const ids = free.map(object => object.id);
-    if (!ids.length) {
+    if (!free.length) {
       return;
     }
+    // Slides go with everything on them, a deck with its slides.
+    const whole = free.filter(object => ["deck", "prototype", "screen"].includes(object.type) || isInDeck(object, this.store.objects)).map(object => object.id);
+    const ids = [...new Set([...free.map(object => object.id), ...(whole.length ? carriedWith(whole, this.store.objects) : [])])];
     const gone = new Set(ids);
     const outside = [...this.store.objects.values()].filter(object => gone.has(object.frame) && !gone.has(object.id));
     this.store.edit([...looseEnds(ids, this.store.objects), ...outside.map(object => ({ id: object.id, set: { frame: null } })),
       ...ids.map(id => ({ id, set: { deleted: true } }))]);
     this.select([]);
-    this.emit("removed", { count: ids.length });
+    this.emit("removed", { count: free.length });
   }
 
   // Everything a copy needs: the chosen, what lies in chosen frames and the connectors between them.
@@ -53,47 +62,23 @@ export const withActions = Base => class extends Base {
         ids.add(object.id);
       }
     }
-    return [...ids].map(id => this.store.objects.get(id)).filter(object => object && !["comment", "reply"].includes(object.type));
+    return [...ids].map(id => this.store.objects.get(id)).filter(object => object && isThing(object));
   }
 
-  insert(originals, { x: shiftX, y: shiftY }) {
-    const names = new Map(originals.map(object => [object.id, newObjectId()]));
-    const groups = new Map();
-    const layer = topLayer(this.store.objects.values()) + 1;
-    const copies = originals.map((original, index) => {
-      const copy = Object.fromEntries(Object.entries(original)
-        .filter(([name]) => !voterOf(name) && !reactorOf(name)
-          && !["author", "authorName", "created", "item", "locked", "lockedBy"].includes(name)));
-      copy.id = names.get(original.id);
-      copy.z = layer + index;
-      for (const link of ["fromId", "toId", "frame"]) {
-        if (copy[link]) {
-          const known = names.get(copy[link]);
-          if (known) {
-            copy[link] = known;
-          } else {
-            delete copy[link];
-          }
-        }
-      }
-      if (copy.group) {
-        groups.set(copy.group, groups.get(copy.group) || newObjectId());
-        copy.group = groups.get(copy.group);
-      }
-      if (copy.groups) {
-        copy.groups = copy.groups.map(group => groups.get(group) || groups.set(group, newObjectId()).get(group));
-      }
-      return copy;
-    }).filter(copy => copy.type !== "connector" || ((copy.fromId || Number.isFinite(copy.fromX))
-      && (copy.toId || Number.isFinite(copy.toX))));
-    const map = new Map(copies.map(copy => [copy.id, copy]));
-    shiftChanges(new Set(map.keys()), shiftX, shiftY, map).forEach(({ id, set }) => map.set(id, { ...map.get(id), ...set }));
+  // Copies with numbers of their own, moved by the shift; nothing is saved yet.
+  copiesOf(originals, shift) {
+    const map = new Map(copiesOf(originals, shift, this.store.objects).map(copy => [copy.id, copy]));
     const world = new Map([...this.store.objects, ...map]);
     const homeless = [...map.values()].filter(copy => !copy.frame).map(copy => copy.id);
     this.membership(homeless, world).forEach(({ id, set }) => map.set(id, { ...map.get(id), ...(set.frame ? set : {}) }));
-    this.store.add([...map.values()]);
-    this.select(map.keys(), { isAlone: true });
     return [...map.values()];
+  }
+
+  insert(originals, shift) {
+    const copies = this.copiesOf(originals, shift);
+    this.store.add(copies);
+    this.select(copies.map(copy => copy.id), { isAlone: true });
+    return copies;
   }
 
   duplicate({ shift = BOARD_RULES.gap } = {}) {
@@ -106,7 +91,12 @@ export const withActions = Base => class extends Base {
     if (isTyping(event.target) || !this.selection.size || String(getSelection())) {
       return false;
     }
-    const objects = this.gather();
+    if (!mayTake("copy")) {
+      event.preventDefault?.();
+      this.emit("hint", { text: "С этой доски нельзя копировать: так решил её владелец или её метка" });
+      return false;
+    }
+    const objects = packedRows(this.gatherForCopy(), this.store.boardId);
     this.pasteCount = 0;
     this.memory = JSON.stringify(objects);
     if (event.clipboardData) {
@@ -128,6 +118,8 @@ export const withActions = Base => class extends Base {
     const text = event.clipboardData.getData("text/plain").trim();
     if (own) {
       this.pasteObjects(own);
+    } else if (isTaken("takePaste", this, event.clipboardData)) {
+      return;
     } else if (pictures.length) {
       this.emit("pictures", { pictures, world: this.pastePoint() });
     } else if (text) {
@@ -149,7 +141,7 @@ export const withActions = Base => class extends Base {
     const center = this.view.visibleArea;
     const shift = isNear || !bounds ? { x: step, y: step }
       : { x: center.x + center.width / 2 - bounds.x - bounds.width / 2, y: center.y + center.height / 2 - bounds.y - bounds.height / 2 };
-    this.insert(objects, shift);
+    this.insert(unpackedRows(objects, this.store.boardId), shift);
   }
 
   pastePoint() {
@@ -160,7 +152,7 @@ export const withActions = Base => class extends Base {
 
   pasteText(text) {
     const point = this.pastePoint();
-    if (kindOfMermaid(text)) {
+    if (kindOfMermaid(text) || (!isGuest() && languageOf(text))) {
       this.emit("scheme", { text });
       return;
     }

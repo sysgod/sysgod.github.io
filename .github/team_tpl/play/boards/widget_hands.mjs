@@ -1,14 +1,19 @@
 // What can be done by hand inside of each widget: borders to pull, things to drag, «+» beside them, the next place for the keyboard.
 // Pure rules over the object plus small actions for the pointer; the pointer itself is in tools.mjs.
 import { cellField, linesOf, withoutKeys } from "./shared/cells.mjs";
-import { layoutCode, layoutDoc } from "./shared/widget_doc.mjs";
+import { layoutCode } from "./shared/widget_code.mjs";
 import { addCard, addColumn, cardsIn, moveCard, removeColumn } from "./shared/widget_kanban.mjs";
 import { addBrother, addNode, moveNode, nodeOf, removeNode } from "./shared/widget_mind.mjs";
 import { addLine, layoutTable, moveLine, removeLine, resizeLine } from "./shared/widget_table.mjs";
 import { addTimelineRow, dayText, moveBar, removeTimelineRow } from "./shared/widget_timeline.mjs";
+import { addMate, addPerson, removePerson } from "./shared/widget_people.mjs";
+import { insertBetween } from "./shared/mind_more.mjs";
 import { layoutOf } from "./shared/widgets.mjs";
+import { dragFreely } from "./extras_mind.mjs";
 
 const PLUS_AWAY = 24;
+// Behind a folded thought stand the numbers of what it hides.
+const AFTER_FOLD = 54;
 const NEAR_NODE = 160;
 const MARK = 4;
 
@@ -179,7 +184,7 @@ export function beginDragInside(tools, object, start, { border }) {
   if (!spot || (spot.kind === "node" && spot.key === "root") || (spot.kind === "column" && linesOf(object, "columns").length < 2)) {
     return null;
   }
-  const begin = { node: dragNode, card: dragCard, column: dragColumn, bar: dragBar }[spot.kind];
+  const begin = { node: object.freeNodes ? dragFreely : dragNode, card: dragCard, column: dragColumn, bar: dragBar }[spot.kind];
   const action = begin(tools, object, start, spot, border?.kind);
   const { move } = action;
   return { ...action, move: point => {
@@ -211,8 +216,9 @@ export function plusesOf(tools, object) {
       return [{ x: spot.x + spot.width / 2, y: spot.y + spot.height, shiftY: PLUS_AWAY, label: "Ветка", run: child(Infinity) }];
     }
     const isLeft = spot.node.side < 0 || (object.direction === "left" && spot.key === "root");
-    const list = [{ x: isLeft ? spot.x : spot.x + spot.width, y: spot.y + spot.height / 2, shiftX: isLeft ? -PLUS_AWAY : PLUS_AWAY,
-      label: "Ветка", run: child(object.direction === "both" && spot.key === "root" ? Math.ceil(node.children.length / 2) : Infinity) }];
+    const list = [{ x: isLeft ? spot.x : spot.x + spot.width, y: spot.y + spot.height / 2,
+      shiftX: (isLeft ? -1 : 1) * (PLUS_AWAY + (spot.node.folded ? AFTER_FOLD * zoom : 0)), label: "Ветка",
+        run: child(object.direction === "both" && spot.key === "root" ? Math.ceil(node.children.length / 2) : Infinity) }];
     return object.direction === "both" && spot.key === "root"
       ? [...list, { x: spot.x, y: spot.y + spot.height / 2, shiftX: -PLUS_AWAY, label: "Ветка слева", run: child(Infinity) }] : list;
   }
@@ -259,9 +265,9 @@ export function sizedWidget(object, set, { isAlone, horizontal, vertical }) {
     const { width, height } = layoutTable({ ...object, ...next });
     return { ...next, ...settle(width, height) };
   }
-  if (object.type === "doc" || object.type === "code") {
+  if (object.type === "code") {
     const width = Math.max(220, set.width);
-    return settle(width, (object.type === "doc" ? layoutDoc : layoutCode)({ ...object, width }).height);
+    return settle(width, layoutCode({ ...object, width }).height);
   }
   return ["chart", "lanes"].includes(object.type) ? {} : settle(object.width, object.height);
 }
@@ -273,7 +279,7 @@ export function neighbourOf(object, spot, [stepX, stepY], objects) {
   const middle = entry => [entry.x + entry.width / 2, entry.y + entry.height / 2];
   const [fromX, fromY] = middle(spot);
   const kinds = { cell: ["cell"], node: ["node"], lane: ["lane"], card: ["card", "column"], column: ["card", "column"], bar: ["bar", "row"],
-    row: ["bar", "row"] }[spot.kind];
+    row: ["bar", "row"] }[spot.kind] || [spot.kind];
   let best = null;
   for (const entry of layoutOf(object, objects).spots.filter(other => other !== spot && kinds.includes(other.kind))) {
     const [x, y] = middle(entry);
@@ -291,8 +297,8 @@ export function removalOf(object, { kind, key, name }) {
   return {
     cell: () => ({ [cellField(key, name)]: null }), card: () => withoutKeys(object, [key]), bar: () => withoutKeys(object, [key]),
     column: () => removeColumn(object, key), row: () => removeTimelineRow(object, key), node: () => removeNode(object, key),
-    lane: () => removeLine(object, "row", key),
-  }[kind]();
+    lane: () => removeLine(object, "row", key), person: () => removePerson(object, key), title: () => ({ [cellField(key, "text")]: null }),
+  }[kind]?.() || {};
 }
 
 // isTab: Tab, otherwise Enter. Returns a new part { key, set, kind }, a known one { spot, isTyped } or { grow } when a row is missing.
@@ -301,7 +307,12 @@ export function stepAfterTyping(object, spot, { isTab, isBack = false, isNew = f
     if (isNew && !isTab) {
       return null;
     }
-    return { ...(isTab && !isBack ? addNode(object, spot.key) : addBrother(object, spot.key)), kind: "node" };
+    // Shift+Tab: a thought between this one and the one before it.
+    const between = isTab && isBack && !isNew ? insertBetween(object, spot.key) : null;
+    return { ...(between || (isTab && !isBack ? addNode(object, spot.key) : addBrother(object, spot.key))), kind: "node" };
+  }
+  if (spot.kind === "person") {
+    return isNew && !isTab ? null : { ...(isTab ? addPerson(object, spot.key) : addMate(object, spot.key)), kind: "person" };
   }
   if (spot.kind === "card") {
     const card = cardsIn(object, object[cellField(spot.key, "column")]);
@@ -313,12 +324,19 @@ export function stepAfterTyping(object, spot, { isTab, isBack = false, isNew = f
   }
   const { spots } = layoutOf(object, objects);
   const [rows, columns] = [linesOf(object, "rows"), linesOf(object, "columns")];
-  const place = rows.indexOf(spot.key) * columns.length + columns.indexOf(spot.name) + (isTab ? 1 : columns.length) * (isBack ? -1 : 1);
+  // Cells hidden under a merged one are stepped over.
+  const seen = new Map(spots.map(entry => [`${entry.key}.${entry.name}`, entry]));
+  const step = (isTab ? 1 : columns.length) * (isBack ? -1 : 1);
+  let place = rows.indexOf(spot.key) * columns.length + columns.indexOf(spot.name) + step;
+  const at = () => seen.get(`${rows[Math.floor(place / columns.length)]}.${columns[place % columns.length]}`);
+  while (place >= 0 && place < rows.length * columns.length && !at()) {
+    place += step;
+  }
   if (place < 0) {
     return null;
   }
-  if (place < spots.length) {
-    return { spot: spots[place], isTyped: true };
+  if (place < rows.length * columns.length) {
+    return { spot: at(), isTyped: true };
   }
   return isTab ? { grow: addLine(object, "row") } : { spot };
 }

@@ -1,10 +1,10 @@
 // Order, hiding, locks, groups in groups, turning and turning over, sticking to neighbours while something is dragged.
-import { BOARD_RULES, byLayer, FRAME_SIZES, isSolid, newObjectId } from "./shared/objects.mjs";
+import { BOARD_RULES, byLayer, FRAME_SIZES, isSolid, isThing, newObjectId, TRAITS } from "./shared/objects.mjs";
 import { boundsOf, centerOf, snapBounds, touches, turnedBounds } from "./shared/geometry.mjs";
 import { resizeFrame } from "./shared/layout.mjs";
 import { snapGaps } from "./shared/snapping.mjs";
 
-export const TURNED = ["sticky", "shape", "text", "picture", "sticker"];
+export const TURNED = TRAITS.turned;
 const TURN_STEP = 15;
 const TURN_REACH = 4;
 const MOST_LEVELS = 8;
@@ -14,7 +14,7 @@ export const withLayers = Base => class extends Base {
   // One step up or down: past the nearest thing that really lies over (or under) the chosen ones, as seen by the eye.
   orderStep(direction) {
     const chosen = new Set(this.selection);
-    const layers = [...this.store.objects.values()].filter(object => !["comment", "reply"].includes(object.type)).sort(byLayer);
+    const layers = [...this.store.objects.values()].filter(isThing).sort(byLayer);
     const inOrder = direction > 0 ? layers : [...layers].reverse();
     const mine = inOrder.filter(object => chosen.has(object.id));
     const last = inOrder.lastIndexOf(mine[mine.length - 1]);

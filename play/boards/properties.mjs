@@ -1,13 +1,17 @@
 // The bar of a chosen object: only what can be done with it now. Computer: above the object. Phone: under the thumb, above the tools.
-import { isWidget, PALETTE, votesOf } from "./shared/objects.mjs";
+import { isWidget, PALETTE, TRAITS, votesOf } from "./shared/objects.mjs";
 import { uniteBounds } from "./shared/geometry.mjs";
 import { arrangeFrame } from "./shared/layout.mjs";
 import { CLUSTER_WAYS } from "./shared/cluster.mjs";
 import { fillColor, strongColor } from "./shared/draw.mjs";
+import { brandSwatches } from "./brand_store.mjs";
 import { element, iconButton, openMenu } from "./dom.mjs";
 import { icon } from "./icons.mjs";
 import { colorPanel, emojiPanel, frameSizes, linePanel, openPanel, shapeKits, stickySizes, tagPanel, textPanel } from "./look_menus.mjs";
 import { trashOf, widgetButtons } from "./properties_widgets.mjs";
+import { cropHere } from "./crop_here.mjs";
+import { blockWidget, collect } from "./blocks.mjs";
+import { WITH_TAGS } from "./shared/things.mjs";
 import { WRITTEN } from "./tool_look.mjs";
 
 const LINE_WIDTHS = [2, 3, 5, 9, 18];
@@ -40,7 +44,7 @@ export class PropertyBar {
   update() {
     const { tools } = this;
     const chosen = tools.selected;
-    const isHidden = !chosen.length || !!tools.editing || (!!tools.action && tools.hasMoved) || !this.screen.store.canDiscuss;
+    const isHidden = !chosen.length || !!tools.editing || !!tools.isMeasuring || (!!tools.action && tools.hasMoved) || !this.screen.store.canDiscuss;
     this.node.hidden = isHidden;
     if (isHidden) {
       this.signature = "";
@@ -48,7 +52,8 @@ export class PropertyBar {
     }
     // Rebuilt only when it would look different, so a poll never takes a button away from under a finger.
     const signature = JSON.stringify([chosen.length > 60
-      ? chosen.length : chosen.map(object => ({ ...object, x: 0, y: 0, points: 0, bends: 0 })), tools.isAdding, tools.part]);
+      ? chosen.length : chosen.map(object => ({ ...object, x: 0, y: 0, points: 0, bends: 0 })), tools.isAdding, tools.part,
+      chosen.length === 1 && chosen[0].file ? [this.screen.view.isMovie(chosen[0].file), this.screen.view.isPlaying(chosen[0].file)] : 0]);
     if (signature !== this.signature) {
       this.signature = signature;
       this.node.replaceChildren(...this.build(chosen).filter(Boolean));
@@ -89,7 +94,7 @@ export class PropertyBar {
   }
 
   swatches(current, pick) {
-    return swatches(current, false, pick, this.screen.view.theme);
+    return element("div", {}, swatches(current, false, pick, this.screen.view.theme), brandSwatches({ current, run: pick }));
   }
 
   shade(color) {
@@ -120,19 +125,18 @@ export class PropertyBar {
       return [this.button("unlock", isForeign ? "Чужой замок, снять нельзя" : "Снять замок", () => tools.lock()), ...discuss, comment];
     }
     const widget = isOne && isWidget(first) ? first : null;
-    const colored = chosen.filter(object => !["picture", "card", "wiki", "link", "comment", "media", "embed",
-      "sticker"].includes(object.type)
+    const colored = chosen.filter(object => !TRAITS.uncolored.includes(object.type)
       && (!isWidget(object) || object.type === "doc") && !widget);
     const isLine = all("connector", "pen", "text");
     return [
       ...(widget ? widgetButtons(this, widget) : []),
-      all("card", "wiki", "link", "picture", "media", "embed") && isOne
+      isOne && TRAITS.opened.includes(first.type)
         ? this.button("arrow_line", "Открыть", () => screen.openLink(first)) : null,
-      all("picture") && isOne ? this.button("crop", "Обрезать", () => screen.cropPicture(first)) : null,
+      all("picture") && isOne ? this.button("crop", "Обрезать", () => cropHere(screen, first)) : null,
       colored.length ? this.colorButton(colored, isLine) : null,
-      all("shape") ? this.panelButton("shape", "Форма", () => ({ close }) => shapeKits(first.shape, shape => {
+      all("shape") ? this.panelButton("shape", "Форма", () => ({ close }) => shapeKits(first.shape, (shape, { width: _, height: __, ...look }) => {
         close();
-        tools.change({ shape });
+        tools.change({ shape, ...look });
       })) : null,
       all("sticky") ? this.panelButton("size", "Размер", () => ({ close }) => [stickySizes(first, name => {
         close();
@@ -144,11 +148,12 @@ export class PropertyBar {
       })]) : null,
       chosen.some(object => ["sticky", "text", "shape"].includes(object.type)) && !all("connector")
         ? this.panelButton("text", "Размер и вид текста", () => textPanel(this, object => WRITTEN.includes(object.type))) : null,
-      all("sticky") ? this.panelButton("tag", "Метки", () => tagPanel(this)) : null,
+      chosen.every(object => WITH_TAGS.includes(object.type)) && !(isOne && first.type === "task")
+        ? this.panelButton("tag", "Метки", () => tagPanel(this)) : null,
       all("connector") ? this.panelButton("connector", "Вид линии", () => linePanel(this)) : null,
       all("pen") ? this.menuButton("pen", "Толщина", () => LINE_WIDTHS.map(
         lineWidth => ({ name: `width${lineWidth}`, label: `${lineWidth} px`, run: () => tools.change({ lineWidth }) }))) : null,
-      isOne && ["sticky", "text", "shape", "frame", "connector", "link", "media", "embed"].includes(first.type)
+      isOne && first.type !== "chart" && TRAITS.editable.includes(first.type)
         ? this.button("edit", first.type === "connector" ? "Подпись" : "Изменить текст", () => tools.edit(first.id)) : null,
       isOne && first.type === "frame" ? this.menuButton("align", "Навести порядок в рамке", () => this.frameMenu(first)) : null,
       isOne ? null : this.menuButton("align", "Выровнять", () => this.alignMenu(chosen)),
@@ -156,6 +161,7 @@ export class PropertyBar {
         ? "Разгруппировать" : "Сгруппировать", () => tools.group()),
       chosen.some(object => object.type === "sticky" && !object.item)
         ? this.button("task", "Завести в трекере", () => screen.openTrackerDialog()) : null,
+      ...collect("properties", this, chosen),
       ...discuss,
       comment,
       matchMedia("(pointer: coarse)").matches ? this.button("select_more", tools.isAdding ? "Готово, больше не выбирать" : "Выбрать ещё",
@@ -163,7 +169,7 @@ export class PropertyBar {
         tools.isAdding = !tools.isAdding;
         this.update();
       }, { "aria-pressed": String(tools.isAdding) }) : null,
-      (widget && trashOf(this, widget)) || this.button("trash", "Удалить", () => tools.remove()),
+      (widget && (blockWidget(widget.type)?.trash?.(this, widget) || trashOf(this, widget))) || this.button("trash", "Удалить", () => tools.remove()),
       this.menuButton("more", "Ещё", () => screen.objectMenu()),
     ];
   }
@@ -189,6 +195,8 @@ export class PropertyBar {
       ...ALIGNMENT.map(([how, label]) => ({ name: how, label, run: () => tools.align(how) })),
       chosen.length > 2 ? { name: "distribute_x", label: "Равные промежутки по ширине", run: () => tools.distribute("x") } : null,
       chosen.length > 2 ? { name: "distribute_y", label: "Равные промежутки по высоте", run: () => tools.distribute("y") } : null,
+      { name: "same_width", icon: "size", label: "Одна ширина у всех", run: () => tools.makeSame("width") },
+      { name: "same_height", icon: "size", label: "Одна высота у всех", run: () => tools.makeSame("height") },
       { name: "tidy", icon: "template", label: "Разложить сеткой", run: () => tools.tidy() },
       ...(chosen.filter(object => object.type === "sticky").length > 1 ? Object.entries(CLUSTER_WAYS).map(([by, label]) => (
         { name: `cluster_${by}`, icon: by === "tag" ? "tag" : "", label: `Собрать ${label}`, run: () => tools.cluster(by) })) : []),

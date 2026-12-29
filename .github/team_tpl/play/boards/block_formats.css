@@ -1,0 +1,33 @@
+/* Block "formats" (spec BD-03): the frame of a format on the whole screen, its state */
+.focus { position: fixed; inset: 0; z-index: 20; display: flex; flex-direction: column; background: var(--surface-0); }
+.focusbar { display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: var(--surface-1); border-bottom: 1px solid var(--line);
+  flex: none; }
+.focusbar .grow { flex: 1; min-width: 0; }
+.focusbar .boardtitle { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.focusname { min-width: 0; width: min(360px, 50vw); }
+.focustools { display: flex; align-items: center; gap: 4px; }
+.focusbox { flex: 1; min-height: 0; overflow: auto; position: relative; }
+.focusbox:has(> .datafocus) { overflow: hidden; }
+.focusbox > .state { padding: 60px 20px; }
+.formatstate { flex: none; min-height: 32px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 16px; background: none;
+  color: var(--soft); font-size: 13px; font-weight: 600; cursor: pointer; }
+.formatstate:disabled { cursor: default; }
+.formatstate[hidden] { display: none; }
+.formatstate[data-state=draft] { background: #6b7280; border-color: #6b7280; color: #fff; }
+.formatstate[data-state=review] { background: #8a5a00; border-color: #8a5a00; color: #fff; }
+.formatstate[data-state=approved] { background: #1f6fc9; border-color: #1f6fc9; color: #fff; }
+.formatstate[data-state=ready] { background: #0a7a1f; border-color: #0a7a1f; color: #fff; }
+.formatstate[data-state=outdated] { background: #a32020; border-color: #a32020; color: #fff; }
+.focus.is-board { inset: 0 0 auto 0; }
+.focus.is-board .focusbox, .is-focusboard > .topbar { display: none; }
+.formatlist { display: flex; flex-direction: column; }
+.formatlist .row { flex-direction: row; align-items: center; justify-content: flex-start; gap: 10px; }
+.formatlist .row span { min-width: 0; }
+@media (pointer: coarse) {
+  .focusbar button { min-height: 44px; min-width: 44px; }
+}
+@media (max-width: 760px) {
+  .focusbar { padding: 4px 6px; gap: 2px; }
+  .focusbar [data-action=focus-link] { display: none; }
+  .focusbar .boardtitle { min-width: 44px; }
+}

@@ -1,8 +1,11 @@
 // Pens that do more than draw: rough strokes become clean shapes, a loop chooses what is inside it.
-import { createObject, isSolid, topLayer } from "./shared/objects.mjs";
+import { createObject, isContainer, isSolid, topLayer } from "./shared/objects.mjs";
 import { boundsOf, centerOf, growBounds, holdsPoint, turnedBounds } from "./shared/geometry.mjs";
 import { recognise } from "./shared/recognise.mjs";
+import { preferences } from "./preferences.mjs";
 
+const LOOP_STEPS = 10;
+const PRECISE_SHARE = 0.9;
 const END_REACH = 24;   // a hand stops a little short of the thing it draws a line to
 export const PEN_TOOLS = ["pen", "marker", "smart", "eraser", "lasso"];
 
@@ -16,6 +19,17 @@ function isInside(points, x, y) {
     }
   }
   return isIn;
+}
+
+// How much of a box lies inside the loop, by a grid of points.
+function shareInside(points, { x, y, width, height }) {
+  let inside = 0;
+  for (let i = 0; i < LOOP_STEPS; i++) {
+    for (let j = 0; j < LOOP_STEPS; j++) {
+      inside += isInside(points, x + width * (i + 0.5) / LOOP_STEPS, y + height * (j + 0.5) / LOOP_STEPS) ? 1 : 0;
+    }
+  }
+  return inside / LOOP_STEPS ** 2;
 }
 
 export const withPens = Base => class extends Base {
@@ -48,7 +62,7 @@ export const withPens = Base => class extends Base {
     const end = (name, point, except) => {
       const reach = END_REACH / this.view.camera.zoom;
       const object = this.view.layers().filter(other => isSolid(other) && other.id !== except
-        && !["frame", "pen", "lanes"].includes(other.type)
+        && other.type !== "pen" && !isContainer(other)
         && holdsPoint(growBounds(turnedBounds(other), reach), ...point)).pop();
       return object ? { [`${name}Id`]: object.id }
         : { [`${name}X`]: Math.round(point[0]), [`${name}Y`]: Math.round(point[1]) };
@@ -60,8 +74,10 @@ export const withPens = Base => class extends Base {
 
   beginLasso(start) {
     const points = [start.world];
+    const isCaught = object => (preferences.get("isPrecise") ? shareInside(points, boundsOf(object)) >= PRECISE_SHARE
+      : isInside(points, ...centerOf(boundsOf(object))));
     const find = () => this.view.layers().filter(object => object.type !== "comment" && object.type !== "connector" && !object.locked
-      && isInside(points, ...centerOf(boundsOf(object)))).map(object => object.id);
+      && isCaught(object)).map(object => object.id);
     return {
       move: ({ world }) => {
         points.push(world);

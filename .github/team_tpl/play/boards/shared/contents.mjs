@@ -1,11 +1,11 @@
 // All words of a board together, whatever they stand in: search, replacing, counting, a table for Excel. The page and the service use it.
 import { HEADING } from "./cluster.mjs";
-import { isWidget, PALETTE, reactionsOf, TYPE_LABEL, votesOf } from "./objects.mjs";
+import { isThing, isWidget, PALETTE, reactionsOf, TYPE_LABEL, votesOf } from "./objects.mjs";
 import { textHeight } from "./draw.mjs";
 import { widgetChange } from "./widgets.mjs";
 
-const NAMES = ["text", "body", "notes"];
-const ADDRESSES = ["code", "path", "url", "name"];
+const NAMES = ["text", "body", "notes", "alt"];
+const ADDRESSES = ["code", "path", "url", "name", "soundWords"];
 const CELL = /^cell\.[a-z0-9]{1,12}\.([a-z0-9]{1,12})$/;
 const MOST_WORDS = 12;
 
@@ -44,7 +44,7 @@ export function replaceWords(objects, find, replacement, { isExact = false } = {
     return { changes, count };
   }
   for (const object of objects) {
-    if (object.locked || ["comment", "reply"].includes(object.type)) {
+    if (object.locked || !isThing(object)) {
       continue;
     }
     const set = {};

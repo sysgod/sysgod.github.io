@@ -11,6 +11,25 @@ export const OBJECT_TYPES = Object.keys(TYPE_LABEL);
 export const WIDGET_TYPES = ["table", "kanban", "timeline", "mindmap", "doc", "code", "chart", "lanes"];
 export const CONTAINER_TYPES = ["frame", "lanes"];
 
+// What can be done with a type. A block adds its own types to these lists by "traits" in its shared/kinds_<block>.mjs.
+// placeless: has no place of its own on the board (an answer in a talk, a row of a table), so nothing draws, chooses or moves it.
+export const TRAITS = {
+  placeless: ["reply"],
+  editable: ["sticky", "text", "shape", "frame", "connector", "link", "media", "embed", "chart"],
+  oneLine: ["frame", "connector", "link", "media", "embed", "chart"],
+  written: ["sticky", "text", "shape"],
+  turned: ["sticky", "shape", "text", "picture", "sticker"],
+  keepsShape: ["sticky", "picture"],
+  votable: ["sticky", "shape", "text", "picture", "card", "link", "wiki", "frame"],
+  pictured: ["picture", "link", "embed"],
+  opened: ["card", "wiki", "link", "picture", "media", "embed"],
+  nested: [],
+  uncolored: ["picture", "card", "wiki", "link", "comment", "media", "embed", "sticker"],
+};
+
+// The picture a thing shows, as a number of a file: the picture itself, the picture of a page, the still of a video.
+export const pictureIn = object => (TRAITS.pictured.includes(object.type) ? object.file : object.still) || "";
+
 export const SHAPE_KITS = {
   basic: { label: "Основные", shapes: {
     rectangle: "Прямоугольник", rounded: "Скруглённый", ellipse: "Эллипс", diamond: "Ромб", triangle: "Треугольник", arrow: "Стрелка",
@@ -41,11 +60,11 @@ export const LINE_STYLES = ["straight", "elbow", "curve"];
 export const LINE_ENDS = {
   none: "Без конца", arrow: "Стрелка", triangle: "Треугольник", triangle_open: "Пустой треугольник", diamond: "Ромб",
   diamond_open: "Пустой ромб", circle: "Круг", circle_open: "Пустой круг", bar: "Черта", crow: "Много", crow_one: "Один или много",
-  crow_zero: "Ноль или много",
+  crow_zero: "Ноль или много", one_only: "Ровно один", one_zero: "Ноль или один",
 };
 export const STROKES = { solid: "Сплошная", dash: "Штрихи", dot: "Точки", none: "Без линии" };
-export const FONTS = { sans: "Обычный", serif: "С засечками", mono: "Моноширинный", hand: "Рукописный" };
-export const CHART_KINDS = { bar: "Столбцы", line: "Линии", pie: "Круг" };
+export { FONTS } from "./fonts.mjs";
+export const CHART_KINDS = { bar: "Столбцы", stacked: "Сложенные столбцы", line: "Линии", area: "Площадь", pie: "Круг", ring: "Кольцо" };
 export const FRAME_SIZES = {
   free: { label: "Своя", width: 900, height: 600 }, wide: { label: "16:9", width: 1280, height: 720 },
   classic: { label: "4:3", width: 1024, height: 768 }, square: { label: "Квадрат", width: 800, height: 800 },

@@ -1,19 +1,23 @@
 // Hands inside of a widget: choose a cell, a card, a bar or a branch, drag it, add beside it. What each widget can do is in
 // widget_hands.mjs.
 import { createObject, isWidget, topLayer } from "./shared/objects.mjs";
-import { turnCheck } from "./shared/widget_doc.mjs";
+import { rangeOf } from "./shared/cell_looks.mjs";
+import { cellField } from "./shared/cells.mjs";
 import { addCard } from "./shared/widget_kanban.mjs";
 import { addBar, dayText } from "./shared/widget_timeline.mjs";
 import { foldNode } from "./shared/widget_mind.mjs";
 import { parseRows, pasteRows, tableFromRows } from "./shared/widget_table.mjs";
 import { layoutOf, spotAt, tipAt, widgetChange } from "./shared/widgets.mjs";
+import { uniteBounds } from "./shared/geometry.mjs";
 import { HANDLE_REACH } from "./tool_handles.mjs";
+import { blockWidget, collect } from "./blocks.mjs";
+import { copyThought, dropLink, finishLink, pasteThought } from "./extras_mind.mjs";
 import { isTyping } from "./tool_actions.mjs";
 import { starterOf } from "./widget_starters.mjs";
 import { beginDragInside, borderAt, neighbourOf, plusesOf, removalOf, sizedWidget, stepAfterTyping } from "./widget_hands.mjs";
 
-const NO_CORNERS = ["kanban", "mindmap", "timeline"];
-const PARTS = ["cell", "card", "column", "bar", "row", "node", "lane"];
+const NO_CORNERS = ["kanban", "mindmap", "timeline", "people", "deck", "prototype"];
+const PARTS = ["cell", "card", "column", "bar", "row", "node", "lane", "title", "person"];
 
 export const withWidgets = Base => class extends Base {
   // ---------------------------------------------------------------- the chosen part
@@ -22,6 +26,33 @@ export const withWidgets = Base => class extends Base {
   get partSpot() {
     const object = this.part && this.store.objects.get(this.part.id);
     return object && this.selection.has(object.id) ? this.spotOf(object, this.part) : null;
+  }
+
+  // All chosen cells of a table: one, or a rectangle up to the cell that was pressed with Shift.
+  get partCells() {
+    const object = this.part && this.store.objects.get(this.part.id);
+    return this.partRange.filter(cell => this.spotOf(object, { kind: "cell", ...cell }));
+  }
+
+  // The same with the cells that lie hidden under a merged one.
+  get partRange() {
+    const spot = this.partSpot;
+    const object = spot && this.store.objects.get(this.part.id);
+    return object?.type === "table" && spot.kind === "cell" ? rangeOf(object, spot, this.part.till || spot) : [];
+  }
+
+  // Shift and a press (on a phone «Выбрать ещё») choose the cells up to this one. true: the press did its work.
+  stretchPart(object, world) {
+    const spot = object?.type === "table" && this.part?.id === object.id && this.partSpot?.kind === "cell"
+      && spotAt(object, ...world, this.store.objects);
+    return !!spot && this.stretchTo(spot);
+  }
+
+  stretchTo({ key, name }) {
+    this.part = { ...this.part, till: { key, name } };
+    this.view.invalidate();
+    this.emit("selection");
+    return true;
   }
 
   spotOf(object, { kind, key, name }) {
@@ -50,14 +81,15 @@ export const withWidgets = Base => class extends Base {
 
   // Returns true when the press did its work: a box of a list, a fold, «+ Карточка».
   tapInside(object, world) {
+    if (blockWidget(object.type)?.tap?.(this, object, world) || finishLink(this, object, world)) {
+      return;
+    }
     const spot = spotAt(object, ...world, this.store.objects);
     this.choosePart(object.id, spot);
     if (!spot || !this.store.canEdit || object.locked) {
       return;
     }
-    if (spot.kind === "check") {
-      this.editInside(object, turnCheck(object, spot.line));
-    } else if (spot.kind === "fold") {
+    if (spot.kind === "fold") {
       this.editInside(object, foldNode(object, spot.key));
     } else if (spot.kind === "add") {
       this.addAndType(object, addCard(object, spot.key, ""), "card");
@@ -72,6 +104,9 @@ export const withWidgets = Base => class extends Base {
   }
 
   typeInside(object, world) {
+    if (blockWidget(object.type)?.type?.(this, object, world)) {
+      return;
+    }
     const spot = spotAt(object, ...world, this.store.objects);
     if (spot?.field) {
       this.choosePart(object.id, spot);
@@ -92,6 +127,10 @@ export const withWidgets = Base => class extends Base {
     if (!isWidget(object) || start.event.shiftKey || start.event.altKey || (this.selection.size > 1 && this.selection.has(object.id))) {
       return null;
     }
+    const brought = blockWidget(object.type);
+    if (brought) {
+      return brought.begin?.(this, object, start) || null;
+    }
     const reach = HANDLE_REACH[start.kind] / 2 / this.view.camera.zoom;
     const border = this.selection.has(object.id) ? borderAt(object, start.world, reach) : null;
     const action = beginDragInside(this, object, start.world, { border, reach });
@@ -102,6 +141,10 @@ export const withWidgets = Base => class extends Base {
   }
 
   cursorInside(object, world) {
+    const brought = blockWidget(object.type);
+    if (brought) {
+      return brought.cursor?.(this, object, world) || "move";
+    }
     const border = this.selection.has(object.id) ? borderAt(object, world, HANDLE_REACH.mouse / 2 / this.view.camera.zoom) : null;
     if (border) {
       return border.kind === "column" ? "col-resize" : border.kind === "row" ? "row-resize" : "ew-resize";
@@ -112,7 +155,8 @@ export const withWidgets = Base => class extends Base {
 
   // The number under the mouse on a chart. On a phone a press on the mark tells it.
   showTip(object, world, x, y) {
-    const text = object?.type === "chart" ? tipAt(object, ...world, this.store.objects) : "";
+    const text = (object?.type === "chart" || blockWidget(object?.type) ? tipAt(object, ...world, this.store.objects) : "")
+      || (object && collect("tip", object)[0]);
     if (!text) {
       this.tip?.remove();
       this.tip = null;
@@ -122,6 +166,15 @@ export const withWidgets = Base => class extends Base {
       this.tip = document.createElement("div");
       this.tip.className = "tip";
       this.stage.append(this.tip);
+      // The pointer went over a bar or a panel: the words belong to nothing there.
+      const watch = new AbortController();
+      document.addEventListener("pointermove", event => {
+        if (event.target.tagName !== "CANVAS" || !this.tip) {
+          watch.abort();
+          this.tip?.remove();
+          this.tip = null;
+        }
+      }, { capture: true, signal: watch.signal });
     }
     this.tip.textContent = text;
     this.tip.style.transform = `translate(${Math.min(x + 14, this.view.width - 180)}px, ${Math.max(8, y - 40)}px)`;
@@ -136,7 +189,8 @@ export const withWidgets = Base => class extends Base {
       return list;
     }
     const kept = list.filter(handle => (handle.isDot ? this.part?.kind !== "node" : !NO_CORNERS.includes(object.type)));
-    const pluses = plusesOf(this, object).map(plus => {
+    const brought = blockWidget(object.type);
+    const pluses = (brought ? brought.pluses?.(this, object) || [] : plusesOf(this, object)).map(plus => {
       const { shiftX = 0, shiftY = 0, run, label } = plus;
       const [screenX, screenY] = this.view.toScreen(plus.x, plus.y);
       return { x: screenX + shiftX, y: screenY + shiftY, isPlus: true, label, cursor: "pointer",
@@ -147,7 +201,8 @@ export const withWidgets = Base => class extends Base {
 
   // What a pull at a corner means for a widget: a table stretches its lines, a text finds its own height, a kanban has its own size.
   sizeOfWidget(object, set, more) {
-    return isWidget(object) ? sizedWidget(object, set, more) : {};
+    const brought = blockWidget(object.type);
+    return brought ? brought.size?.(object, set, more) || {} : isWidget(object) ? sizedWidget(object, set, more) : {};
   }
 
   draw(context) {
@@ -160,6 +215,16 @@ export const withWidgets = Base => class extends Base {
     context.strokeStyle = theme.accent;
     if (spot) {
       context.lineWidth = 2.5;
+      const cells = this.part.till ? this.partCells : [];
+      const table = cells.length > 1 && this.store.objects.get(this.part.id);
+      if (table) {
+        const all = uniteBounds(cells.map(cell => this.spotOf(table, { kind: "cell", ...cell })).filter(Boolean));
+        context.globalAlpha = 0.14;
+        context.fillStyle = theme.accent;
+        context.fillRect(...box(all));
+        context.globalAlpha = 1;
+        context.strokeRect(...box(all, 1));
+      }
       context.strokeRect(...box(spot, 1));
     }
     if (this.dropMark) {
@@ -172,6 +237,7 @@ export const withWidgets = Base => class extends Base {
         context.fillRect(...box(line));
       }
     }
+    this.overlay?.(context);
     context.lineWidth = 1.5;
   }
 
@@ -180,15 +246,25 @@ export const withWidgets = Base => class extends Base {
   plainKey(event) {
     const spot = this.partSpot;
     const object = spot && this.store.objects.get(this.part.id);
+    const [alone] = this.selected;
+    const brought = this.selection.size === 1 && blockWidget(alone?.type)?.key?.(this, event, alone);
+    if (brought) {
+      return brought;
+    }
     return (spot && this.partKey(event, object, spot)) || super.plainKey(event);
   }
 
   partKey(event, object, spot) {
     const { code, key, shiftKey, altKey } = event;
     if (code === "Escape") {
-      return () => this.choosePart(object.id, null);
+      return () => dropLink(this) || this.choosePart(object.id, null);
     }
     const arrow = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[code];
+    if (arrow && shiftKey && spot.kind === "cell" && object.type === "table") {
+      const last = this.spotOf(object, { kind: "cell", ...this.part.till }) || spot;
+      const next = neighbourOf(object, last, arrow, this.store.objects);
+      return () => next && this.stretchTo(next);
+    }
     if (arrow) {
       const next = neighbourOf(object, spot, arrow, this.store.objects);
       return () => next && this.choosePart(object.id, next);
@@ -216,7 +292,8 @@ export const withWidgets = Base => class extends Base {
       return false;
     }
     const object = this.store.objects.get(this.part.id);
-    const set = removalOf(object, spot);
+    const cells = this.partCells;
+    const set = cells.length > 1 ? Object.fromEntries(cells.map(({ key, name }) => [cellField(key, name), null])) : blockWidget(object.type)?.removal?.(object, spot) || removalOf(object, spot);
     if (!Object.keys(set).length) {
       this.emit("hint", { text: spot.kind === "node" ? "Середину карты нельзя убрать, только всю карту"
         : "Последнюю колонку или строку не убрать" });
@@ -232,12 +309,14 @@ export const withWidgets = Base => class extends Base {
   // After the words: the next cell, a new branch, a new card.
   goOn(id, spot, how) {
     const object = this.store.objects.get(id);
-    const step = object && stepAfterTyping(object, spot, how, this.store.objects);
+    const { step: brought } = blockWidget(object?.type) || {};
+    const stepOf = thing => (brought ? brought(thing, spot, how) : stepAfterTyping(thing, spot, how, this.store.objects));
+    const step = object && stepOf(object);
     if (step?.set) {
       this.addAndType(object, step, step.kind);
     } else if (step?.grow) {
       this.editInside(object, step.grow);
-      const next = stepAfterTyping(this.store.objects.get(id), spot, how, this.store.objects);
+      const next = stepOf(this.store.objects.get(id));
       this.choosePart(id, next.spot);
       this.editSpot(id, next.spot);
     } else if (step?.spot) {
@@ -252,8 +331,13 @@ export const withWidgets = Base => class extends Base {
 
   copy(event) {
     const spot = this.partSpot;
-    if (spot && !isTyping(event.target) && event.clipboardData && event.type === "copy") {
+    const isThought = spot?.kind === "node";
+    if (spot && !isTyping(event.target) && event.clipboardData && (event.type === "copy" || isThought)) {
       event.preventDefault();
+      if (isThought) {
+        copyThought(this, event, this.store.objects.get(this.part.id), spot);
+        return false;
+      }
       event.clipboardData.setData("text/plain", spot.text || "");
       return false;
     }
@@ -266,6 +350,15 @@ export const withWidgets = Base => class extends Base {
       super.paste(event);
       return;
     }
+    const [alone] = this.selected;
+    if (this.selection.size === 1 && blockWidget(alone?.type)?.paste?.(this, event, alone, text)) {
+      event.preventDefault();
+      return;
+    }
+    if (pasteThought(this, event, text)) {
+      event.preventDefault();
+      return;
+    }
     const spot = this.partSpot;
     if (spot?.kind === "cell") {
       event.preventDefault();
@@ -273,7 +366,9 @@ export const withWidgets = Base => class extends Base {
       this.editInside(object, pasteRows(object, spot.key, spot.name, parseRows(text)));
     } else if (/\t/.test(text) && !event.clipboardData.types.includes("application/x-studio-boards")) {
       event.preventDefault();
-      this.addWidget("table", tableFromRows(parseRows(text)));
+      const rows = parseRows(text);
+      const made = this.addWidget("table", tableFromRows(rows));
+      this.emit("pastedrows", { id: made.id, rows });
     } else {
       super.paste(event);
     }
@@ -285,7 +380,9 @@ export const withWidgets = Base => class extends Base {
       return null;
     }
     this.commitText();
-    const start = set ? { set } : starterOf(type, dayText(Math.floor((Date.now() - new Date().getTimezoneOffset() * 60000) / 86400000)));
+    const brought = blockWidget(type);
+    const start = set ? { set } : brought ? brought.starter(this) : starterOf(type,
+      dayText(Math.floor((Date.now() - new Date().getTimezoneOffset() * 60000) / 86400000)));
     const empty = createObject(type, { x: 0, y: 0 });
     const made = { ...empty, ...widgetChange(empty, start.set) };
     const [x, y] = this.freePoint(type, made, near);

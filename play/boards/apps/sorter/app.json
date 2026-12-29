@@ -1,0 +1,11 @@
+{
+  "id": "sorter",
+  "name": "Счёт и разбор",
+  "about": "Считает стикеры по цветам, ставит карточку с итогом, выдаёт готовые стикеры и ведёт общий разбор. Образец для своих приложений",
+  "icon": "🧮",
+  "address": "apps/sorter/",
+  "version": "1",
+  "permissions": ["board_read", "board_write", "storage", "people", "view", "notify", "session"],
+  "width": 340,
+  "actions": [{ "id": "count", "title": "Посчитать выбранное", "types": ["sticky"] }]
+}

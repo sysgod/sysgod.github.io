@@ -1,14 +1,14 @@
 // Windows of a board: help, forms for new things, templates, stickies into the tracker.
-import { shortText, topLayer } from "./shared/objects.mjs";
+import { shortText } from "./shared/objects.mjs";
 import { countBoard } from "./shared/contents.mjs";
-import { uniteBounds } from "./shared/geometry.mjs";
-import { freePlace, shiftChanges, topBlocks } from "./shared/layout.mjs";
-import { buildTemplate, listTemplates } from "./shared/templates.mjs";
 import { call, hasService } from "./api.mjs";
 import { embedOf } from "./shared/embeds.mjs";
 import { PICTURE_ADDRESS } from "./pictures.mjs";
 import { element, field, formDialog, openDialog, toast } from "./dom.mjs";
 import { boardForm } from "./forms.mjs";
+import { shelfForBoard } from "./shelf.mjs";
+import { collect, toolsIn } from "./blocks.mjs";
+import { TOOL_LABEL } from "./tool_names.mjs";
 
 const TASK_TYPES = [["task", "Задача"], ["bug", "Баг"], ["change", "Правка"], ["idea", "Идея"]];
 const TITLE_LIMIT = 100;
@@ -41,7 +41,11 @@ export const withWindows = Base => class extends Base {
     const table = rows => element("dl", { class: "keys" },
       rows.flatMap(([keys, meaning]) => [element("dt", {}, keys), element("dd", {}, meaning)]));
     const isTouch = matchMedia("(pointer: coarse)").matches;
-    const parts = [[element("h3", {}, "Пальцами"), table(HANDS)], [element("h3", {}, "Мышью и клавишами"), table(KEYS)]];
+    const ofTools = toolsIn("bar", "phone", "insert").map(name => TOOL_LABEL[name].match(/^(.*) \((.+)\)$/)).filter(Boolean)
+      .map(([, label, key]) => [key, label.toLowerCase()]);
+    const brought = collect("keys").filter(entry => entry.keys).map(entry => [entry.keys, entry.meaning]);
+    const parts = [[element("h3", {}, "Пальцами"), table(HANDS)],
+      [element("h3", {}, "Мышью и клавишами"), table([...KEYS, ...ofTools, ...brought])]];
     openDialog("Клавиши и жесты", isTouch ? parts.flat() : parts.reverse().flat(), { wide: true });
   }
 
@@ -101,24 +105,7 @@ export const withWindows = Base => class extends Base {
   }
 
   openTemplates() {
-    const close = openDialog("Шаблоны", element("div", { class: "templates" },
-      listTemplates().map(({ id, title, summary }) => element("button", {
-      type: "button", class: "template", "data-template": id, onclick: () => {
-        close();
-        this.addTemplate(id);
-      } }, element("b", {}, title), element("span", { class: "muted" }, summary)))), { wide: true });
-  }
-
-  addTemplate(id) {
-    const { store, view } = this;
-    const layer = topLayer(store.objects.values()) + 1;
-    const built = new Map(buildTemplate(id, { z: layer }).map(object => [object.id, object]));
-    const place = freePlace(store.objects);
-    const bounds = uniteBounds(topBlocks(built).map(block => block.bounds));
-    shiftChanges(new Set(built.keys()), place.x - bounds.x, place.y - bounds.y, built)
-      .forEach(({ id: key, set }) => built.set(key, { ...built.get(key), ...set }));
-    store.add([...built.values()]);
-    view.flyTo(view.cameraFor(uniteBounds(topBlocks(built).map(block => block.bounds)), { margin: view.width < 700 ? 16 : 40 }));
+    return shelfForBoard(this).catch(error => toast(error.message, { isBad: true }));
   }
 
   // Chosen stickies become items of the tracker; each sticky then carries the number of its item.

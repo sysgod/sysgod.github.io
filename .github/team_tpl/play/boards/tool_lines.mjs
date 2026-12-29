@@ -1,5 +1,5 @@
 // A chosen line under a hand: bends, several labels; and the next object pulled out of a blue dot.
-import { changeFor, createObject, isWidget, topLayer } from "./shared/objects.mjs";
+import { changeFor, createObject, isContainer, isSolid, isWidget, topLayer } from "./shared/objects.mjs";
 import { boundsOf, growBounds, holdsPoint, routeConnector, touches } from "./shared/geometry.mjs";
 import { newKey } from "./shared/cells.mjs";
 import { bendsOf, labelsOf, placeOnLine, pullSegment, sidesOfRoute, withoutIdleBends } from "./shared/lines.mjs";
@@ -198,8 +198,7 @@ export const withLines = Base => class extends Base {
     const distance = NEXT_DISTANCE;
     next.x = Math.round(source.x + (source.width - next.width) / 2 + stepX * ((source.width + next.width) / 2 + distance));
     next.y = Math.round(source.y + (source.height - next.height) / 2 + stepY * ((source.height + next.height) / 2 + distance));
-    const others = [...this.store.objects.values()].filter(object => !["frame", "lanes", "connector", "comment",
-      "reply"].includes(object.type));
+    const others = [...this.store.objects.values()].filter(object => !isContainer(object) && isSolid(object));
     for (let i = 0; i < NEXT_TRIES && others.some(other => touches(boundsOf(other), boundsOf(next), 8)); i++) {
       next.x += Math.abs(stepY) * (next.width + 24);
       next.y += Math.abs(stepX) * (next.height + 24);

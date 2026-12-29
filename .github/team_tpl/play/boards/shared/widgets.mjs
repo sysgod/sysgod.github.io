@@ -1,30 +1,52 @@
 // All widgets under one roof: what they look like inside, what lies under a finger, how big they are now.
-import { drawCode, drawDoc, layoutCode, layoutDoc } from "./widget_doc.mjs";
-import { chartTip, dataOf, drawChart, layoutChart } from "./widget_chart.mjs";
+import { drawCode, layoutCode } from "./widget_code.mjs";
+import { chartTip, dataOf, drawChart, layoutChart, numbersOf } from "./widget_chart.mjs";
 import { cellsOf } from "./cells.mjs";
+import { BLOCK_DRAWERS } from "./drawers.mjs";
 import { columnsOf, drawKanban, layoutKanban } from "./widget_kanban.mjs";
 import { drawLanes, drawTable, layoutLanes, layoutTable, rowsOf } from "./widget_table.mjs";
 import { drawMind, layoutMind, mindToOutline } from "./widget_mind.mjs";
+import { lineState } from "./dependencies.mjs";
 import { drawTimeline, layoutTimeline, timelineToLines } from "./widget_timeline.mjs";
 
 const WIDGETS = {
   table: { layout: layoutTable, draw: drawTable }, lanes: { layout: layoutLanes, draw: drawLanes },
   kanban: { layout: layoutKanban, draw: drawKanban }, mindmap: { layout: layoutMind, draw: drawMind },
-  timeline: { layout: layoutTimeline, draw: drawTimeline }, doc: { layout: layoutDoc, draw: drawDoc },
+  timeline: { layout: layoutTimeline, draw: drawTimeline },
   code: { layout: layoutCode, draw: drawCode }, chart: { layout: layoutChart, draw: drawChart },
 };
 const FREE_SIZE = ["chart", "lanes"];
+for (const [type, look] of Object.entries(BLOCK_DRAWERS)) {
+  if (look.layout) {
+    WIDGETS[type] = look;
+    FREE_SIZE.push(...(look.isFreeSize ? [type] : []));
+  }
+}
 const known = new WeakMap();
+
+// What else on the board the look of an object depends on: any value that is another one as soon as those things change.
+export function dependsOn(object, objects) {
+  const { depends } = BLOCK_DRAWERS[object.type] || {};
+  // A folded branch tells how many comments it hides.
+  if (object.type === "mindmap") {
+    return [...cellsOf(object).values()].some(node => node.folded) ? objects?.revision : undefined;
+  }
+  // A line of a dependency shows whether the days of its two ends agree.
+  if (object.type === "connector" && object.depend && objects) {
+    return lineState(object, objects);
+  }
+  return depends && objects ? depends(object, objects) : objects?.get(object.source);
+}
 
 // An object never changes in place, so its layout is counted once. A chart also depends on its table.
 export function layoutOf(object, objects) {
-  const table = object.type === "chart" ? objects?.get(object.source) : null;
+  const source = dependsOn(object, objects);
   const kept = known.get(object);
-  if (kept && kept.table === table) {
+  if (kept && kept.source === source) {
     return kept.layout;
   }
   const layout = WIDGETS[object.type].layout(object, objects);
-  known.set(object, { table, layout });
+  known.set(object, { source, layout });
   return layout;
 }
 
@@ -43,7 +65,8 @@ export function spotAt(object, x, y, objects) {
   return null;
 }
 
-// Changes of the inside plus the new size. The middle of a mind map stays where it was, whatever grows on its left or above.
+// Changes of the inside plus the new size. The middle of a mind map and the first person of a scheme stay where they were, whatever
+// grows on their left or above.
 export function widgetChange(object, set) {
   if (!WIDGETS[object.type] || FREE_SIZE.includes(object.type)) {
     return set;
@@ -52,7 +75,7 @@ export function widgetChange(object, set) {
   Object.keys(next).forEach(field => next[field] === null && delete next[field]);
   const layout = WIDGETS[object.type].layout(next);
   const size = { width: Math.round(layout.width), height: Math.round(layout.height) };
-  if (object.type === "mindmap" && cellsOf(object).size) {
+  if ((object.type === "mindmap" || layout.isAnchored) && cellsOf(object).size) {
     const before = layoutOf(object);
     size.x = Math.round((next.x ?? object.x) + before.rootX - layout.rootX);
     size.y = Math.round((next.y ?? object.y) + before.rootY - layout.rootY);
@@ -60,7 +83,12 @@ export function widgetChange(object, set) {
   return { ...set, ...Object.fromEntries(Object.entries(size).filter(([field, value]) => object[field] !== value)) };
 }
 
-export const tipAt = (object, x, y, objects) => (object.type === "chart" ? chartTip(layoutOf(object, objects), x, y) : "");
+export function tipAt(object, x, y, objects) {
+  if (object.type === "chart") {
+    return chartTip(layoutOf(object, objects), x, y);
+  }
+  return BLOCK_DRAWERS[object.type]?.tip?.(object, x, y, objects) || "";
+}
 
 // The same inside in words, for an agent and for the search.
 export function describeWidget(object, objects) {
@@ -71,14 +99,13 @@ export function describeWidget(object, objects) {
     mindmap: () => mindToOutline(object).split("\n"),
     timeline: () => timelineToLines(object).split("\n"),
     lanes: () => [(object.rows || []).map(key => cellsOf(object).get(key)?.text || "").join(" | ")],
-    doc: () => String(object.body || "").split("\n"),
     code: () => String(object.body || "").split("\n"),
     chart: () => {
-      const { names, series } = dataOf(objects?.get(object.source));
+      const { names, series } = dataOf(numbersOf(object, objects));
       return series.map(entry => `${entry.title}: ${entry.values.map((value, index) => `${names[index]} ${value ?? "нет"}`).join(", ")}`);
     },
   }[object.type];
-  return lines ? lines() : [];
+  return lines ? lines() : BLOCK_DRAWERS[object.type]?.describe?.(object, objects) || [];
 }
 
 export const WIDGET_DRAWERS = Object.fromEntries(Object.entries(WIDGETS)

@@ -6,6 +6,7 @@ import { pointAlong, routeConnector } from "./geometry.mjs";
 
 const JUMP = 7;
 const NEAR_END = 14;
+export const ONE_LINE = 900;
 
 // The tip and the direction in which the line comes to it.
 function tipOf(points, size) {
@@ -41,6 +42,8 @@ export function lineEnd(kind, points, size) {
     bar: { stroke: `M${at(0.35, 0.5)}L${at(0.35, -0.5)}` },
     crow: { stroke: crow }, crow_one: { stroke: `${crow}M${at(1.15, 0.5)}L${at(1.15, -0.5)}` },
     crow_zero: { stroke: crow, hollow: round(1.25, 0.35) },
+    one_only: { stroke: `M${at(0.45, 0.45)}L${at(0.45, -0.45)}M${at(0.75, 0.45)}L${at(0.75, -0.45)}` },
+    one_zero: { stroke: `M${at(0.35, 0.45)}L${at(0.35, -0.45)}`, hollow: round(0.95, 0.35) },
   }[kind] || {};
 }
 
@@ -168,7 +171,7 @@ export function labelsOf(connector, points) {
   const more = [...cellsOf(connector)].filter(([, cell]) => cell.text)
     .map(([key, cell]) => ({ key, field: `cell.${key}.text`, text: String(cell.text), share: cell.at ?? 0.5 }));
   return [...own, ...more].map(label => {
-    const { width, height } = labelPlate(label.text, size);
+    const { width, height } = labelPlate(label.text, size, connector.oneLine ? ONE_LINE : undefined);
     const [x, y] = pointAlong(points, label.share);
     return { ...label, kind: "label", size, align: "center", x: x - width / 2, y: y - height / 2, width, height };
   });

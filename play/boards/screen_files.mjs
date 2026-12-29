@@ -1,25 +1,29 @@
 // Pictures and files of a board: drop, upload, open large, download, load.
 import { BOARD_RULES, createObject, shortText } from "./shared/objects.mjs";
+import { mayRead, TYPE_OF_ENDING } from "./shared/foreign_docs.mjs";
 import { call, readPicture, uploadBlob } from "./api.mjs";
+import { isReadable, openReader, uploadDocument } from "./file_reader.mjs";
 import { openCrop } from "./crop_dialog.mjs";
-import { hostOf, PICTURE_WIDTH, picturesIn, trackerPictures, uploadAll } from "./pictures.mjs";
+import { middleCrop } from "./shared/picture_cut.mjs";
+import { hostOf, isPictureFile, PICTURE_WIDTH, picturesIn, trackerPictures, uploadAll } from "./pictures.mjs";
 import { confirmDialog, element, openDialog, pickFiles, saveFile, toast } from "./dom.mjs";
+import { isTaken } from "./blocks.mjs";
+import { fillFilmPlace, isFilm, isFilmPlace, openFilm, saveFilm, uploadFilm } from "./films.mjs";
 import { readCanvasFile } from "./forms.mjs";
+import { boardCard } from "./board_links.mjs";
 
 const LINK_HEIGHT = 140;
 const LENGTH_MS = 1500;
-const OFFICE = "application/vnd.openxmlformats-officedocument.";
 const KIND_BY_NAME = { mp3: "audio/mpeg", m4a: "audio/mp4", ogg: "audio/ogg", oga: "audio/ogg", opus: "audio/ogg", wav: "audio/wav",
-  mp4: "video/mp4",
-  webm: "video/webm", pdf: "application/pdf", docx: `${OFFICE}wordprocessingml.document`, xlsx: `${OFFICE}spreadsheetml.sheet`,
-  pptx: `${OFFICE}presentationml.presentation` };
-export const FILE_KINDS = `image/*,${Object.keys(KIND_BY_NAME).map(name => `.${name}`).join(",")}`;
+  mp4: "video/mp4", m4v: "video/mp4", mov: "video/quicktime",
+  webm: "video/webm", pdf: "application/pdf", ...TYPE_OF_ENDING, psb: TYPE_OF_ENDING.psd };
+export const FILE_KINDS = `image/*,.heic,.heif,.csv,${Object.keys(KIND_BY_NAME).map(name => `.${name}`).join(",")}`;
 
 // Browsers name one kind in different ways (audio/x-m4a, audio/x-wav), so the end of the name decides.
 function kindOfFile({ name, type }) {
   const kind = KIND_BY_NAME[name.split(".").pop().toLowerCase()];
   if (!kind) {
-    throw new Error(`«${name}»: такие файлы на доску не кладём. Можно картинки, звук, видео, PDF, Word, Excel, PowerPoint`);
+    throw new Error(`«${name}»: такие файлы на доску не кладём. Можно картинки и фото HEIC, звук, видео, PDF, Word, Excel, PowerPoint, файлы LibreOffice, RTF, Photoshop`);
   }
   return type === "audio/webm" ? type : kind;
 }
@@ -50,7 +54,7 @@ export const withFiles = Base => class extends Base {
     if (!this.store.canEdit) {
       return;
     }
-    if (pictures.length) {
+    if (pictures.length && files.length <= pictures.length) {
       this.addPictures(pictures, world);
     } else if (canvas) {
       this.loadCanvas(canvas);
@@ -80,10 +84,11 @@ export const withFiles = Base => class extends Base {
   }
 
   // Sound, video, PDF and office files stand as cards; pictures among them go their usual way.
-  async addFiles(files, place = null) {
-    const pictures = files.filter(file => file.type.startsWith("image/"));
+  // A block may ask what the file shall become (an Excel file: a table?). isAsIs: that was asked already.
+  async addFiles(files, place = null, { isAsIs = false } = {}) {
+    const pictures = files.filter(isPictureFile);
     this.addPictures(pictures.map(file => ({ file })), place);
-    const others = files.filter(file => !pictures.includes(file));
+    const others = files.filter(file => !pictures.includes(file) && (isAsIs || !isTaken("takeFile", this, file, place)));
     const { height } = createObject("media");
     let count = 0;
     for (const file of others) {
@@ -91,7 +96,28 @@ export const withFiles = Base => class extends Base {
         const say = share => this.say(`Загружаю «${file.name}», ${Math.round(share * 100)} %`, true);
         say(0);
         const type = kindOfFile(file);
-        const seconds = /^(audio|video)/.test(type) ? await lengthOf(file) : 0;
+        if (type.startsWith("video/")) {
+          const spot = place && this.view.objectAt(...place);
+          if (isFilmPlace(spot) && !spot.locked) {
+            await fillFilmPlace(this, spot, file);
+            continue;
+          }
+          const film = await uploadFilm(this.boardId, file, type, say);
+          const size = { width: film.width || createObject("media").width, height: film.height || height };
+          this.tools.create("media", place ? [place[0], place[1] + count * (size.height + BOARD_RULES.gap)] : this.tools.freePoint("media", size), film,
+            { isTyped: false });
+          count += 1;
+          continue;
+        }
+        if (mayRead(type)) {
+          const card = await uploadDocument(this.boardId, file, type, say);
+          const size = { width: card.width || createObject("media").width, height: card.height || height };
+          this.tools.create("media", place ? [place[0], place[1] + count * (size.height + BOARD_RULES.gap)] : this.tools.freePoint("media", size), card,
+            { isTyped: false });
+          count += 1;
+          continue;
+        }
+        const seconds = type.startsWith("audio") ? await lengthOf(file) : 0;
         const uploaded = await uploadBlob(this.boardId, new Blob([file], { type }), file.name, say);
         const point = place ? [place[0], place[1] + count * (height + BOARD_RULES.gap)] : this.tools.freePoint("media");
         this.tools.create("media", point, { ...uploaded, mime: type, ...(seconds ? { seconds } : {}) }, { isTyped: false });
@@ -104,12 +130,24 @@ export const withFiles = Base => class extends Base {
   }
 
   async openFile(object) {
-    if (object.track?.length) {
+    if (object.track?.length || object.story) {
       this.talktrack.play(object);
       return;
     }
-    if (/^(audio|video)\//.test(object.mime || "")) {
+    if (isFilmPlace(object)) {
+      this.store.canEdit && await fillFilmPlace(this, object);
+      return;
+    }
+    if (isFilm(object)) {
+      await openFilm(this, object).catch(error => toast(`Не открылось: ${error.message}`, { isBad: true }));
+      return;
+    }
+    if (/^audio\//.test(object.mime || "")) {
       this.outside.openSound(object);
+      return;
+    }
+    if (isReadable(object)) {
+      await openReader(this, object);
       return;
     }
     if (object.mime !== "application/pdf") {
@@ -130,6 +168,10 @@ export const withFiles = Base => class extends Base {
 
   async downloadFile(object) {
     try {
+      if (isFilm(object)) {
+        await saveFilm(this, object);
+        return;
+      }
       saveFile(object.name || "файл", await readPicture(object.file));
     } catch (error) {
       toast(`Не скачалось: ${error.message}`, { isBad: true });
@@ -148,6 +190,11 @@ export const withFiles = Base => class extends Base {
   async describeLink(id) {
     const { url, type } = this.store.objects.get(id) || {};
     try {
+      const own = await boardCard(url);
+      if (own) {
+        this.store.edit([{ id, set: { text: own.title, ...(own.file ? { file: own.file, height: LINK_HEIGHT } : {}) } }], { isUndoable: false });
+        return;
+      }
       const { title, about, hasPicture } = await call("link_preview", { url });
       const set = { ...(title ? { text: title } : {}), ...(about && type === "link" ? { notes: about } : {}) };
       if (Object.keys(set).length && !this.store.objects.get(id)?.text) {
@@ -179,8 +226,8 @@ export const withFiles = Base => class extends Base {
       toast(`Картинка не загружена: ${failed[0].message}`, { isBad: true });
       return;
     }
-    const height = Math.max(1, Math.round(object.width * picture.height / picture.width));
-    this.store.edit([{ id: object.id, set: { file: picture.file, name: picture.name, height, url: null } }]);
+    // The place and the size stay; of a picture of other sides the middle is seen.
+    this.store.edit([{ id: object.id, set: { file: picture.file, name: picture.name, crop: middleCrop(object, picture), url: null, credit: null } }]);
   }
 
   async openPicture(object) {
@@ -225,8 +272,8 @@ export const withFiles = Base => class extends Base {
   // ---------------------------------------------------------------- files
 
   async importCanvas() {
-    const [file] = await pickFiles(".canvas,.json,application/json");
-    if (file) {
+    const [file] = await pickFiles(".canvas,.json,.boardzip,application/json");
+    if (file && !isTaken("takeFile", this, file, null)) {
       this.loadCanvas(file);
     }
   }

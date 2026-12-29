@@ -1,6 +1,8 @@
 // Pictures as references: from a file, the clipboard, another site, a tracker item. Everything ends as a file of the service, so the
 // picture stays on the board when the other site removes it. object.url remembers where it came from.
 import { call, readPicture, uploadPicture } from "./api.mjs";
+import { toast } from "./dom.mjs";
+import { isHeic, readPhoto } from "./photo_heic.mjs";
 
 export const PICTURE_ADDRESS = /^https?:\/\/\S+\.(?:png|jpe?g|webp|gif|avif)(?:[?#]\S*)?$/i;
 const AT_ONCE = 3;
@@ -15,9 +17,12 @@ export const hostOf = address => {
   }
 };
 
+// A photo of an iPhone is turned into a usual picture on its way (photo_heic.mjs); a file of Photoshop is a document (file_reader.mjs).
+export const isPictureFile = file => (file.type.startsWith("image/") && !/photoshop/.test(file.type) && !/\.ps[db]$/i.test(file.name)) || isHeic(file);
+
 // What a paste or a drop carries: [{ file, url }] or [{ url }]. A page copied with its text is not a picture and gives nothing.
 export function picturesIn(data) {
-  const files = [...data.files].filter(file => file.type.startsWith("image/"));
+  const files = [...data.files].filter(isPictureFile);
   const html = data.getData("text/html");
   const parsed = html ? new DOMParser().parseFromString(html, "text/html") : null;
   const named = parsed ? [...parsed.images].map(image => image.getAttribute("src")
@@ -33,7 +38,13 @@ export function picturesIn(data) {
   return lines.length && lines.every(line => PICTURE_ADDRESS.test(line)) ? lines.map(url => ({ url })) : [];
 }
 
-async function fileOf({ file, url }) {
+async function fileOf({ file, url, spare = "" }) {
+  if (file && isHeic(file)) {
+    const { canvas, isSmall } = await readPhoto(file);
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/webp", 0.9));
+    isSmall && toast(`«${file.name}»: этот браузер не читает HEIC целиком, взят маленький снимок из файла. Полный встанет из Safari или как JPEG`);
+    return new File([blob], file.name.replace(/\.\w+$/, ".webp"), { type: "image/webp" });
+  }
   if (file) {
     return file;
   }
@@ -41,7 +52,13 @@ async function fileOf({ file, url }) {
     const blob = await (await fetch(url)).blob();
     return new File([blob], "картинка", { type: blob.type });
   }
-  const { data, type, name } = await call("fetch_picture", { url });
+  // A picture of the catalogue may be too heavy or gone: then its smaller form comes.
+  const { data, type, name } = await call("fetch_picture", { url }).catch(error => {
+    if (!spare) {
+      throw error;
+    }
+    return call("fetch_picture", { url: spare });
+  });
   const bytes = Uint8Array.from(atob(data), letter => letter.charCodeAt(0));
   return new File([bytes], name, { type });
 }
@@ -59,8 +76,8 @@ export async function uploadAll(board, sources, onProgress) {
       const source = sources[index];
       try {
         const picture = await uploadPicture(board, await fileOf(source), part => sources.length === 1 && onProgress(part));
-        const isAddress = /^https?:/i.test(source.url || "");
-        uploaded[index] = { ...picture, ...(isAddress ? { url: source.url.slice(0, 2000) } : {}) };
+        const address = source.page || source.url || "";
+        uploaded[index] = { ...picture, ...(/^https?:/i.test(address) ? { url: address.slice(0, 2000) } : {}), ...(source.credit ? { credit: source.credit } : {}) };
       } catch (error) {
         failed.push({ source, message: error.message });
       }

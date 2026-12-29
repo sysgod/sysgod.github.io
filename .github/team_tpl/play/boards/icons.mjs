@@ -20,6 +20,11 @@ const ICONS = {
   crop: "M7 2v15h15M2 7h15v15",
   file: "M6 3h8l4 4v14H6zM14 3v4h4",
   video: "M3 6h18v12H3zM10 9v6l5-3z",
+  back10: "M5 7.500a9 9 0 1 1-1.700 7M5 3v4.500h4.500M9.500 10v6M13 11.500a1.500 1.500 0 0 1 3 0v3a1.500 1.500 0 0 1-3 0z",
+  forward10: "M19 7.500a9 9 0 1 0 1.700 7M19 3v4.500h-4.500M9 10v6M12.500 11.500a1.500 1.500 0 0 1 3 0v3a1.500 1.500 0 0 1-3 0z",
+  sound: "M4 9.500h4L13 5v14l-5-4.500H4zM16 9q2 3 0 6M18.500 6.500q4 5.500 0 11",
+  notes: "M4 4h16v16H4zM14 4v16M7 8h4M7 12h4M7 16h4",
+  planner: "M4 4h16v16H4zM9.300 4v16M14.700 4v16M4 9h16M6 12h1.500M11 12h2M16.500 12h1.500M11 15h2",
   mic: "M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3M6 11a6 6 0 0 0 12 0M12 17v4M9 21h6",
   link: "M10 14a4 4 0 0 0 6 .5l3-3a4 4 0 0 0-5.700-5.700L12 7M14 10a4 4 0 0 0-6-.5l-3 3a4 4 0 0 0 5.700 5.700L12 17",
   template: "M4 4h7v7H4zM13 4h7v4h-7zM13 10h7v10h-7zM4 13h7v7H4z",
@@ -111,7 +116,19 @@ const ICONS = {
   board: "M3 5h18v14H3zM7 9h4v4H7zM14 9h3M14 13h3",
 };
 
+// Icons of the blocks. A name that is taken stops the page at once: two blocks with one name would swap each other's pictures.
+export function addIcons(icons) {
+  for (const [name, path] of Object.entries(icons)) {
+    if (Object.hasOwn(ICONS, name)) {
+      throw new Error(`there is already an icon "${name}"`);
+    }
+    ICONS[name] = path;
+  }
+}
+
 const SPACE = "http://www.w3.org/2000/svg";
+
+export const hasIcon = name => Object.hasOwn(ICONS, name || "");
 
 export function icon(name, size = 20) {
   const picture = document.createElementNS(SPACE, "svg");

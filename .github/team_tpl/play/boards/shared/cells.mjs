@@ -35,7 +35,7 @@ export function newKey(prefix, count = 1) {
 // missing in it still has its words, so it stands at the end and nothing anybody wrote is lost.
 export function linesOf(object, field) {
   const ordered = object[field] || [];
-  const isTable = object.type === "table";
+  const isTable = ["table", "chart"].includes(object.type);
   const known = new Set(ordered);
   const missed = new Set();
   for (const [key, names] of cellsOf(object)) {
@@ -51,7 +51,7 @@ export function linesOf(object, field) {
 // The fields that take a thing off the widget.
 export function withoutKeys(object, keys) {
   const gone = new Set(keys);
-  const isGone = field => /^(cell|paint)\./.test(field) && (gone.has(field.split(".")[1]) || gone.has(field.split(".")[2]));
+  const isGone = field => /^(cell|paint|style)\./.test(field) && (gone.has(field.split(".")[1]) || gone.has(field.split(".")[2]));
   return Object.fromEntries(Object.keys(object).filter(isGone).map(field => [field, null]));
 }
 

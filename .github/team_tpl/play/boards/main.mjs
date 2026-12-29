@@ -1,9 +1,11 @@
 // Studio Boards page: which screen is open, and what to say when there is no way in. Spec Tools/Boards/Docs/Specs/BD-01.
-import { call, hasService, loadConfig, newKey, readToken, setGuest } from "./api.mjs";
+import { hasService, loadConfig, readToken, setGuest } from "./api.mjs";
 import { BoardList } from "./list.mjs";
 import { BoardScreen } from "./screen.mjs";
-import { closeMenu, element, field } from "./dom.mjs";
+import { closeMenu, element } from "./dom.mjs";
 import { icon } from "./icons.mjs";
+import { collect, isTaken } from "./blocks.mjs";
+import "./block_list.mjs";
 
 const root = document.getElementById("app");
 let current = null;
@@ -24,6 +26,9 @@ function showProblem({ status, message }) {
   current?.close();
   current = null;
   document.querySelectorAll(".layer").forEach(layer => layer.remove());
+  if (isTaken("problem", { status, message }, page)) {
+    return;
+  }
   if (status === 401) {
     showState("Нужно войти", "Ключ этого браузера не подошёл. Войдите в трекере ещё раз, доски откроются с тем же входом.", toTracker());
   } else if (status === 403) {
@@ -37,30 +42,6 @@ function showProblem({ status, message }) {
   } else {
     showState("Доска не открылась", message, again(), toList());
   }
-}
-
-// #/link/<key>: a person without a login. The key is in the part of the address that browsers never send to a server.
-function askGuestName(key) {
-  const name = element("input", { name: "guest", maxlength: 40, placeholder: "можно не заполнять", autocomplete: "name", autofocus: true });
-  const form = element("form", { class: "stack", onsubmit: async event => {
-    event.preventDefault();
-    const browser = localStorage.getItem("boards_guest") || newKey().slice(0, 12);
-    localStorage.setItem("boards_guest", browser);
-    localStorage.setItem("boards_guest_name", name.value.trim());
-    setGuest(`link_${key}.${browser}.${encodeURIComponent(name.value.trim()).replaceAll(".", "%2E")}`);
-    try {
-      const { board } = await call("link_open", {});
-      await openScreen(new BoardScreen(root, board, { onLost: showProblem, onTitle: title => {
-        document.title = title;
-      } }));
-    } catch (error) {
-      setGuest("");
-      showState("Ссылка не открывается", error.status === 401 ? "Её выключили или адрес неполный. Попросите новую у того, кто её прислал."
-        : error.message, again());
-    }
-  } }, field("Как вас зовут", name), element("button", { type: "submit", class: "primary" }, "Открыть доску"));
-  name.value = localStorage.getItem("boards_guest_name") || "";
-  showState("Доска студии", "Вам прислали ссылку на доску. Вход не нужен.", form);
 }
 
 async function openScreen(screen) {
@@ -78,6 +59,9 @@ async function openScreen(screen) {
   }
 }
 
+// What a block may do with the page of its own address.
+const page = { root, showState, showProblem, openScreen, toList, show };
+
 async function show() {
   current?.close();
   current = null;
@@ -89,13 +73,16 @@ async function show() {
     return;
   }
   setGuest("");
-  const [, linkKey] = location.hash.match(/^#\/link\/([0-9a-f]{48})$/) || [];
-  if (linkKey) {
-    askGuestName(linkKey);
-    return;
+  for (const { pattern, open } of collect("routes")) {
+    const match = location.hash.match(pattern);
+    if (match) {
+      await open(match, page);
+      return;
+    }
   }
   if (!readToken()) {
-    showState("Доски студии", "Здесь схемы, мудборды и разборы команды. Вход общий с трекером: войдите там один раз.", toTracker());
+    showState("Доски студии", "Здесь схемы, мудборды и разборы команды. Вход общий с трекером: войдите там один раз.", toTracker(),
+      ...collect("signInWays"));
     return;
   }
   const [, boardId, focus] = location.hash.match(/^#\/(b_[0-9a-f]{12})(?:\/(o_[0-9a-f]{12}))?$/) || [];
@@ -117,4 +104,5 @@ try {
 } catch (error) {
   // Without config.json there is no address; show() says so and offers to try again.
 }
+collect("startPage", page);
 await show();

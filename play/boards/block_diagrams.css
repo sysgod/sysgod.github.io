@@ -1,0 +1,64 @@
+/* Block "diagrams" (spec BD-03 §21) */
+.shapehead { display: flex; gap: 6px; align-items: center; position: sticky; top: 0; z-index: 1; background: var(--surface-1); padding-bottom: 6px; }
+.shapehead input { flex: 1; min-width: 0; min-height: 40px; }
+.shapelist { max-width: 360px; }
+.ownface { width: 28px; height: 28px; object-fit: contain; }
+[data-theme="dark"] .ownface { filter: invert(0.85); }
+.kitbox { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: grid; gap: 8px; }
+.kitbox header { display: flex; align-items: center; gap: 8px; }
+.kitbox header .muted { flex: 1; }
+
+/* The field of a text with coloured words: the letters are drawn under a clear textarea, so both must be laid out the same way. */
+.schemepanel { display: grid; gap: 10px; grid-template-rows: auto minmax(200px, 46vh) auto; align-content: start; }
+.scriptbar { display: flex; align-items: center; gap: 4px; }
+.scriptsaid { flex: 1; margin: 0; font-size: 14px; }
+.scriptbox { overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-0); min-height: 0; }
+.scriptbox:focus-within { border-color: var(--accent); }
+.scriptbox[hidden] { display: none; }
+.scriptsheet { position: relative; min-width: 100%; width: max-content; min-height: 100%; }
+.is-wrapped .scriptsheet { width: 100%; }
+.scriptlook, .scriptarea { font: 14px/22px ui-monospace, Consolas, monospace; letter-spacing: 0; tab-size: 2; white-space: pre; }
+.scriptlook { padding: 8px 0; color: var(--text); }
+.scriptrow { position: relative; padding: 0 12px 0 44px; min-height: 22px; }
+.scriptrow::before { content: attr(data-number); position: absolute; left: 0; width: 34px; text-align: right; color: var(--soft); }
+.scriptrow.is-lit { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.scriptrow.is-bad { background: color-mix(in srgb, #e03131 20%, transparent); }
+.scriptarea { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 8px 12px 8px 44px; border: 0; border-radius: 0; outline: 0;
+  resize: none; overflow: hidden; background: transparent; color: transparent; caret-color: var(--text); }
+.is-wrapped .scriptlook, .is-wrapped .scriptarea { white-space: pre-wrap; overflow-wrap: anywhere; }
+.script_note { color: var(--soft); }
+.script_line { color: #c2410c; }
+.script_word { color: #1d6fd1; font-weight: 600; }
+.script_label { color: #1f8a4c; }
+[data-theme="dark"] .script_line { color: #ffa94d; }
+[data-theme="dark"] .script_word { color: #74b6ff; }
+[data-theme="dark"] .script_label { color: #69db7c; }
+.themerow { display: flex; flex-wrap: wrap; gap: 6px; }
+.themepick { display: flex; align-items: center; gap: 6px; min-height: 36px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--surface-1); color: var(--text); cursor: pointer; }
+.themepick[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.themeface { width: 20px; height: 14px; border: 2px solid; border-radius: 4px; }
+.schemepanel .segments { display: flex; gap: 4px; }
+
+.factrow { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) auto; gap: 6px; align-items: center; margin-bottom: 6px; }
+.factrow input { min-width: 0; min-height: 40px; }
+.tip { white-space: pre-line; }
+.rows > li.costrow { display: grid; grid-template-columns: 72px minmax(0, 1fr) auto; gap: 4px 8px; align-items: end; padding-bottom: 8px; }
+.costrow > .row { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 0 8px; justify-content: flex-start; width: 100%; text-align: left; }
+.costrow label { display: grid; gap: 2px; font-size: 13px; color: var(--soft); }
+.costrow input { min-width: 0; width: 100%; min-height: 36px; }
+.costsum { padding-bottom: 8px; }
+.costtotal { font-size: 26px; font-weight: 700; margin: 0; }
+.costtotal .muted { font-size: 14px; font-weight: 400; }
+
+@media (max-width: 700px) {
+  .themepick, .costrow input, .factrow input { min-height: 44px; }
+  .scriptlook, .scriptarea { font-size: 16px; line-height: 24px; }
+  .scriptrow { min-height: 24px; }
+  .schemepanel { grid-template-rows: auto minmax(180px, 34vh) auto; }
+}
+
+.template[data-scheme-template] img { display: block; width: 100%; height: 92px; margin-bottom: 6px; border-radius: 6px; background: #fff; object-fit: contain; }
+@media (max-width: 700px) {
+  .templates:has([data-scheme-template]) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

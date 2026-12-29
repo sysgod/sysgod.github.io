@@ -1,0 +1,107 @@
+/* Block "talk": comments, the feed, stories, what changed without me (spec BD-03 §19). */
+.talkchoice { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.talkchoice .segments { flex: 1 1 auto; }
+.talkchoice .segments button { padding: 0 9px; font-size: 13px; }
+.talkchoice select { min-height: 36px; max-width: 150px; }
+.thread { border-left: 4px solid var(--thread, var(--line)); }
+.thread.is-unread { background: var(--accent-soft); }
+.thread.is-resolved { opacity: .75; background: var(--surface-2); }
+.threadmarks { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.threadmarks .grow { flex: 1; }
+.threadmarks .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.talkchip { display: inline-block; padding: 1px 9px; border-radius: 999px; background: var(--chip, var(--surface-2)); font-size: 12px; line-height: 20px; }
+.talkchip[data-label] { color: #1f2329; }
+.talkchip.is-new { background: var(--critical); color: #fff; }
+:root[data-theme=dark] .talkchip.is-new { color: #17181b; }
+.message .who { gap: 2px; }
+.message .who b { margin-right: 6px; }
+.message .who .tool { margin-left: 0; }
+.message .who .muted { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
+.called { color: var(--accent); }
+.composer textarea { width: 100%; resize: vertical; min-height: 76px; }
+.composerbar { display: flex; align-items: center; gap: 4px; width: 100%; }
+.talkpictures { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; margin-top: 6px; }
+.talkpicture { position: relative; }
+.talkpicture .tool { position: absolute; right: -8px; top: -8px; background: var(--surface-1); border-radius: 50%; box-shadow: var(--shadow); }
+.talkpictures img { width: 92px; height: 92px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); display: block;
+  background: var(--surface-2); font-size: 12px; }
+.talkpicturebutton { border: 0; padding: 0; background: none; }
+.talkreactions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.talkreactions [aria-pressed=true] { border-color: var(--accent); background: var(--accent-soft); }
+.talksound { width: 100%; }
+.voicebar { display: flex; align-items: center; gap: 8px; width: 100%; font-variant-numeric: tabular-nums; }
+.voicebar audio { min-width: 0; height: 40px; }
+.draftrow { width: 100%; text-align: left; border-style: dashed; background: transparent; }
+.typinghint { z-index: 40; max-width: min(320px, calc(100vw - 16px)); }
+.typinghint .is-on { background: var(--hover); }
+.row.is-mine { box-shadow: inset 3px 0 0 var(--accent); padding-left: 10px; }
+
+.talkcards { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.talkcard { position: absolute; left: 0; top: 0; width: 270px; max-height: 320px; overflow-y: auto; pointer-events: auto; border-radius: 10px;
+  background: var(--surface-1); box-shadow: var(--shadow); }
+.talkcard .thread { border-radius: 10px; }
+.draftpin { position: absolute; left: 0; top: 0; width: 34px; height: 34px; border-radius: 50% 50% 50% 0; border: 2px dashed var(--accent);
+  background: var(--surface-1); color: var(--accent); font-weight: 700; pointer-events: auto; padding: 0; }
+
+.feedbar { align-items: center; }
+.feedbar select, .notice .actions select { width: auto; flex: 0 1 auto; }
+.noticeface { display: flex; flex-direction: column; gap: 2px; color: inherit; text-decoration: none; overflow-wrap: anywhere; min-height: 44px;
+  justify-content: center; }
+a.noticeface:hover b { color: var(--accent); }
+.notice .composer { margin-top: 6px; }
+.wishrow { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.wishrow > .grow { flex: 1 1 220px; }
+.wishrow .check { min-height: 36px; }
+
+.catchbar { width: min(680px, calc(100% - 24px)); padding: 6px; }
+.catchwords { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.catchbar select { width: auto; flex: none; max-width: 190px; }
+.catchwords b, .catchabout { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trackbar.is-playing { flex-direction: column; align-items: stretch; padding: 6px 8px; gap: 2px; width: min(640px, calc(100% - 24px)); }
+.trackline { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.trackbar .trackline b { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trackline select { width: auto; flex: none; min-height: 40px; padding: 0 24px 0 8px; }
+.trackrange { position: relative; flex: 1; min-width: 60px; padding-top: 14px; }
+.trackrange input[type=range] { width: 100%; }
+.trackmarks { position: absolute; left: 8px; right: 8px; top: 0; bottom: 0; pointer-events: none; }
+.trackmark { position: absolute; top: -2px; transform: translateX(-50%); font-size: 14px; line-height: 18px; }
+.trackcut { position: absolute; top: calc(50% + 1px); height: 12px; background: #e0313166; border-radius: 3px; }
+.tracktime { white-space: nowrap; font-size: 13px; }
+.trackbar.is-paused .recorddot { animation: none; opacity: .4; }
+.trackscissors { display: flex; flex-direction: column; gap: 6px; padding: 6px 4px 10px; border-bottom: 1px solid var(--line); }
+.cutchip { display: inline-flex; align-items: center; gap: 2px; padding-right: 2px; }
+.quickemoji { display: flex; gap: 2px; }
+.storyfloat { position: absolute; right: 60px; bottom: 90%; font-size: 30px; pointer-events: none; animation: storyfloat 1.8s ease-out forwards; }
+@keyframes storyfloat { to { transform: translateY(-90px); opacity: 0; } }
+.storyframe { position: absolute; z-index: 6; box-shadow: var(--shadow); background: #000; overflow: hidden; }
+.storyframe .storyvideo { width: 100%; height: 100%; display: block; }
+.storyframe .tool { position: absolute; right: 6px; bottom: 6px; background: #000a; color: #fff; }
+.storyframe.is-camera { left: 84px; bottom: 16px; width: 168px; height: 168px; border-radius: 50%; }
+.storyframe.is-camera .storyvideo { object-fit: cover; }
+.storyframe.is-camera .tool { right: calc(50% - 20px); }
+.storyframe.is-camera.is-large { width: min(420px, 60vw); height: min(420px, 60vw); border-radius: 20px; }
+.storyframe.is-screen { left: 50%; top: 74px; transform: translateX(-50%); width: min(900px, calc(100% - 180px)); height: calc(100% - 210px);
+  border-radius: 12px; }
+.storyframe.is-screen .storyvideo { object-fit: contain; }
+.storyframe.is-screen.is-large { width: calc(100% - 24px); }
+.is-showing .trackbar { bottom: 78px; }
+.is-showing .storyframe.is-camera { left: 16px; bottom: 170px; }
+.storyrows li { gap: 10px; }
+.recordpage { max-width: 520px; margin: 0 auto; padding: 24px 16px; display: flex; flex-direction: column; gap: 14px; }
+.recordpage .storyframe { position: static; transform: none; width: 100%; height: 220px; border-radius: 12px; }
+@media (max-width: 700px) {
+  .toast button { min-height: 44px; }
+  .storyframe.is-camera { left: 12px; bottom: auto; top: 74px; width: 120px; height: 120px; }
+  .storyframe.is-screen { width: calc(100% - 24px); height: 46%; }
+  .trackbar.is-playing { bottom: 78px; }
+  .trackline { gap: 2px; }
+  .trackline select { min-height: 44px; }
+  .talkchoice .segments button, .talkchoice select, .wishrow .check { min-height: 44px; }
+  .talkcard { width: 210px; max-height: 200px; }
+  .catchbar { flex-wrap: wrap; bottom: auto; top: 66px; }
+  .catchwords { order: -1; flex-basis: 100%; padding: 4px 8px 0; }
+  .catchbar select { flex: 1; min-height: 44px; }
+}
+/* A steady height: the window stands in the middle, so a list that grows would move the buttons above it from under a finger. */
+.noticelist { height: min(560px, 60vh); overflow: auto; align-content: start; }
+.noticelist > * { flex: none; }

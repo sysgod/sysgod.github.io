@@ -1,6 +1,8 @@
 // Table and lanes: places of rows and columns, drawing, edits, rows of text in and out (Excel, CSV, Markdown).
 import { cellField, cellsOf, linesOf, newKey, paintField, paintOf, withoutKeys } from "./cells.mjs";
-import { fillColor, lettersOn } from "./colors.mjs";
+import { cellStyle, mergesOf, mergesWithout } from "./cell_looks.mjs";
+import { fillColor, lettersOn, strongColor } from "./colors.mjs";
+import { bulleted } from "./parts.mjs";
 import { roundedBox } from "./shapes.mjs";
 import { clampLines, LINE_HEIGHT, measureText, wrapText } from "./text.mjs";
 
@@ -10,12 +12,25 @@ const ROW = 40;
 const COLUMN = 160;
 const LANE_TITLE = 44;
 const LANE = 160;
-export const TABLE_LIMITS = { rows: 300, columns: 40 };
+const TALLEST_WORDS = 220;   // words that stand upright ask for this height at most, then they wrap
+const HARD_TEXT = 8;
+export const TABLE_LIMITS = { rows: 500, columns: 50 };
 
 const rowOf = (object, row) => cellsOf(object).get(row) || {};
 
+// Words of a cell in the width they have. Upright words go along the height, their lines stand side by side.
+function wrapCell(cell, width, height, isFixed) {
+  const natural = isFixed ? 0 : Math.min(TALLEST_WORDS, measureText(cell.shown, cell.size, cell.bold) + MARGIN * 2 + 2);
+  const along = cell.style.turn ? Math.max(height, natural) : width;
+  return wrapText(cell.shown, Math.max(HARD_TEXT, along - MARGIN * 2), cell.size, cell.bold).lines;
+}
+
+const roomFor = cell => (cell.style.turn
+  ? Math.max(0, ...cell.lines.map(line => measureText(line, cell.size, cell.bold))) + MARGIN * 2 + 2
+  : Math.max(1, cell.lines.length) * cell.size * LINE_HEIGHT + MARGIN * 2);
+
 export function layoutTable(object) {
-  const { columnWidths = [], rowHeights = [] } = object;
+  const { columnWidths = [], rowHeights = [], fixedSize = false } = object;
   const [rows, columns] = [linesOf(object, "rows"), linesOf(object, "columns")];
   const spots = [];
   let left = object.x;
@@ -24,26 +39,73 @@ export function layoutTable(object) {
     left += width;
     return { key, x: left - width, width };
   });
+  const { spans, covered } = mergesOf(object, rows, columns);
+  const cells = rows.map((key, index) => places.map((place, column) => {
+    const isHeader = !!object.header && index === 0;
+    const style = cellStyle(object, key, place.key);
+    const text = String(rowOf(object, key)[place.key] ?? "");
+    const span = spans.get(`${key}.${place.key}`) || { rows: 1, columns: 1 };
+    const cell = { ...place, style, text, span, isHeader, isCovered: covered.has(`${key}.${place.key}`),
+      shown: bulleted(text, style.bullets), size: style.textSize || TEXT, bold: style.bold ?? isHeader,
+      width: places.slice(column, column + span.columns).reduce((sum, entry) => sum + entry.width, 0) };
+    cell.lines = cell.isCovered ? [] : wrapCell(cell, cell.width, (rowHeights[index] || ROW) * span.rows, fixedSize);
+    return cell;
+  }));
+  const heights = cells.map((row, index) => (fixedSize ? rowHeights[index] || ROW : Math.round(Math.max(rowHeights[index] || ROW,
+    ...row.filter(cell => !cell.isCovered && cell.span.rows === 1).map(roomFor)))));
+  // A merged cell with many words makes its last row taller.
+  const tall = (index, count) => heights.slice(index, index + count).reduce((sum, height) => sum + height, 0);
+  if (!fixedSize && spans.size) {
+    cells.forEach((row, index) => row.filter(cell => cell.span.rows > 1).forEach(cell => {
+      heights[index + cell.span.rows - 1] += Math.max(0, Math.round(roomFor(cell) - tall(index, cell.span.rows)));
+    }));
+  }
   let top = object.y;
   const lines = rows.map((key, index) => {
-    const isHeader = object.header && index === 0;
-    const texts = places.map(place => {
-      const text = String(rowOf(object, key)[place.key] ?? "");
-      return { ...place, text, lines: wrapText(text, place.width - MARGIN * 2, TEXT, isHeader).lines };
-    });
-    const tallest = Math.max(1, ...texts.map(cell => cell.lines.length)) * TEXT * LINE_HEIGHT + MARGIN * 2;
-    const height = Math.round(Math.max(rowHeights[index] || ROW, tallest));
-    for (const cell of texts) {
+    for (const cell of cells[index].filter(entry => !entry.isCovered)) {
+      const { style, isHeader, size, bold, span } = cell;
       const isNumber = !isHeader && /^[+-]?[\d\s]+([.,]\d+)?\s*[%$€₽]?$/.test(cell.text);
+      const height = tall(index, span.rows);
+      const room = Math.max(1, Math.floor((style.turn ? cell.width - MARGIN : height - MARGIN * 1.4) / (size * LINE_HEIGHT)));
       spots.push({ kind: "cell", key, name: cell.key, field: cellField(key, cell.key), x: cell.x, y: top, width: cell.width, height,
-        text: cell.text, lines: cell.lines, size: TEXT, bold: isHeader, align: isNumber ? "right" : "left", isHeader,
+        text: cell.text, lines: fixedSize || style.turn ? clampLines(cell.lines, room) : cell.lines, size, bold, style, isHeader,
+        isMerged: span.rows * span.columns > 1, align: style.align || (isNumber ? "right" : "left"), valign: style.valign || "top",
         color: paintOf(object, key, cell.key) || paintOf(object, key) || paintOf(object, cell.key) });
     }
-    top += height;
-    return { key, y: top - height, height };
+    top += heights[index];
+    return { key, y: top - heights[index], height: heights[index] };
   });
   return { width: Math.max(30, left - object.x), height: Math.max(20, top - object.y), spots, columns: places, rows: lines };
 }
+
+// The words of a cell. Upright ones are laid as usual in a turned box and turned around its corner.
+function cellWords(spot, theme, fill) {
+  const { style, size, bold } = spot;
+  const isTurned = !!style.turn;
+  const step = size * LINE_HEIGHT;
+  const [along, across] = isTurned ? [spot.height, spot.width] : [spot.width, spot.height];
+  const free = across - spot.lines.length * step;
+  const start = { top: MARGIN, middle: free / 2, bottom: free - MARGIN }[isTurned && !style.valign ? "middle" : spot.valign];
+  const at = { left: MARGIN, center: along / 2, right: along - MARGIN }[spot.align];
+  const place = isTurned ? { x: 0, y: 0 } : spot;
+  const words = { lines: spot.lines.map((text, index) => ({ text, x: place.x + at, y: place.y + start + step * (index + 0.78) })), size,
+    bold,
+    color: style.highlight ? lettersOn(fillColor(style.highlight)) : style.textColor ? strongColor(style.textColor, theme)
+      : spot.color ? lettersOn(fill) : style.href ? theme.accent : theme.ink,
+    anchor: { left: "start", center: "middle", right: "end" }[spot.align], italic: style.italic, underline: style.underline || !!style.href,
+    strike: style.strike, font: style.font };
+  const share = { left: 0, center: 0.5, right: 1 }[spot.align];
+  const marks = style.highlight ? [{ fill: fillColor(style.highlight), path: words.lines.filter(line => line.text.trim()).map(line => {
+    const width = measureText(line.text, size, bold) + 6;
+    return roundedBox(line.x - width * share - 3 * (1 - share * 2), line.y - size * 0.92, width, step, 3);
+  }).join("") }].filter(mark => mark.path) : [];
+  const turn = style.turn === "up" ? [-90, spot.x, spot.y + spot.height] : [90, spot.x + spot.width, spot.y];
+  return [...marks, words].map(part => (isTurned ? { ...part, turn } : part));
+}
+
+const edgesOf = (spots, right, bottom) => spots.map(spot => [
+  spot.x + spot.width < right - 0.5 ? `M${spot.x + spot.width} ${spot.y}v${spot.height}` : "",
+  spot.y + spot.height < bottom - 0.5 ? `M${spot.x} ${spot.y + spot.height}h${spot.width}` : ""].join("")).filter(Boolean);
 
 export function drawTable(object, { theme }, layout) {
   const { x, y } = object;
@@ -55,16 +117,19 @@ export function drawTable(object, { theme }, layout) {
       parts.push({ path: `M${spot.x} ${spot.y}h${spot.width}v${spot.height}h${-spot.width}z`, fill, opacity: spot.color ? 1 : 0.55 });
     }
     if (spot.text) {
-      const at = { left: spot.x + MARGIN, right: spot.x + spot.width - MARGIN }[spot.align];
-      parts.push({ lines: spot.lines.map((text, index) => ({ text, x: at, y: spot.y + MARGIN + TEXT * LINE_HEIGHT * (index + 0.78) })),
-        size: TEXT, bold: spot.bold, color: spot.color ? lettersOn(fill) : theme.ink, anchor: spot.align === "left" ? "start" : "end" });
+      parts.push(...cellWords(spot, theme, fill));
     }
   }
-  const inner = [...columns.slice(1).map(column => `M${column.x} ${y}v${height}`), ...rows.slice(1).map(row => `M${x} ${row.y}h${width}`)];
-  if (inner.length) {
-    parts.push({ path: inner.join(""), stroke: theme.sheetLine, strokeWidth: 1 });
+  const edge = object.strokeColor ? strongColor(object.strokeColor, theme) : theme.sheetLine;
+  if (object.stroke === "none") {
+    return parts;
   }
-  parts.push({ path: roundedBox(x, y, width, height, 6), stroke: theme.sheetLine, strokeWidth: 1.5 });
+  const inner = spots.some(spot => spot.isMerged) ? edgesOf(spots, x + width, y + height)
+    : [...columns.slice(1).map(column => `M${column.x} ${y}v${height}`), ...rows.slice(1).map(row => `M${x} ${row.y}h${width}`)];
+  if (inner.length) {
+    parts.push({ path: inner.join(""), stroke: edge, strokeWidth: 1 });
+  }
+  parts.push({ path: roundedBox(x, y, width, height, 6), stroke: edge, strokeWidth: 1.5 });
   return parts;
 }
 
@@ -86,6 +151,12 @@ export function tableFromRows(given, { header = true } = {}) {
       set[cellField(rows[rowIndex], columns[index])] = value;
     }
   }));
+  return set;
+}
+
+// The same rows as numbers of a chart: no sizes, a chart draws them its own way.
+export function chartNumbers(given, options) {
+  const { rowHeights: _heights, columnWidths: _widths, ...set } = tableFromRows(given, options);
   return set;
 }
 
@@ -111,7 +182,7 @@ export function removeLine(object, kind, key) {
   if (index < 0 || keys.length < 2) {
     return {};
   }
-  return { ...withoutKeys(object, [key]), [line.keys]: without(keys, index),
+  return { ...withoutKeys(object, [key]), ...mergesWithout(object, keys, key), [line.keys]: without(keys, index),
     [line.sizes]: without(sizesOf(object, line), index) };
 }
 
@@ -129,6 +200,14 @@ export function resizeLine(object, kind, key, size) {
   const smallest = kind === "row" ? 24 : 40;
   return { [line.sizes]: sizesOf(object, line)
     .map((value, index) => (linesOf(object, line.keys)[index] === key ? Math.round(Math.max(smallest, Math.min(1200, size))) : value)) };
+}
+
+// All lines as wide as this one (size) or each the same share of what they take together (no size).
+export function evenLines(object, kind, size = 0) {
+  const line = LINES[kind];
+  const sizes = sizesOf(object, line);
+  const each = Math.round(size || sizes.reduce((sum, value) => sum + value, 0) / sizes.length);
+  return { [line.sizes]: sizes.map(() => each) };
 }
 
 export const paintCell = (key, name, color) => ({ [paintField(key, name)]: color || null });

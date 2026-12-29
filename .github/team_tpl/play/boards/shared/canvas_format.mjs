@@ -1,6 +1,6 @@
 // JSON Canvas 1.0 (https://jsoncanvas.org/spec/1.0/) in and out. What the format lacks travels in `studio` of a node or an edge; things
 // that have no node at all (pen, comments, widgets, connectors with a free end) are in the top-level `studio.objects`.
-import { applySet, byLayer, cleanFields, DEFAULTS, isObjectId, newObjectId, PALETTE, SERVER_FIELDS } from "./objects.mjs";
+import { applySet, byLayer, cleanFields, DEFAULTS, isObjectId, isThing, newObjectId, PALETTE, SERVER_FIELDS } from "./objects.mjs";
 import { boundsOf, holds } from "./geometry.mjs";
 
 const NODE_TYPE = { sticky: "text", text: "text", shape: "text", picture: "file", wiki: "file", link: "link", card: "link",
@@ -11,6 +11,7 @@ const PICTURE_ENDING = /\.(png|jpe?g|webp|gif)$/i;
 const COORDINATES = ["x", "y", "width", "height"];
 const EDGE_FIELDS = ["id", "fromId", "toId", "fromSide", "toSide", "fromEnd", "toEnd", "text"];
 const REFERENCES = ["frame", "group", "thread", "target", "source"];
+const WORDS = ["text", "body", "fromId", "toId"];
 
 const hexOf = color => (PALETTE[color] ? PALETTE[color].fill : color);
 
@@ -72,7 +73,7 @@ function toEdge(object) {
 
 export function toJsonCanvas(objects, board = {}) {
   const layered = [...objects].sort(byLayer)
-    .map((object, index) => (["comment", "reply"].includes(object.type) ? object : { ...object, z: index + 1 }));
+    .map((object, index) => (!isThing(object) ? object : { ...object, z: index + 1 }));
   const nodeIds = new Set(layered.filter(object => NODE_TYPE[object.type]).map(object => object.id));
   const isEdge = object => object.type === "connector" && nodeIds.has(object.fromId) && nodeIds.has(object.toId);
   return {
@@ -162,10 +163,25 @@ export function fromJsonCanvas(document, { freshIds = false } = {}) {
     return { ...object, ...ends, id: idFor(object.id) };
   }) : [];
   loose.forEach(object => present.add(object.id));
+  // Any field that names an object of this file names its copy: a tail of a callout, a record of a talk, a thing in a document.
+  // Only our own numbers are looked for: a foreign node may be called "left" or "text", and these are words of our fields too.
+  const renamed = value => {
+    if (typeof value === "string") {
+      return isObjectId(value) ? newIds.get(value) || value : value;
+    }
+    if (Array.isArray(value)) {
+      return value.map(renamed);
+    }
+    return value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, renamed(inner)])) : value;
+  };
   const frames = nodes.filter(object => object.type === "frame");
   return [...standard, ...loose].map(({ id, ...fields }) => {
-    for (const field of REFERENCES.filter(name => fields[name])) {
-      fields[field] = idFor(fields[field]);
+    for (const [field, value] of Object.entries(fields)) {
+      if (value && REFERENCES.includes(field)) {
+        fields[field] = present.has(value) ? value : idFor(value);
+      } else if (value && !WORDS.includes(field)) {
+        fields[field] = renamed(value);
+      }
     }
     if (fields.frame && !present.has(fields.frame)) {
       delete fields.frame;

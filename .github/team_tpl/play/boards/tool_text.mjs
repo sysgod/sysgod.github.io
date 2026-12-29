@@ -1,19 +1,36 @@
 // Typing on an object: a textarea lies exactly over the words, the canvas shows the rest. In a widget it lies over one part of it.
-import { isWidget } from "./shared/objects.mjs";
+import { isWidget, TRAITS } from "./shared/objects.mjs";
 import { centerOf, pointAlong, routeConnector } from "./shared/geometry.mjs";
 import { textHeight } from "./shared/draw.mjs";
 import { FONT_FAMILY, FONT_STACKS, LINE_HEIGHT, measureText } from "./shared/text.mjs";
+import { stackOf } from "./shared/fonts.mjs";
+import { looksOf } from "./shared/word_looks.mjs";
+import { createRichArea } from "./rich_editor.mjs";
+import { askLink, typeBar } from "./type_bar.mjs";
+import { blockWidget } from "./blocks.mjs";
 
-export const EDITABLE = ["sticky", "text", "shape", "frame", "connector", "link", "media", "embed", "chart"];
-const WRITTEN = ["doc", "code"];
+export const EDITABLE = TRAITS.editable;
+const WRITTEN = ["code"];
+const RICH = ["sticky", "shape", "text"];   // here a part of the words may look different
 const LONGEST = { body: 100000, cell: 2000 };
 const NODE_FIELD = 290;
 const ONE_LINE = ["column", "row", "lane", "bar", "label"];
+
+// The words go to the board without the spaces around them, their looks move along.
+function looksAround(letters) {
+  const words = letters.map(letter => letter.text.trim());
+  const first = words.findIndex(Boolean);
+  const last = words.length - [...words].reverse().findIndex(Boolean);
+  return first < 0 ? null : looksOf(letters.slice(first, last));
+}
 
 export const withTyping = Base => class extends Base {
   edit(id, { isNew = false, firstLetter = "" } = {}) {
     const object = this.store.objects.get(id);
     if (!object || !this.store.canEdit || object.locked) {
+      return;
+    }
+    if (blockWidget(object.type)?.edit?.(this, object)) {
       return;
     }
     if (WRITTEN.includes(object.type)) {
@@ -46,23 +63,34 @@ export const withTyping = Base => class extends Base {
   openEditor(object, { value, spot = null, isNew = false, isKept = false, firstLetter = "", longest = 5000 }) {
     this.commitText();
     const { id } = object;
-    const area = document.createElement("textarea");
-    area.id = "editor";
-    area.maxLength = longest;
-    area.value = firstLetter || value;
+    const isRich = !spot && RICH.includes(object.type);
+    const hint = text => this.emit("hint", { text });
+    const area = isRich ? createRichArea({ value: firstLetter || value, looks: firstLetter ? "" : object.looks, longest,
+      theme: () => this.view.theme, onLink: target => askLink(target, hint) }) : document.createElement("textarea");
     area.setAttribute("aria-label", "Текст");
+    if (!isRich) {
+      area.id = "editor";
+      area.maxLength = longest;
+      area.value = firstLetter || value;
+    }
     this.editing = { id, area, isNew, isKept, spot, before: value };
     this.view.hiddenId = spot ? "" : id;
     this.stage.append(area);
+    if (isRich) {
+      area.begin();
+      this.editing.bar = typeBar({ area, theme: () => this.view.theme, hint, host: this.stage.parentElement });
+      area.addEventListener("pastewords", event => this.pasteLong?.(event, area));
+    }
     area.addEventListener("input", () => this.placeEditor());
-    area.addEventListener("blur", () => this.commitText());
+    // While a window of the bar is open (an address of a link) the words wait for it.
+    area.addEventListener("blur", () => area.isHeld || this.commitText());
     area.addEventListener("keydown", event => {
       event.stopPropagation();
       if (spot && this.typeKey(event, spot, isNew)) {
         event.preventDefault();
         return;
       }
-      const isOneLine = !spot && ["frame", "connector", "link", "media", "embed", "chart"].includes(object.type);
+      const isOneLine = !spot && TRAITS.oneLine.includes(object.type);
       if (event.key === "Escape" || (event.key === "Enter" && (isOneLine || event.ctrlKey || event.metaKey))) {
         event.preventDefault();
         this.commitText();
@@ -80,7 +108,7 @@ export const withTyping = Base => class extends Base {
     this.emit("selection");
   }
 
-  // Keys that finish one part and go on to the next. In a document and in code Enter and Tab are letters.
+  // Keys that finish one part and go on to the next. In code Enter and Tab are letters.
   typeKey(event, spot, isNew) {
     const { key, shiftKey, ctrlKey, metaKey } = event;
     if (spot.kind === "body") {
@@ -122,8 +150,12 @@ export const withTyping = Base => class extends Base {
     if (!this.editing) {
       return;
     }
-    const { id, area, spot } = this.editing;
+    const { id, area, spot, part } = this.editing;
     const object = this.store.objects.get(id);
+    if (part) {
+      part.place();
+      return;
+    }
     if (spot) {
       this.placeOverSpot(object, area, spot);
       return;
@@ -157,10 +189,13 @@ export const withTyping = Base => class extends Base {
         live.height = textHeight(live);
         box = live;
       }
-      const drawing = this.view.partsFor({ ...live, text: text || "Ж" }).find(part => part.lines);
+      const drawing = this.view.partsFor({ ...live, text: text || "Ж", looks: area.looks?.() }).find(part => part.lines);
       if (drawing) {
-        ({ size, color, bold: isBold } = drawing);
-        align = { start: "left", middle: "center", end: "right" }[drawing.anchor];
+        const { anchor, ...whole } = drawing.whole || drawing;
+        ({ color } = whole);
+        isBold = whole.bold;
+        ({ size } = drawing);
+        align = { start: "left", middle: "center", end: "right" }[anchor];
         paddingTop = Math.max(0, drawing.lines[0].y - box.y - size * 1.02);
       }
     }
@@ -170,15 +205,16 @@ export const withTyping = Base => class extends Base {
     Object.assign(area.style, {
       left: `${left - stage.left}px`, top: `${top - stage.top}px`, width: `${box.width * zoom}px`, height: `${box.height * zoom}px`, color,
         textAlign: align,
-      font: `${isBold ? "600 " : ""}${size * zoom}px/${LINE_HEIGHT} ${FONT_FAMILY}`, padding: `${paddingTop * zoom}px ${inset}px 0`,
+      font: `${isBold ? "600 " : ""}${size * zoom}px/${LINE_HEIGHT} ${stackOf(object.font)}`, padding: `${paddingTop * zoom}px ${inset}px 0`,
     });
     area.style.transform = object.angle ? `rotate(${object.angle}deg)` : "";
     area.className = `on-${object.type}`;
+    this.editing.bar?.place();
   }
 
   // The field covers its part with its own ground, so the old words never shine through. It grows with what is typed.
   placeOverSpot(object, area, spot) {
-    const live = spot.kind === "body" ? { ...object, size: object.type === "code" ? 14 : 16, align: "left" } : this.spotOf(object, spot);
+    const live = spot.kind === "body" ? { ...object, size: object.textSize || 14, align: "left" } : this.spotOf(object, spot);
     if (!live) {
       // Somebody has removed this part while it was being typed in: the words go to the clipboard of the toast, not into nothing.
       this.loseEditor();
@@ -213,7 +249,11 @@ export const withTyping = Base => class extends Base {
     if (!this.editing) {
       return;
     }
-    const { id, area, isNew, isKept, spot, before } = this.editing;
+    const { id, area, isNew, isKept, spot, before, part } = this.editing;
+    if (part) {
+      this.closeEditor();
+      return;
+    }
     const text = spot?.kind === "body" ? area.value.replace(/\s+$/, "") : area.value.trim();
     const object = this.store.objects.get(id);
     this.closeEditor();
@@ -233,16 +273,22 @@ export const withTyping = Base => class extends Base {
       return;
     }
     const set = { text };
+    const looks = area.looks ? looksAround(area.letters()) : null;
+    if (looks !== (object.looks || null)) {
+      set.looks = looks;
+    }
     if (object.type === "text") {
-      set.height = textHeight({ ...object, text });
+      set.height = textHeight({ ...object, text, looks });
     }
     // The words of a new object belong to the same step as the object, so one Ctrl+Z takes both.
     this.store.edit([{ id, set }], { isUndoable: !isNew });
   }
 
   closeEditor() {
-    const { area } = this.editing;
+    const { area, part, bar } = this.editing;
     this.editing = null;
+    bar?.remove();
+    part?.close();
     this.view.hiddenId = "";
     area.remove();
     this.view.invalidate();

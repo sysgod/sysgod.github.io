@@ -1,9 +1,19 @@
 // What a hand does on the canvas: choose, drag, select by a box. Mouse, pen and touch come through pointer events.
 // Spec BD-01 §6: on touch one finger moves the canvas and drags a chosen object, two fingers zoom.
 // Other hands live beside: tool_handles, tool_create, tool_text, tool_actions, tool_keys.
-import { isSolid, isWidget } from "./shared/objects.mjs";
+import { isSolid, isWidget, TRAITS } from "./shared/objects.mjs";
 import { boundsOf, growBounds, touches, uniteBounds } from "./shared/geometry.mjs";
 import { carriedWith, frameAt, shiftChanges } from "./shared/layout.mjs";
+import { blockTool, blockWidget, isTaken } from "./blocks.mjs";
+import { preferences } from "./preferences.mjs";
+import { withFrames } from "./canvas_frames.mjs";
+import { withCanvas } from "./canvas_hands.mjs";
+import { withCanvasPens } from "./canvas_pens.mjs";
+import { withBundles } from "./canvas_bundles.mjs";
+import { withLeads } from "./board_links.mjs";
+import { withCommands } from "./board_commands.mjs";
+import { withMedia } from "./canvas_media.mjs";
+import { withThings } from "./canvas_things.mjs";
 import { withActions } from "./tool_actions.mjs";
 import { boxBetween, withCreation } from "./tool_create.mjs";
 import { HANDLE_REACH, withHandles } from "./tool_handles.mjs";
@@ -13,16 +23,20 @@ import { withLines } from "./tool_lines.mjs";
 import { withLook } from "./tool_look.mjs";
 import { withPens } from "./tool_pen.mjs";
 import { withTyping } from "./tool_text.mjs";
+import { withTouchHands } from "./touch_hands.mjs";
 import { withWidgets } from "./tool_widgets.mjs";
 
+// They lie on the board itself, never in a frame.
+const HOLDERS = ["frame", "deck", "prototype", "screen"];
 const DRAG_STARTS_AT = { mouse: 3, pen: 4, touch: 8 };
 const LONG_PRESS_MS = 450;
 const DOUBLE_TAP_MS = 350;
 const DOUBLE_TAP_REACH = 24;
+export const PRECISE_SHARE = 0.9;
 
-const Hands = withLayers(withPens(withLook(withKeys(withActions(withTyping(withCreation(withHandles(EventTarget))))))));
+const Hands = withTouchHands(withLayers(withPens(withLook(withKeys(withActions(withTyping(withCreation(withHandles(EventTarget)))))))));
 
-export class BoardTools extends withLines(withWidgets(Hands)) {
+export class BoardTools extends withThings(withCommands(withMedia(withLeads(withBundles(withCanvasPens(withFrames(withCanvas(withLines(withWidgets(Hands)))))))))) {
   constructor(view, store, stage) {
     super();
     this.view = view;
@@ -32,7 +46,7 @@ export class BoardTools extends withLines(withWidgets(Hands)) {
     this.options = {
       sticky: { color: "yellow" }, shape: { shape: "rounded", color: "white" }, connector: { style: "elbow" },
         pen: { color: "black", lineWidth: 4 },
-      marker: { color: "yellow", lineWidth: 18 }, smart: { color: "black", lineWidth: 3 }, frame: {},
+      marker: { color: "yellow", lineWidth: 18 }, smart: { color: "black", lineWidth: 3 }, frame: {}, eraser: { width: 0 },
     };
     this.pointers = new Map();
     this.action = null;
@@ -128,13 +142,14 @@ export class BoardTools extends withLines(withWidgets(Hands)) {
 
   setTool(tool, options = {}) {
     this.commitText();
-    if (!this.store.canEdit && !["select", "hand", "comment", "vote"].includes(tool)) {
+    if (!this.store.canEdit && !["select", "hand", "comment", "vote"].includes(tool) && !blockTool(tool)?.isForReaders) {
       return;
     }
     this.tool = tool;
     this.pendingStart = null;
     if (this.options[tool]) {
-      Object.assign(this.options[tool], options);
+      // Another shape comes with its own size, or with the usual one.
+      Object.assign(this.options[tool], options.shape ? { width: undefined, height: undefined } : {}, options);
     }
     if (tool !== "select") {
       this.select([]);
@@ -158,6 +173,10 @@ export class BoardTools extends withLines(withWidgets(Hands)) {
       this.commitText();
     }
     document.activeElement?.blur?.();
+    if (this.isPalm(event)) {
+      return;
+    }
+    this.takePen(event);
     this.view.canvas.setPointerCapture(event.pointerId);
     this.pointers.set(event.pointerId, [event.clientX, event.clientY]);
     clearTimeout(this.longPress);
@@ -171,10 +190,11 @@ export class BoardTools extends withLines(withWidgets(Hands)) {
     }
     const start = { x: event.clientX, y: event.clientY, world: this.view.toWorld(event.clientX, event.clientY), kind: event.pointerType
       || "mouse", event };
-    const isPan = event.button === 1 || event.button === 2 || this.isSpaceHeld || this.tool === "hand";
+    const isPan = event.button === 1 || event.button === 2 || this.isSpaceHeld || this.tool === "hand"
+      || this.isFingerForMoving(event);
     this.start = start;
     this.hasMoved = false;
-    this.action = isPan ? this.beginPan(start) : this.begin(start);
+    this.action = isPan ? this.beginPan(start) : this.zoomingTap(start) || this.begin(start);
     if (start.kind !== "mouse" && this.tool === "select") {
       this.longPress = setTimeout(() => this.pressLong(start), LONG_PRESS_MS);
     }
@@ -204,6 +224,7 @@ export class BoardTools extends withLines(withWidgets(Hands)) {
 
   up(event) {
     clearTimeout(this.longPress);
+    this.releasePen(event);
     this.isLatePressDue = event.pointerType === "touch";
     if (!this.pointers.delete(event.pointerId) || !this.action) {
       return;
@@ -230,8 +251,11 @@ export class BoardTools extends withLines(withWidgets(Hands)) {
     this.emit("selection");
   }
 
-  cancelAll() {
+  cancelAll(event) {
     clearTimeout(this.longPress);
+    if (event?.pointerType) {
+      this.releasePen(event);
+    }
     this.action?.cancel?.();
     this.action = null;
     this.pointers.clear();
@@ -243,14 +267,19 @@ export class BoardTools extends withLines(withWidgets(Hands)) {
 
   pressLong(start) {
     const object = this.view.objectAt(...start.world, { tolerance: HANDLE_REACH[start.kind] / 2 });
-    if (!object || this.hasMoved || object.type === "comment") {
+    if (this.hasMoved || object?.type === "comment") {
       return;
     }
-    this.action = null;
+    if (!object) {
+      this.action = this.boxAfterPress(start, false);
+      this.emit("hint", { text: "Ведите палец: рамка выберет несколько" });
+      return;
+    }
     this.isAdding = true;
     if (!this.selection.has(object.id)) {
       this.toggle(object.id);
     }
+    this.action = this.boxAfterPress(start, true);
     this.emit("selection");
   }
 
@@ -316,7 +345,9 @@ export class BoardTools extends withLines(withWidgets(Hands)) {
   // A mouse wheel zooms, two fingers on a touchpad move the canvas, a pinch on a touchpad (comes as Ctrl + wheel) zooms.
   wheel(event) {
     event.preventDefault();
-    const isWheel = event.deltaMode === 1 || (event.deltaX === 0 && Math.abs(event.deltaY) >= 80 && Number.isInteger(event.deltaY));
+    // The person may say what lies under the hand; "auto" tells it by the size of the step.
+    const isWheel = { mouse: true, trackpad: false }[preferences.get("pointing")]
+      ?? (event.deltaMode === 1 || (event.deltaX === 0 && Math.abs(event.deltaY) >= 80 && Number.isInteger(event.deltaY)));
     if (event.ctrlKey || event.metaKey || (isWheel && !event.shiftKey)) {
       const strength = isWheel ? Math.sign(event.deltaY) * 0.18 : Math.max(-40, Math.min(40, event.deltaY)) * 0.012;
       this.view.zoomAt(event.clientX, event.clientY, Math.exp(-strength));
@@ -344,6 +375,10 @@ export class BoardTools extends withLines(withWidgets(Hands)) {
     const { tool } = this;
     if (tool === "select") {
       return this.beginSelect(start);
+    }
+    const brought = blockTool(tool);
+    if (brought) {
+      return brought.begin(this, start);
     }
     if (tool === "pen" || tool === "marker") {
       return this.beginStroke(start);
@@ -408,7 +443,7 @@ export class BoardTools extends withLines(withWidgets(Hands)) {
     if (isDouble) {
       if (!object) {
         this.create("text", point.world);
-      } else if (["card", "wiki", "link", "picture", "media", "embed"].includes(object.type)) {
+      } else if (TRAITS.opened.includes(object.type)) {
         this.emit("openlink", { object });
       } else {
         this.select([object.id], { isAlone: true });
@@ -423,6 +458,9 @@ export class BoardTools extends withLines(withWidgets(Hands)) {
       return;
     }
     if (point.event.shiftKey || this.isAdding) {
+      if (this.stretchPart(object, point.world)) {
+        return;
+      }
       if (object) {
         this.toggle(object.id);
       }
@@ -431,18 +469,20 @@ export class BoardTools extends withLines(withWidgets(Hands)) {
     // One more press inside a chosen group chooses the thing itself.
     const isInGroup = object?.group && this.selection.has(object.id) && this.selection.size > 1;
     this.select(object ? [object.id] : [], { isAlone: isInGroup });
+    object && isTaken("pressThing", this.screen, object);
     if (object && isWidget(object) && this.selection.size === 1) {
       this.tapInside(object, point.world);
       this.showTip(object, point.world, point.x, point.y);
     }
   }
 
-  beginMarquee(start) {
-    const before = start.event.shiftKey ? [...this.selection] : [];
+  beginMarquee(start, { before = start.event.shiftKey ? [...this.selection] : [] } = {}) {
+    const share = preferences.get("isPrecise") ? PRECISE_SHARE : 0;
     return {
       move: ({ world }) => {
         this.marquee = boxBetween(...start.world, ...world);
-        this.select([...before, ...this.view.objectsIn(this.marquee).filter(object => object.type !== "comment").map(object => object.id)]);
+        const inside = this.view.objectsIn(this.marquee, { share }).filter(object => object.type !== "comment");
+        this.select([...before, ...inside.map(object => object.id)]);
       },
       click: point => this.tap(point, start),
     };
@@ -455,11 +495,13 @@ export class BoardTools extends withLines(withWidgets(Hands)) {
     let bounds = null;
     let others = null;
     let changes = [];
+    let steps = 0;
     const prepare = () => {
       if (!this.selection.has(object.id)) {
         this.select(start.event.shiftKey ? [...this.selection, object.id] : [object.id]);
       }
       if (isCopy) {
+        steps = this.store.undoSteps.length;
         this.duplicate({ shift: 0 });
       }
       base = new Map(this.store.objects);
@@ -487,9 +529,19 @@ export class BoardTools extends withLines(withWidgets(Hands)) {
         changes = shiftChanges(ids, shiftX, shiftY, base);
         this.store.preview(changes);
       },
-      finish: () => {
+      finish: ({ world, x, y }) => {
         this.store.dropPreview();
+        // Let go over a panel that shows things (the notes): the things themselves stay where they were.
+        if (!isCopy && isTaken("dropThings", this.screen, { x, y }, [...ids || []])) {
+          return;
+        }
+        // Let go over a widget that takes such things (a card on a table): they go into it and not onto the board under it.
+        const under = this.view.objectAt(...world, { accepts: other => !ids?.has(other.id) });
+        if (!isCopy && under && !under.locked && blockWidget(under.type)?.take?.(this, under, [...ids].map(id => base.get(id)), world)) {
+          return;
+        }
         this.saveMoved(changes, ids);
+        isCopy && this.store.joinSteps(steps);
       },
       cancel: () => ids && this.store.dropPreview(),
       click: point => this.tap(point, start),
@@ -505,10 +557,11 @@ export class BoardTools extends withLines(withWidgets(Hands)) {
   }
 
   membership(ids, objects) {
-    return ids.map(id => objects.get(id)).filter(object => object && isSolid(object) && object.type !== "frame").flatMap(object => {
+    const things = ids.map(id => objects.get(id)).filter(object => object && isSolid(object) && !HOLDERS.includes(object.type));
+    return this.nested(ids, objects).concat(things.flatMap(object => {
       const frame = frameAt(boundsOf(object), objects, { type: object.type });
       const wanted = frame ? frame.id : null;
-      return wanted === (object.frame ?? null) ? [] : [{ id: object.id, set: { frame: wanted } }];
-    });
+      return wanted === (object.frame ?? null) || frame?.isStub ? [] : [{ id: object.id, set: { frame: wanted } }];
+    }));
   }
 }

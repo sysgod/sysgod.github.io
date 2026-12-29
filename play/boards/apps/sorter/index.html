@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Счёт и разбор</title>
+<style>
+  :root { color-scheme: light dark; font: 15px/1.45 system-ui, sans-serif; }
+  body { margin: 0; padding: 4px 2px; display: grid; gap: 14px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  button, .note { min-height: 44px; padding: 0 14px; border-radius: 10px; border: 1px solid #8886; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+  button.main { background: #1f6fc9; border-color: #1f6fc9; color: #fff; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .note { display: grid; place-items: center; background: #ffe066; color: #1f2329; border: 0; cursor: grab; user-select: none; }
+  .note:nth-child(2) { background: #96e6a1; }
+  .note:nth-child(3) { background: #a5d8ff; }
+  ul { margin: 0; padding-left: 20px; }
+  p { margin: 0; }
+</style>
+<section><h2>Стикеры на доске</h2><ul id="counts"></ul></section>
+<div class="row"><button class="main" id="card">Поставить карточку с итогом</button></div>
+<section><h2>Перетащите на доску</h2><div class="row" id="notes"><span class="note">Хорошо</span><span class="note">Идея</span><span class="note">Вопрос</span></div></section>
+<section><h2>Общий разбор</h2><p id="session">Позовите остальных: они увидят то же, что вы.</p>
+<div class="row"><button id="start">Позвать всех</button><button id="next">Следующий стикер</button><button id="end">Закончить</button></div></section>
+<p id="kept"></p>
+<script src="../sdk.js"></script>
+<script src="app.js"></script>
+</html>

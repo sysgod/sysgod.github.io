@@ -24,7 +24,8 @@ export function cropChange(object, [left, top, wide, high]) {
     y: Math.round(newY - height / 2) };
 }
 
-export function openCrop(object, address, save) {
+// hold(content, { onClose }) -> close: where it all stands. Without it a window is opened; crop_here.mjs puts it over the picture.
+export function openCrop(object, address, save, hold = (content, options) => openDialog("Обрезать", content, { wide: true, ...options })) {
   let box = [...(object.crop || [0, 0, 1, 1])];
   let ratio = 0;
   const picture = element("img", { src: address, alt: "", draggable: "false" });
@@ -100,7 +101,7 @@ export function openCrop(object, address, save) {
       setRatio(value);
       [...segments.children].forEach(button => button.setAttribute("aria-pressed", String(button === event.currentTarget)));
     } }, label)));
-  const close = openDialog("Обрезать", [element("div", { class: "cropholder" }, stage), segments, element("div", { class: "actions" },
+  const close = hold([element("div", { class: "cropholder" }, stage), segments, element("div", { class: "actions" },
     element("button", { type: "button", class: "primary", "data-action": "crop-done", onclick: () => {
       save(cropChange(object, box));
       close();
@@ -108,5 +109,5 @@ export function openCrop(object, address, save) {
     object.crop ? element("button", { type: "button", class: "ghost", "data-action": "crop-whole", onclick: () => {
       save(cropChange(object, [0, 0, 1, 1]));
       close();
-    } }, "Вернуть целиком") : null)], { wide: true, onClose: () => URL.revokeObjectURL(address) });
+    } }, "Вернуть целиком") : null)], { onClose: () => URL.revokeObjectURL(address) });
 }

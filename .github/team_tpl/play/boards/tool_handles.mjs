@@ -1,13 +1,15 @@
 // Handles of the chosen things: resize, connectors, ends of a line; and what is painted over the board (selection, guides, drafts).
-import { createObject, DEFAULTS, isSolid, topLayer } from "./shared/objects.mjs";
+import { createObject, DEFAULTS, isSolid, topLayer, TRAITS } from "./shared/objects.mjs";
 import { boundsOf, growBounds, routeConnector, turnPoint, uniteBounds } from "./shared/geometry.mjs";
 import { strongColor, textHeight } from "./shared/draw.mjs";
+import { pressedPath } from "./shared/pen_shape.mjs";
 import { TURNED } from "./tool_layers.mjs";
+import { collect } from "./blocks.mjs";
 
 export const HANDLE_REACH = { mouse: 10, pen: 14, touch: 22 };
 const DOT_DISTANCE = 22;
 const SMALLEST_SIDE = 20;
-const KEEPS_SHAPE = ["sticky", "picture"];
+const KEEPS_SHAPE = TRAITS.keepsShape;
 const CORNERS = [["left", "top"], ["right", "top"], ["right", "bottom"], ["left", "bottom"]];
 const rounded = bounds => Object.fromEntries(Object.entries(bounds).map(([name, value]) => [name, Math.round(value)]));
 
@@ -60,6 +62,7 @@ export const withHandles = Base => class extends Base {
         list.push({ ...placed(left - distance, bottom + distance), isTurn: true, cursor: "grab",
           begin: start => this.beginTurn(start, solid[0]) });
       }
+      list.push(...collect("handles", this, solid[0]));
     }
     return list;
   }
@@ -84,7 +87,9 @@ export const withHandles = Base => class extends Base {
       move: ({ world, event }) => {
         const directionX = horizontal === "left" ? -1 : 1;
         const directionY = vertical === "top" ? -1 : 1;
-        const [pullX, pullY] = [world[0] - start.world[0], world[1] - start.world[1]];
+        // Alt: the middle stays, both sides go.
+        const share = event.altKey ? 2 : 1;
+        const [pullX, pullY] = [(world[0] - start.world[0]) * share, (world[1] - start.world[1]) * share];
         const [alongX, alongY] = [pullX * Math.cos(angle) + pullY * Math.sin(angle), pullY * Math.cos(angle) - pullX * Math.sin(angle)];
         let width = Math.max(SMALLEST_SIDE, bounds.width + alongX * directionX);
         let height = Math.max(SMALLEST_SIDE, bounds.height + alongY * directionY);
@@ -100,6 +105,9 @@ export const withHandles = Base => class extends Base {
           const [halfX, halfY] = [(width - bounds.width) / 2 * directionX, (height - bounds.height) / 2 * directionY];
           x = bounds.x + bounds.width / 2 + halfX * Math.cos(angle) - halfY * Math.sin(angle) - width / 2;
           y = bounds.y + bounds.height / 2 + halfX * Math.sin(angle) + halfY * Math.cos(angle) - height / 2;
+        }
+        if (event.altKey) {
+          [x, y] = [bounds.x + (bounds.width - width) / 2, bounds.y + (bounds.height - height) / 2];
         }
         const scaleX = width / bounds.width;
         const scaleY = height / bounds.height;
@@ -253,7 +261,11 @@ export const withHandles = Base => class extends Base {
     if (this.stroke) {
       const { points, color, tool, lineWidth } = this.stroke;
       context.globalAlpha = tool === "marker" ? 0.4 : 1;
-      this.drawPath(context, points, strongColor(color, theme), lineWidth);
+      if (points[0].length > 2) {
+        this.drawPressed(context, points, strongColor(color, theme), lineWidth);
+      } else {
+        this.drawPath(context, points, strongColor(color, theme), lineWidth);
+      }
       context.globalAlpha = 1;
     }
     if (!this.action || !this.hasMoved) {
@@ -329,6 +341,14 @@ export const withHandles = Base => class extends Base {
     context.closePath();
     context.fillStyle = theme.accent;
     context.fill();
+  }
+
+  // The stroke under a pressed pen, as wide at every place as it will stay.
+  drawPressed(context, points, color, width) {
+    const { camera } = this.view;
+    const onScreen = points.map(point => [(point[0] - camera.x) * camera.zoom, (point[1] - camera.y) * camera.zoom]);
+    context.fillStyle = color;
+    context.fill(new Path2D(pressedPath(onScreen, points.map(point => point[2]), width)));
   }
 
   drawPath(context, points, color, width) {

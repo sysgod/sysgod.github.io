@@ -1,11 +1,24 @@
 // The canvas: camera, painting, pictures, hit tests, minimap. Chosen by test/renderer_bench.mjs (spec BD-01 §4 «Рисование»).
-import { BOARD_RULES, byLayer, isHidden, isSolid } from "./shared/objects.mjs";
+import { BOARD_RULES, isSolid } from "./shared/objects.mjs";
 import { boundsOf, centerOf, growBounds, hits, holdsPoint, touches, uniteBounds } from "./shared/geometry.mjs";
+import { isInDeck } from "./shared/deck_slides.mjs";
+import { isLayerLocked } from "./shared/board_layers.mjs";
+import { pictureIn } from "./shared/names.mjs";
+import { settingsOf } from "./shared/board_settings.mjs";
+import { leavingOf } from "./shared/frames.mjs";
 import { FRAME_TITLE_SIZE, fillColor, partsOf, THEMES } from "./shared/draw.mjs";
+import { LIGHT_LETTERS, lettersOn } from "./shared/colors.mjs";
 import { boundsForDrawing } from "./shared/svg.mjs";
 import { FONT_FAMILY, wrapClamped } from "./shared/text.mjs";
+import { dependsOn } from "./shared/widgets.mjs";
+import { isFoldedAway } from "./shared/widget_mind.mjs";
 import { readPicture } from "./api.mjs";
 import { paintParts, SMALLEST_LETTERS } from "./paint.mjs";
+import { preferences, reducedMotion } from "./preferences.mjs";
+import { Scene } from "./scene.mjs";
+import { sparing } from "./sparing.mjs";
+import { Tiles } from "./tiles.mjs";
+import { readMovie } from "./gif.mjs";
 
 // Every new scale makes the browser cut all letters again, and a pinch has a new scale in each frame. While the scale changes, letters too
 // small to read are left out, and each late frame leaves out larger ones; when the scale stands still, all of them are back.
@@ -20,7 +33,9 @@ const MOVE_MS = 250;
 const GLIDE = 0.22;
 const PIN_PIXELS = 34;
 const LARGEST_EXPORT = 8000;
+const MANY_ON_MINIMAP = 4000;
 const LARGEST_RATIO = 2;
+const NO_NAME_COLOR = "#868e96";
 const PERSON_COLORS = ["#e8590c", "#2f9e44", "#7048e8", "#d6336c", "#0c8599", "#1c7ed6", "#e03131"];
 
 export const personColor = name => PERSON_COLORS[[...String(name)].reduce((sum, letter) => sum + letter.charCodeAt(0),
@@ -41,6 +56,27 @@ function turned(context, object, paint) {
   context.restore();
 }
 
+const NOWHERE = Object.freeze({ x: 1e12, y: 1e12, width: 0, height: 0 });
+
+// The parts are counted when they are painted for the first time: of a large board most things are never seen near.
+class Drawing {
+  constructor(view, object, about) {
+    Object.assign(this, about);
+    this.view = view;
+    this.object = object;
+  }
+
+  // Whether the words are already laid out into lines: that is the dear part of painting a thing for the first time.
+  get isReady() {
+    return !!this.known;
+  }
+
+  get parts() {
+    this.known ??= this.view.partsFor(this.object);
+    return this.known;
+  }
+}
+
 export class BoardView {
   constructor(canvas, store) {
     this.canvas = canvas;
@@ -51,6 +87,7 @@ export class BoardView {
     this.factsVersion = 0;
     this.drawn = new WeakMap();
     this.pictures = new Map();
+    this.playing = new Map();
     this.cursors = new Map();
     this.overlays = [];
     this.selection = new Set();
@@ -61,17 +98,22 @@ export class BoardView {
     this.zoomedAt = -Infinity;
     this.drawnAt = 0;
     this.smallest = SMALLEST_LETTERS;
-    this.reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-    const darkness = matchMedia("(prefers-color-scheme: dark)");
-    this.theme = darkness.matches ? THEMES.dark : THEMES.light;
+    this.reducedMotion = reducedMotion;
     this.stop = new AbortController();
-    darkness.addEventListener("change", () => {
-      this.theme = darkness.matches ? THEMES.dark : THEMES.light;
+    this.scene = new Scene(this);
+    this.tiles = new Tiles(this);
+    this.takeLook();
+    preferences.addEventListener("change", () => {
+      this.takeLook();
       this.drawn = new WeakMap();
       this.invalidate();
     }, { signal: this.stop.signal });
-    store.addEventListener("objects", () => {
-      this.sorted = null;
+    store.addEventListener("objects", ({ detail }) => {
+      this.scene.changed(detail?.ids);
+      if (this.groundColor !== settingsOf(store.objects).color) {
+        this.takeLook();
+        this.drawn = new WeakMap();
+      }
       this.invalidate();
     });
     store.addEventListener("people", () => this.placeCursors());
@@ -94,7 +136,21 @@ export class BoardView {
   close() {
     this.stop.abort();
     this.observer.disconnect();
-    this.pictures.forEach(entry => entry.image && entry.image.close());
+    clearTimeout(this.movieTimer);
+    this.pictures.forEach(entry => {
+      entry.image?.close();
+      entry.movie?.close();
+    });
+  }
+
+  // What the person chose for all boards: theme, signs on colours, cursors of the others.
+  takeLook() {
+    // Letters on the board itself follow its own colour, whatever theme the person has chosen.
+    this.groundColor = settingsOf(this.store.objects).color;
+    const isDark = this.groundColor ? lettersOn(fillColor(this.groundColor)) === LIGHT_LETTERS : preferences.isDark;
+    this.theme = isDark ? THEMES.dark : THEMES.light;
+    this.marksColors = preferences.get("marksColors");
+    this.showsCursors = preferences.get("showsCursors");
   }
 
   invalidate() {
@@ -103,7 +159,7 @@ export class BoardView {
 
   resize() {
     const box = this.canvas.getBoundingClientRect();
-    this.ratio = Math.min(LARGEST_RATIO, devicePixelRatio || 1);
+    this.ratio = sparing.isOn ? 1 : Math.min(LARGEST_RATIO, devicePixelRatio || 1);
     this.width = box.width;
     this.height = box.height;
     this.left = box.left;
@@ -128,7 +184,9 @@ export class BoardView {
     return { x: this.camera.x, y: this.camera.y, width: this.width / this.camera.zoom, height: this.height / this.camera.zoom };
   }
 
-  moveCamera(camera) {
+  // holdCamera(camera) -> camera: a group of a meeting that stays in its own frame (meeting_groups.mjs).
+  moveCamera(wanted) {
+    const camera = this.holdCamera ? this.holdCamera(wanted) : wanted;
     cancelAnimationFrame(this.flight);
     if (camera.zoom !== this.camera.zoom) {
       this.zoomedAt = performance.now();
@@ -157,7 +215,8 @@ export class BoardView {
     this.zoomAt(this.left + this.width / 2, this.top + this.height / 2, factor);
   }
 
-  flyTo(target) {
+  flyTo(wanted) {
+    const target = this.holdCamera ? this.holdCamera(wanted) : wanted;
     if (this.reducedMotion.matches) {
       this.moveCamera(target);
       return;
@@ -197,7 +256,7 @@ export class BoardView {
   }
 
   contentBounds() {
-    return uniteBounds([...this.store.objects.values()].map(object => boundsForDrawing(object, this.store.objects)).filter(Boolean));
+    return this.scene.bounds();
   }
 
   fitAll({ isInstant = false } = {}) {
@@ -212,10 +271,30 @@ export class BoardView {
 
   // ---------------------------------------------------------------- objects
 
+  // One format alone (scheme_focus.mjs); "" shows the whole board again.
+  showOnly(id) {
+    this.onlyId = id;
+    this.sorted = null;
+    this.invalidate();
+  }
+
+  isHere(object) {
+    this.scene.layers();
+    return !this.scene.only || this.scene.only.has(object.id);
+  }
+
+  // Everything that is shown, in the order of painting (scene.mjs). Another rule who is shown is told by `view.sorted = null`.
   layers() {
-    this.sorted = this.sorted || [...this.store.objects.values()]
-      .filter(object => object.type !== "reply" && (this.showsHidden || !isHidden(object, this.store.objects))).sort(byLayer);
-    return this.sorted;
+    return this.scene.layers();
+  }
+
+  get sorted() {
+    return this.scene.list;
+  }
+
+  set sorted(_) {
+    this.scene.forget();
+    this.tiles.staleAll();
   }
 
   // What to paint for an object. An object never changes in place, so the object itself is the key; a connector also looks at its two ends.
@@ -223,24 +302,25 @@ export class BoardView {
     const { objects } = this.store;
     const from = object.fromId && objects.get(object.fromId);
     const to = object.toId && objects.get(object.toId);
-    const source = object.source && objects.get(object.source);
+    const source = dependsOn(object, objects);
     const known = this.drawn.get(object);
     const isCard = object.type === "card" || object.type === "wiki";
     // A line with bridges looks at all other lines, so it is counted anew whenever the board changes.
-    const board = object.jumps ? this.sorted : null;
+    const board = object.jumps ? this.scene.revision : null;
     if (known && known.from === from && known.to === to && known.source === source && known.board === board
       && (!isCard || known.factsVersion === this.factsVersion)) {
       return known;
     }
-    const parts = this.partsFor(object);
-    const drawing = { from, to, source, board, factsVersion: this.factsVersion, parts, bounds: boundsForDrawing(object, objects) };
+    const drawing = new Drawing(this, object, { from, to, source, board, factsVersion: this.factsVersion,
+      bounds: boundsForDrawing(object, objects) });
     this.drawn.set(object, drawing);
     return drawing;
   }
 
   // The same without memory: for an object that is being typed on right now.
   partsFor(object, theme = this.theme) {
-    return partsOf(object, { objects: this.store.objects, theme, facts: this.facts, today: localDay(), hidesAuthors: this.hidesAuthors });
+    return partsOf(object, { objects: this.store.objects, theme, facts: this.facts, today: localDay(), hidesAuthors: this.hidesAuthors,
+      marksColors: this.marksColors });
   }
 
   // A comment pin keeps its size on the screen; its tail stays on the place it was put on.
@@ -250,35 +330,81 @@ export class BoardView {
   }
 
   isPinShown(pin) {
-    return pin.type === "comment" && (!pin.resolved || this.showsResolved || this.selection.has(pin.id));
+    const about = pin.part && this.store.objects.get(pin.target);
+    // A talk about a row of data stands in the window of the row, not on the board.
+    return pin.type === "comment" && !this.hidesTalk && pin.part !== "record"
+      && (!pin.resolved || this.showsResolved || this.selection.has(pin.id))
+      && !(about?.type === "mindmap" && isFoldedAway(about, pin.part));
   }
 
   pictureOf(id) {
     const known = this.pictures.get(id);
     if (known) {
-      return known.image;
+      return known.movie && this.isPlaying(id) ? this.movingImage(known.movie) : known.image;
     }
-    const entry = { image: null };
+    // Pictures the page paints itself, "synced:…", are put there by whoever paints them.
+    if (id.includes(":")) {
+      return null;
+    }
+    const entry = { image: null, movie: null };
     this.pictures.set(id, entry);
-    readPicture(id).then(createImageBitmap).then(image => {
-      entry.image = image;
+    readPicture(id).then(async blob => {
+      entry.image = await createImageBitmap(blob);
       this.invalidate();
+      entry.movie = await readMovie(blob).catch(() => null);
+      if (entry.movie) {
+        this.invalidate();
+        this.onMovie?.();
+      }
     }).catch(() => setTimeout(() => this.pictures.delete(id), 15000));
     return null;
+  }
+
+  // ---------------------------------------------------------------- moving pictures
+
+  isMovie(id) {
+    return !!this.pictures.get(id)?.movie;
+  }
+
+  // The button on the picture is stronger than the setting for all pictures.
+  isPlaying(id) {
+    return this.playing.get(id) ?? (preferences.get("playsGifs") && !this.reducedMotion.matches);
+  }
+
+  playMovie(id, isOn) {
+    this.playing.set(id, isOn);
+    this.invalidate();
+  }
+
+  // The next frame of the picture asks for the next drawing, so a board without moving pictures on the screen stays asleep.
+  movingImage(movie) {
+    const now = performance.now();
+    const { image, next } = movie.frameAt(now);
+    if (!this.movieTimer || now + next < this.movieDue) {
+      clearTimeout(this.movieTimer);
+      this.movieDue = now + next;
+      this.movieTimer = setTimeout(() => {
+        this.movieTimer = 0;
+        this.invalidate();
+      }, next);
+    }
+    return image;
   }
 
   // The topmost object at a point of the board. A frame is taken by its title or edge: its inside is free for panning and selecting.
   objectAt(x, y, { tolerance = 6, accepts = () => true } = {}) {
     const reach = tolerance / this.camera.zoom;
-    const layers = this.layers();
-    for (let i = layers.length - 1; i >= 0; i--) {
-      if (this.isPinShown(layers[i]) && accepts(layers[i]) && holdsPoint(growBounds(this.pinBounds(layers[i]), reach / 2), x, y)) {
-        return layers[i];
-      }
+    // The name of a frame keeps its size on the screen, so far from the board it stands high above the frame.
+    const around = growBounds({ x, y, width: 0, height: 0 }, Math.max(reach + 12, 34 / Math.min(1, this.camera.zoom) + reach));
+    const layers = this.scene.inArea(around);
+    const pin = [...this.scene.pins].filter(object => this.isPinShown(object) && accepts(object)
+      && holdsPoint(growBounds(this.pinBounds(object), reach / 2), x, y)).sort(this.scene.order).at(-1);
+    if (pin) {
+      return pin;
     }
     for (let i = layers.length - 1; i >= 0; i--) {
       const object = layers[i];
-      if (object.type === "comment") {
+      if (object.type === "comment" || isLayerLocked(object, this.store.objects)) {
         continue;
       }
       const drawing = this.drawingOf(object);
@@ -294,6 +420,10 @@ export class BoardView {
   }
 
   isOnFrame(frame, x, y, reach) {
+    // A slide is a card: it is taken anywhere, the deck writes its name.
+    if (isInDeck(frame, this.store.objects)) {
+      return holdsPoint(boundsOf(frame), x, y);
+    }
     const title = { x: frame.x, y: frame.y - 34 / Math.min(1, this.camera.zoom), width: frame.width,
       height: 34 / Math.min(1, this.camera.zoom) };
     const outer = holdsPoint(growBounds(boundsOf(frame), reach), x, y);
@@ -301,10 +431,18 @@ export class BoardView {
     return holdsPoint(title, x, y) || (outer && !inner);
   }
 
-  objectsIn(area) {
-    return this.layers().filter(object => {
+  // Pins lie outside of the net of cells: their size does not follow the scale.
+  withPins(objects) {
+    return objects === this.scene.list ? objects : [...objects, ...this.scene.pins];
+  }
+
+  // share: 0 = everything the box touches, 0.9 = only what it covers almost whole ("Точный выбор").
+  objectsIn(area, { share = 0 } = {}) {
+    return this.withPins(this.scene.inArea(area)).filter(object => {
       const { bounds } = this.drawingOf(object);
-      return bounds && touches(bounds, area) && (object.type !== "frame" || holdsPoint(area, object.x, object.y));
+      return bounds && touches(bounds, area) && !isLayerLocked(object, this.store.objects)
+        && (!share || coveredShare(bounds, area) >= share)
+        && (object.type !== "frame" || holdsPoint(area, object.x, object.y));
     });
   }
 
@@ -314,41 +452,31 @@ export class BoardView {
     const { context, camera, ratio, theme } = this;
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
     context.globalAlpha = 1;
-    context.fillStyle = theme.board;
+    context.fillStyle = this.ground;
     context.fillRect(0, 0, this.width, this.height);
     this.drawGrid();
     const area = this.visibleArea;
     const { zoom } = camera;
     const transform = () => context.setTransform(zoom * ratio, 0, 0, zoom * ratio, -camera.x * zoom * ratio, -camera.y * zoom * ratio);
-    transform();
     this.smallest = this.smallestLetters();
     const paint = { zoom, pictures: id => this.pictureOf(id), smallest: this.smallest };
-    const titles = [];
-    const pins = [];
-    for (const object of this.layers()) {
-      if (object.type === "comment") {
-        pins.push(object);
-        continue;
-      }
-      const { bounds, parts } = this.drawingOf(object);
-      if (!bounds || !touches(bounds, area)) {
-        continue;
-      }
-      if (object.type === "frame") {
-        titles.push(object);
-      }
-      if (object.type !== "frame" && object.type !== "connector" && object.type !== "pen"
-        && Math.max(object.width, object.height) * zoom < PLAIN_BELOW) {
-        this.drawPlain(object);
-      } else {
-        const isTyped = object.id === this.hiddenId;
-        const shown = isTyped ? parts.filter(part => part.path && object.type !== "connector") : parts;
-        const alpha = (object.opacity ?? 1) * (object.hidden ? 0.35 : 1);
-        turned(context, object, () => paintParts(context, shown, { ...paint, alpha }));
+    this.paintNow = paint;
+    if (this.tiles.isWanted(area)) {
+      this.tiles.draw(area);
+      transform();
+    } else {
+      transform();
+      for (const object of this.scene.inArea(area)) {
+        if (object.type !== "comment" && touches(this.drawingOf(object).bounds || NOWHERE, area)) {
+          this.paintObject(context, object, paint);
+        }
       }
     }
+    const titles = [...this.scene.frames].filter(frame => touches(this.drawingOf(frame).bounds, area)
+      && !isInDeck(frame, this.store.objects));
+    const pins = [...this.scene.pins].filter(pin => touches(growBounds(this.pinBounds(pin), PIN_PIXELS / zoom), area));
     context.setLineDash([]);
-    pins.filter(pin => this.isPinShown(pin)).forEach(pin => this.drawPin(pin, paint));
+    pins.filter(pin => this.isPinShown(pin)).sort(this.scene.order).forEach(pin => this.drawPin(pin, paint));
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
     titles.forEach(frame => this.drawTitle(frame));
     this.overlays.forEach(overlay => overlay(context, this));
@@ -356,9 +484,34 @@ export class BoardView {
     this.onDraw && this.onDraw();
   }
 
+  // So small on the screen that a box says the same.
+  isPlain({ type, width, height }, zoom) {
+    return type !== "frame" && type !== "connector" && type !== "pen" && Math.max(width, height) * zoom < PLAIN_BELOW;
+  }
+
+  // One thing on a sheet whose units are those of the board: here and on a tile (tiles.mjs).
+  paintObject(context, object, paint) {
+    if (this.isPlain(object, paint.zoom)) {
+      this.drawPlain(object, context);
+      return;
+    }
+    const { parts } = this.drawingOf(object);
+    const isTyped = object.id === this.hiddenId;
+    const shown = isTyped ? parts.filter(part => part.path && object.type !== "connector") : parts;
+    const alpha = (object.opacity ?? 1) * (object.hidden ? 0.35 : 1) * (this.fades?.(object) ? 0.15 : 1);
+    turned(context, object, () => paintParts(context, shown, { ...paint, alpha }));
+  }
+
+  // The colour of this board, the same for everybody; without one the theme says it.
+  get ground() {
+    const { color } = settingsOf(this.store.objects);
+    return color ? fillColor(color) : this.theme.board;
+  }
+
   smallestLetters() {
     const now = performance.now();
-    const isLate = now - this.drawnAt > LATE_FRAME_MS;
+    this.frameMs = now - this.drawnAt;   // page_health.mjs
+    const isLate = this.frameMs > LATE_FRAME_MS;
     this.drawnAt = now;
     if (!this.isZooming) {
       return SMALLEST_LETTERS;
@@ -375,8 +528,8 @@ export class BoardView {
     paintParts(context, this.drawingOf(pin).parts, { ...paint, zoom: 1, smallest: SMALLEST_LETTERS });
   }
 
-  drawPlain(object) {
-    const { context, theme } = this;
+  drawPlain(object, context = this.context) {
+    const { theme } = this;
     if (object.type === "text") {
       context.globalAlpha = 0.25;
       context.fillStyle = theme.ink;
@@ -443,25 +596,31 @@ export class BoardView {
   }
 
   drawCursors() {
+    if (!this.showsCursors) {
+      return;
+    }
     const { context, camera } = this;
     let isMoving = false;
     this.cursors.forEach(cursor => {
       if (!Number.isFinite(cursor.toX)) {
         return;
       }
-      const glide = this.reducedMotion.matches || !Number.isFinite(cursor.x) ? 1 : GLIDE;
+      const glide = sparing.isOn || this.reducedMotion.matches || !Number.isFinite(cursor.x) ? 1 : GLIDE;
       cursor.x = (cursor.x ?? cursor.toX) + (cursor.toX - (cursor.x ?? cursor.toX)) * glide;
       cursor.y = (cursor.y ?? cursor.toY) + (cursor.toY - (cursor.y ?? cursor.toY)) * glide;
       isMoving = isMoving || Math.hypot(cursor.toX - cursor.x, cursor.toY - cursor.y) * camera.zoom > 0.5;
       const x = (cursor.x - camera.x) * camera.zoom;
       const y = (cursor.y - camera.y) * camera.zoom;
-      const color = personColor(cursor.name);
+      const color = this.hidesNames ? NO_NAME_COLOR : personColor(cursor.name);
       context.fillStyle = color;
       context.strokeStyle = "#ffffff";
       context.lineWidth = 1.5;
       const arrow = new Path2D(`M${x} ${y}l5 15l3.4-6.2l6.8-1.6z`);
       context.fill(arrow);
       context.stroke(arrow);
+      if (this.hidesNames) {
+        return;
+      }
       context.font = `600 12px ${FONT_FAMILY}`;
       context.textAlign = "left";
       const width = context.measureText(cursor.name).width + 12;
@@ -488,29 +647,40 @@ export class BoardView {
     const all = growBounds(content ? uniteBounds([content, view]) : view, 20);
     const scale = Math.min(width / all.width, height / all.height);
     const place = { scale, x: all.x - (width / scale - all.width) / 2, y: all.y - (height / scale - all.height) / 2 };
-    for (const object of this.layers()) {
-      if (isSolid(object)) {
-        context.fillStyle = object.type === "frame" ? this.theme.sheetLine : fillColor(object.color || "gray");
-        context.globalAlpha = object.type === "frame" ? 0.5 : 1;
-        context.fillRect((object.x - place.x) * scale, (object.y - place.y) * scale, Math.max(1.5, object.width * scale),
-          Math.max(1.5, object.height * scale));
-      }
+    const { rough } = this.tiles;
+    if (rough && this.layers().length > MANY_ON_MINIMAP) {
+      const { area } = rough;
+      context.drawImage(rough.canvas, (area.x - place.x) * scale, (area.y - place.y) * scale, area.width * scale, area.height * scale);
+    } else {
+      this.drawBoxes(context, place);
     }
-    context.globalAlpha = 1;
     context.strokeStyle = this.theme.accent;
     context.lineWidth = 2 * (canvas.width / canvas.clientWidth || 1);
     context.strokeRect((view.x - place.x) * scale, (view.y - place.y) * scale, view.width * scale, view.height * scale);
     return place;
   }
 
+  drawBoxes(context, { x, y, scale }) {
+    for (const object of this.layers()) {
+      if (isSolid(object)) {
+        context.fillStyle = object.type === "frame" ? this.theme.sheetLine : fillColor(object.color || "gray");
+        context.globalAlpha = object.type === "frame" ? 0.5 : 1;
+        context.fillRect((object.x - x) * scale, (object.y - y) * scale, Math.max(1.5, object.width * scale),
+          Math.max(1.5, object.height * scale));
+      }
+    }
+    context.globalAlpha = 1;
+  }
+
   // side: the longest side of the picture in pixels. isClear: without the colour of the board behind. isLight: for paper, always light.
-  async toPicture(area, { type = "image/png", side = 0, isClear = false, ids = null, isLight = false } = {}) {
+  // opened: closed frames a person has let out; the others are not on the picture (closed_ticks.mjs).
+  async toPicture(area, { type = "image/png", side = 0, isClear = false, ids = null, isLight = false, opened = [] } = {}) {
     const theme = isLight ? THEMES.light : this.theme;
-    const objects = this.layers().filter(object => object.type !== "comment" && (!ids || ids.has(object.id))
+    const { objects: left } = leavingOf(this.store.objects, opened);
+    const objects = this.layers().filter(object => object.type !== "comment" && left.has(object.id) && (!ids || ids.has(object.id))
       && touches(this.drawingOf(object).bounds || { x: 1e9, y: 1e9, width: 0, height: 0 }, area));
-    await Promise.all(objects.filter(object => object.file && ["picture", "link", "embed"].includes(object.type)
-      && !(this.pictures.get(object.file) || {}).image)
-      .map(async object => this.pictures.set(object.file, { image: await createImageBitmap(await readPicture(object.file)) })));
+    await Promise.all(objects.map(pictureIn).filter(file => file && !(this.pictures.get(file) || {}).image)
+      .map(async file => this.pictures.set(file, { image: await createImageBitmap(await readPicture(file)) })));
     const longest = Math.max(area.width, area.height);
     const scale = side ? Math.min(side, LARGEST_EXPORT) / longest : Math.min(2, LARGEST_EXPORT / longest);
     const canvas = document.createElement("canvas");
@@ -518,14 +688,14 @@ export class BoardView {
     canvas.height = Math.ceil(area.height * scale);
     const context = canvas.getContext("2d");
     if (!isClear) {
-      context.fillStyle = theme.board;
+      context.fillStyle = settingsOf(this.store.objects).color ? this.ground : theme.board;
       context.fillRect(0, 0, canvas.width, canvas.height);
     }
     context.setTransform(scale, 0, 0, scale, -area.x * scale, -area.y * scale);
     for (const object of objects) {
       turned(context, object, () => paintParts(context, theme === this.theme ? this.drawingOf(object).parts : this.partsFor(object, theme),
         { zoom: 1, pictures: id => this.pictures.get(id)?.image, alpha: object.opacity ?? 1 }));
-      if (object.type === "frame") {
+      if (object.type === "frame" && !isInDeck(object, this.store.objects)) {
         context.setLineDash([]);
         context.fillStyle = theme.muted;
         context.font = `600 ${FRAME_TITLE_SIZE}px ${FONT_FAMILY}`;
@@ -535,6 +705,13 @@ export class BoardView {
     }
     return new Promise(resolve => canvas.toBlob(resolve, type));
   }
+}
+
+// A line may be flat: its width or height is zero, so sides are compared, not areas.
+function coveredShare(bounds, area) {
+  const along = (start, size, from, length) => (size < 1 ? Number(start >= from && start <= from + length)
+    : Math.max(0, Math.min(start + size, from + length) - Math.max(start, from)) / size);
+  return along(bounds.x, bounds.width, area.x, area.width) * along(bounds.y, bounds.height, area.y, area.height);
 }
 
 function localDay() {

@@ -9,6 +9,10 @@ import { openRoom } from "./live.mjs";
 import { personColor } from "./view.mjs";
 
 const TELL_MS = 60;
+// With a hundred people everybody tells rarer: what one says goes to all the others, so the talk of a room grows with the square of it.
+const TELL_FOR_EACH_MS = 20;
+const NEWS_FOR_EACH_MS = 25;
+const FEW_PEOPLE = 8;
 const DRAFT_OBJECTS = 60;
 const SELECTED_OBJECTS = 40;
 const REACTION_MS = 2600;
@@ -26,6 +30,7 @@ export class LiveBoard {
     this.screen = screen;
     this.others = new Map();
     this.said = {};
+    this.toldAt = -Infinity;
     this.following = "";
     this.layer = element("div", { class: "reactions", "aria-hidden": "true" });
     this.bar = element("div", { class: "followbar", role: "status", hidden: true });
@@ -60,12 +65,23 @@ export class LiveBoard {
     if (people.some(person => !known.has(person.connection))) {
       this.said = {};   // somebody new has heard nothing yet
     }
-    [...known.keys()].filter(connection => !this.others.has(connection)).forEach(connection => this.screen.store.setRemoteDraft(connection,
-      null));
+    [...known.keys()].filter(connection => !this.others.has(connection)).forEach(connection => {
+      this.screen.store.setRemoteDraft(connection, null);
+      this.screen.meeting?.gone(connection);
+    });
+    this.screen.meeting?.met(this.others);
     if (this.following && !this.others.has(this.following)) {
       this.follow("");
     }
     this.show();
+  }
+
+  // Many cursors move at once: the bars and the canvas hear of them once in a frame.
+  showSoon() {
+    this.shows ||= requestAnimationFrame(() => {
+      this.shows = 0;
+      this.screen.store.isClosed || this.show();
+    });
   }
 
   show() {
@@ -73,24 +89,34 @@ export class LiveBoard {
       client: connection, person: id, name, x: cursor?.[0], y: cursor?.[1] })));
   }
 
+  // One change in a full room must not bring everybody to the service in the same moment.
+  get newsDelay() {
+    return this.others.size <= FEW_PEOPLE ? 0 : (0.5 + Math.random() / 2) * this.others.size * NEWS_FOR_EACH_MS;
+  }
+
   // ---------------------------------------------------------------- what I tell: only what is new since the last time
 
   tell() {
-    if (!this.others.size || document.hidden) {
+    const moment = performance.now();
+    if (!this.others.size || document.hidden || moment - this.toldAt < this.others.size * TELL_FOR_EACH_MS) {
       return;
     }
     const { store, view, tools } = this.screen;
     const { zoom, x, y } = view.camera;
-    const draft = [...store.draft].slice(0, DRAFT_OBJECTS).map(([id, set]) => [id,
+    const draft = [...(store.isQuietDraft ? [] : store.draft)].slice(0, DRAFT_OBJECTS).map(([id, set]) => [id,
       Object.fromEntries(Object.entries(set).filter(([field]) => isDrawn(field)))]);
+    const isNameless = !!store.meeting.private?.isNameless;
     const now = {
+      ...this.screen.meeting?.said(),
       cursor: store.cursor ? store.cursor.map(Math.round) : null,
-      chosen: [...tools.selection].slice(0, SELECTED_OBJECTS),
+      // Without names nobody is told who holds what: the thing would give the name away.
+      chosen: isNameless ? [] : [...tools.selection].slice(0, SELECTED_OBJECTS),
       look: [x, y, view.width / zoom, view.height / zoom].map(Math.round),
-      draft: draft.length ? draft : null,
+      draft: draft.length && !isNameless ? draft : null,
     };
     const news = Object.fromEntries(Object.entries(now).filter(([name, value]) => this.said[name] !== JSON.stringify(value)));
     if (Object.keys(news).length && this.room.send(news)) {
+      this.toldAt = moment;
       Object.entries(news).forEach(([name, value]) => {
         this.said[name] = JSON.stringify(value);
       });
@@ -102,7 +128,9 @@ export class LiveBoard {
   hear(message, from) {
     const { store } = this.screen;
     if (!from) {
-      store.hurry();
+      message?.meeting && this.screen.meeting?.told(message.meeting);
+      message?.app_values && this.screen.apps?.valuesChanged(message.app_values);
+      message?.chat ? this.screen.parts.forEach(part => part.hurry?.()) : store.hurry(this.newsDelay);
       return;
     }
     const person = this.others.get(from);
@@ -111,11 +139,12 @@ export class LiveBoard {
     }
     if (Array.isArray(message.cursor)) {
       person.cursor = message.cursor.map(Number);
-      this.show();
+      this.showSoon();
     }
     if (REACTIONS.includes(message.reaction)) {
       this.floatUp(message.reaction, message.at, person.name);
     }
+    this.screen.meeting?.heard(message, { ...person, connection: from });
     // A guest who came by a link is seen, but does not lead the others.
     if (isGuest(person)) {
       return;
@@ -133,9 +162,8 @@ export class LiveBoard {
     if ("draft" in message) {
       store.setRemoteDraft(from, Array.isArray(message.draft) ? message.draft : null);
     }
-    if (message.come) {
-      this.follow(from);
-      toast(`${person.name} зовёт сюда`);
+    if (message.app) {
+      this.screen.apps?.hear(message, { ...person, connection: from });
     }
   }
 
@@ -165,11 +193,14 @@ export class LiveBoard {
     view.moveCamera({ zoom, x: x + width / 2 - view.width / 2 / zoom, y: y + height / 2 - view.height / 2 / zoom });
   }
 
-  callEverybody() {
-    if (this.room.send({ come: true })) {
-      toast("Все, кто на доске, увидят то же, что вы");
-    } else {
-      toast("Сейчас нет живой связи, позвать не вышло", { isBad: true });
+  // The service asks whether I may call people at all and passes the word on (meeting_people.mjs hears it).
+  async callEverybody(to = []) {
+    if (!this.others.size) {
+      toast("Сейчас на доске никого, кроме вас");
+      return;
+    }
+    if (await this.screen.meeting.ask("bring", { client: this.room.me(), to })) {
+      toast(to.length ? "Человек увидит то же, что вы" : "Все, кто на доске, увидят то же, что вы");
     }
   }
 
@@ -178,6 +209,7 @@ export class LiveBoard {
       { name: "where", icon: "fit", label: `Показать, где ${person.name}`, run: () => this.screen.goTo(person) },
       this.others.has(person.client) && !isGuest({ id: person.person })
         ? { name: "follow", icon: "people", label: "Смотреть вместе", run: () => this.follow(person.client) } : null,
+      ...this.screen.meeting?.personEntries(person) || [],
     ]);
   }
 

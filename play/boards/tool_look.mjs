@@ -1,12 +1,12 @@
 // How chosen things look and what they are: size of a sticky, tags, reactions, another type, the look carried from one thing to another,
 // many stickies from many lines, stickies sorted into groups.
-import { BOARD_RULES, changeFor, createObject, DEFAULTS, topLayer } from "./shared/objects.mjs";
+import { BOARD_RULES, changeFor, createObject, DEFAULTS, topLayer, TRAITS } from "./shared/objects.mjs";
 import { boundsOf, touches, uniteBounds } from "./shared/geometry.mjs";
 import { groupsOf, HEADING, layGroups } from "./shared/cluster.mjs";
 import { textHeight } from "./shared/draw.mjs";
 import { turnReaction } from "./shared/emoji.mjs";
 
-export const WRITTEN = ["sticky", "text", "shape"];
+export const WRITTEN = TRAITS.written;
 export const STICKY_SIZES = {
   small: { label: "Маленький", width: 140, height: 140 }, medium: { label: "Обычный", width: 200, height: 200 },
   large: { label: "Большой", width: 300, height: 300 }, wide: { label: "Широкий", width: 320, height: 200 },
@@ -18,7 +18,7 @@ const LOOK_OF = {
   frame: ["color", "strokeColor", "stroke", "lineWidth"], pen: ["color", "lineWidth", "opacity"],
   connector: ["color", "lineWidth", "stroke", "style", "fromEnd", "toEnd", "textSize", "jumps", "opacity"],
 };
-const CHANGES_HEIGHT = ["textSize", "bold", "bullets", "text"];
+const CHANGES_HEIGHT = ["textSize", "bold", "bullets", "text", "font"];
 const LINE_MARK = /^\s*(?:[-*•]|\d+[.)])\s*/;
 const MOST_NOTES = 200;
 

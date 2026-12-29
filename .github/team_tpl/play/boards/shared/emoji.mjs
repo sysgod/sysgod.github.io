@@ -16,6 +16,14 @@ const GROUPS = {
   "Стрелки и числа": "➡️ вправо|⬅️ влево|⬆️ вверх|⬇️ вниз|🔄 повтор круг|1️⃣ один|2️⃣ два|3️⃣ три|4️⃣ четыре|5️⃣ пять|🔴 красный|🟡 жёлтый"
     + "|🟢 зелёный|🔵 синий|⚪ белый|⚫ чёрный",
 };
+// The colour of the skin of hands and people: 0 = the usual yellow one, 1..5 from light to dark.
+export const TONES = ["✋", "✋🏻", "✋🏼", "✋🏽", "✋🏾", "✋🏿"];
+const SKIN = ["👍", "👎", "👏", "🙌", "🙏", "💪", "✋", "👋", "🫶", "🧑", "👶", "👆", "👇", "👉", "👈", "🤝", "✌", "👌", "🤞"];
+export function withTone(emoji, tone) {
+  const [first, ...others] = [...emoji];
+  return tone && SKIN.includes(first) ? [first, String.fromCodePoint(0x1f3fa + tone), ...others.filter((letter, index) => index || letter !== "\ufe0f")].join("") : emoji;
+}
+
 export const QUICK_EMOJI = ["👍", "❤️", "🔥", "😂", "😮", "🤔", "👎", "✅"];
 export const EMOJI_GROUPS = Object.entries(GROUPS).map(([title, entries]) => ({ title, entries: entries.split("|").map(entry => {
   const [emoji, ...words] = entry.split(" ");

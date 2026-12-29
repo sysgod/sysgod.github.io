@@ -1,10 +1,11 @@
 // Automatic places: nobody who adds things through an operation has to count pixels. Everything here returns places that do not overlap.
-import { BOARD_RULES, createObject, isContainer, isSolid } from "./objects.mjs";
+import { BOARD_RULES, createObject, isContainer, isSolid, TRAITS } from "./objects.mjs";
 import { boundsOf, touches, uniteBounds } from "./geometry.mjs";
 import { layerNodes } from "./diagram.mjs";
 
 const { gap: GAP, framePadding: PADDING } = BOARD_RULES;
 const TITLE_ROOM = 60;
+const BUNDLED = ["sticky", "shape", "text", "picture", "sticker", "card", "link", "wiki"];   // what a bundle keeps (bundles.mjs)
 const BLOCK_GAP = 100;
 const WIDEST_BOARD = 5200;
 
@@ -19,9 +20,13 @@ export function carriedWith(ids, objects) {
       carried.add(object.id);
     }
   }
-  for (const object of objects.values()) {
-    if (object.frame && (carried.has(object.frame) || carried.has(objects.get(object.frame)?.frame))) {
-      carried.add(object.id);
+  // A deck carries its slides, a slide its things, a grid on it its own.
+  for (let known = -1; known < carried.size;) {
+    known = carried.size;
+    for (const object of objects.values()) {
+      if ((object.frame && carried.has(object.frame)) || (object.pinnedTo && carried.has(object.pinnedTo))) {
+        carried.add(object.id);
+      }
     }
   }
   return carried;
@@ -313,13 +318,15 @@ export function buildNotes({ title, notes, color = "yellow", x = 0, y = 0, z = 0
   return { frame, stickies, objects: [frame, ...stickies] };
 }
 
-// The smallest frame or lanes under the middle of these bounds. Lanes themselves lie only on a frame.
+// The smallest frame or lanes under the middle of these bounds. Lanes themselves lie only on a frame, a scheme also in a larger scheme.
 export function frameAt(bounds, objects, { type = "" } = {}) {
   const centerX = bounds.x + bounds.width / 2;
   const centerY = bounds.y + bounds.height / 2;
   let found = null;
+  const mayHold = object => isContainer(object) && (object.type !== "bundle" || BUNDLED.includes(type)) && (type !== object.type
+    || (TRAITS.nested.includes(type) && object.width * object.height > bounds.width * bounds.height));
   for (const object of objects.values()) {
-    if ((object.type === "frame" || (isContainer(object) && type !== object.type)) && centerX >= object.x && centerX <= object.x
+    if ((object.type === "frame" || mayHold(object)) && centerX >= object.x && centerX <= object.x
       + object.width && centerY >= object.y
       && centerY <= object.y + object.height
       && (!found || object.width * object.height < found.width * found.height)) {

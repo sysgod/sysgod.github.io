@@ -1,9 +1,15 @@
 // A board or a part of it as an SVG text, made without a browser. Everything that came from a person goes through escapeXml.
 import { boundsOf, centerOf, growBounds, routeConnector, touches, turnedBounds, uniteBounds } from "./geometry.mjs";
+import { layerOrder } from "./board_layers.mjs";
+import { settingsOf } from "./board_settings.mjs";
+import { fillColor } from "./colors.mjs";
+import { isInDeck } from "./deck_slides.mjs";
+import { withTail } from "./draw_diagrams.mjs";
 import { FRAME_TITLE_SIZE, partsOf, THEMES } from "./draw.mjs";
 import { dashOf } from "./lines.mjs";
-import { byLayer, isHidden } from "./objects.mjs";
-import { FONT_FAMILY, FONT_STACKS, wrapClamped } from "./text.mjs";
+import { byLayer, isHidden, isPlaceless } from "./objects.mjs";
+import { stackOf } from "./fonts.mjs";
+import { FONT_FAMILY, wrapClamped } from "./text.mjs";
 
 const REPLACEMENT = { "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" };
 const CONTROL_LETTERS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g;
@@ -13,11 +19,12 @@ export function escapeXml(text) {
 }
 
 const show = value => String(Math.round(value * 100) / 100);
+let clipNumber = 0;
 
 function wordsToSvg(part, opacity) {
   const lines = [part.underline && "underline", part.strike && "line-through"].filter(Boolean).join(" ");
   const look = [part.bold && "font-weight=\"600\"", part.italic && "font-style=\"italic\"", lines && `text-decoration="${lines}"`,
-    part.font && FONT_STACKS[part.font] && `font-family="${escapeXml(FONT_STACKS[part.font])}"`].filter(Boolean)
+    part.font && `font-family="${escapeXml(stackOf(part.font))}"`].filter(Boolean)
     .map(entry => ` ${entry}`).join("");
   return part.lines.filter(line => line.text).map(line => {
     const width = part.fit || (part.spacing && [...line.text].length * part.size * part.spacing);
@@ -45,7 +52,14 @@ function pictureToSvg(part, source) {
   return `<g${flip}><svg ${box} ${view}>${image(0, 0, 1000, 1000)}</svg></g>`;
 }
 
-function partToSvg(part, pictures) {
+export function partToSvg(part, pictures) {
+  if (part.until && pictures?.get(part.until)) {
+    return "";
+  }
+  if (part.turn) {
+    const [degrees, x, y] = part.turn;
+    return `<g transform="translate(${show(x)} ${show(y)}) rotate(${degrees})">${partToSvg({ ...part, turn: null }, pictures)}</g>`;
+  }
   const opacity = part.opacity !== undefined && part.opacity !== 1 ? ` opacity="${show(part.opacity)}"` : "";
   if (part.path) {
     const line = part.stroke ? ` stroke="${escapeXml(part.stroke)}" stroke-width="${show(part.strokeWidth)}"` : "";
@@ -59,12 +73,15 @@ function partToSvg(part, pictures) {
     return wordsToSvg(part, opacity);
   }
   const source = pictures && pictures.get(part.picture);
-  return source ? pictureToSvg(part, source) : "";
+  // The outline a picture is cut to (a circle, round corners): it becomes a mask of its own number.
+  const cut = part.clip ? `clip${(clipNumber = (clipNumber + 1) % 1e9)}` : "";
+  return !source ? "" : !cut ? pictureToSvg(part, source) : `<clipPath id="${cut}"><path d="${escapeXml(part.clip)}"/></clipPath>`
+    + `<g clip-path="url(#${cut})">${pictureToSvg(part, source)}</g>`;
 }
 
 export function boundsForDrawing(object, objects) {
   if (object.type !== "connector") {
-    const bounds = turnedBounds(object);
+    const bounds = withTail(turnedBounds(object), object, objects);
     return object.type === "frame" ? { ...bounds, y: bounds.y - 40, height: bounds.height + 40 } : bounds;
   }
   const route = routeConnector(object, objects);
@@ -80,15 +97,18 @@ function frameTitle(object, theme) {
 export function renderSvg(objects, { area = null, theme = THEMES.light, pictures = null, facts = null, padding = 40, comments = false,
   isClear = false, today = "" } = {}) {
   const byId = new Map(objects.map(object => [object.id, object]));
-  const drawn = objects.filter(object => object.type !== "reply" && !isHidden(object, byId) && (comments || object.type !== "comment"))
+  const drawn = objects.filter(object => !isPlaceless(object) && !isHidden(object, byId) && (comments || object.type !== "comment"))
     .map(object => ({ object, bounds: boundsForDrawing(object, byId) })).filter(entry => entry.bounds);
   const all = area || uniteBounds(drawn.map(entry => entry.bounds)) || { x: 0, y: 0, width: 400, height: 200 };
   const view = growBounds(all, padding);
   const context = { objects: byId, theme, facts, today };
-  const visible = drawn.filter(entry => touches(entry.bounds, view)).sort((first, second) => byLayer(first.object, second.object));
+  const inOrder = layerOrder(byId, byLayer);
+  const ground = settingsOf(byId).color;
+  const visible = drawn.filter(entry => touches(entry.bounds, view)).sort((first, second) => inOrder(first.object, second.object));
   const body = visible.map(({ object }) => {
-    const parts = partsOf(object, context);
-    const drawing = (object.type === "frame" ? [frameTitle(object, theme), ...parts]
+    // A picture is always looked at closely: what is drawn only for a look from afar stays out.
+    const parts = partsOf(object, context).filter(part => part.far === undefined);
+    const drawing = (object.type === "frame" && !isInDeck(object, byId) ? [frameTitle(object, theme), ...parts]
       : parts).map(part => partToSvg(part, pictures)).join("");
     const turn = object.angle ? ` transform="rotate(${object.angle} ${centerOf(boundsOf(object)).map(show).join(" ")})"` : "";
     const opacity = (object.opacity ?? 1) < 1 ? ` opacity="${show(object.opacity)}"` : "";
@@ -100,5 +120,5 @@ export function renderSvg(objects, { area = null, theme = THEMES.light, pictures
   const opening = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" `
     + `viewBox="${show(view.x)} ${show(view.y)} ${width} ${height}" `
     + `font-family="${escapeXml(FONT_FAMILY)}">`;
-  return { width, height, svg: `${opening}\n${isClear ? "" : `<rect ${corner} fill="${theme.board}"/>\n`}${body}\n</svg>` };
+  return { width, height, svg: `${opening}\n${isClear ? "" : `<rect ${corner} fill="${ground ? fillColor(ground) : theme.board}"/>\n`}${body}\n</svg>` };
 }

@@ -2,15 +2,18 @@
 // An object is a flat list of fields. A change is { id, set: { field: value } }; null removes the field.
 
 import { reactorOf, voterOf } from "./fields.mjs";
-import { CONTAINER_TYPES, TYPE_LABEL, WIDGET_TYPES } from "./names.mjs";
+import { isLayerHidden } from "./board_layers.mjs";
+import { sortedFrames } from "./frame_order.mjs";
+import { BLOCK_DEFAULTS, BLOCK_LAYERS } from "./kinds.mjs";
+import { CONTAINER_TYPES, TRAITS, TYPE_LABEL, WIDGET_TYPES } from "./names.mjs";
 
 export * from "./fields.mjs";
 export * from "./names.mjs";
 
 export const BOARD_RULES = {
-  pollTogetherMs: 1500, pollAloneMs: 6000, pollHiddenMs: 30000, grid: 20, snapPixels: 7, zoomMin: 0.03, zoomMax: 4, pictureSide: 1600,
+  pollTogetherMs: 1500, pollAloneMs: 6000, pollHiddenMs: 30000, grid: 20, snapPixels: 7, zoomMin: 0.01, zoomMax: 20, pictureSide: 1600,
   pictureQuality: 0.85, partBytes: 900 * 1024, gap: 24, framePadding: 40, noteSize: 200, undoSteps: 200, sendObjects: 400,
-    fileBytes: 12 * 1024 * 1024,
+    fileBytes: 12 * 1024 * 1024, videoBytes: 150 * 1024 * 1024,
 };
 
 export function applySet(object, set) {
@@ -23,6 +26,13 @@ export function applySet(object, set) {
     }
   }
   return next;
+}
+
+// One change per object, the later value wins.
+export function joinChanges(changes) {
+  const joined = new Map();
+  changes.forEach(({ id, set }) => joined.set(id, { ...joined.get(id), ...set }));
+  return [...joined].map(([id, set]) => ({ id, set }));
 }
 
 export function newObjectId() {
@@ -54,6 +64,7 @@ export const DEFAULTS = {
   sticker: { width: 90, height: 90, emoji: "👍" },
   media: { width: 340, height: 96 },
   embed: { width: 560, height: 340 },
+  ...BLOCK_DEFAULTS,
 };
 
 export function createObject(type, fields = {}) {
@@ -90,20 +101,36 @@ export function isContainer(object) {
   return CONTAINER_TYPES.includes(object.type);
 }
 
+// What lies in a document (inDoc) is drawn by the document; the notes of a board stand beside it, in a panel.
+export const isPlaceless = object => !!object.inDoc || !!object.isNotes || TRAITS.placeless.includes(object.type);
+
+// A thing on the board: neither a talk about it nor something without a place.
+export const isThing = object => object.type !== "comment" && !isPlaceless(object);
+
 export function isSolid(object) {
-  return !["connector", "comment", "reply"].includes(object.type);
+  return object.type !== "connector" && isThing(object);
 }
 
 // Frames lie under everything else: a frame is a sheet of paper, not a thing on it. Lanes lie on the sheet, under the things.
-const LAYER_OF_TYPE = { frame: 0, lanes: 1 };
+const LAYER_OF_TYPE = { frame: 0, lanes: 1, ...BLOCK_LAYERS };
 export function byLayer(first, second) {
   return (LAYER_OF_TYPE[first.type] ?? 2) - (LAYER_OF_TYPE[second.type] ?? 2) || (first.z || 0) - (second.z || 0)
     || (first.id < second.id ? -1 : 1);
 }
 
+const DEEPEST_FRAME = 12;
+function liesInHidden(object, objects) {
+  for (let holder = objects.get(object.frame), i = 0; holder && i < DEEPEST_FRAME; holder = objects.get(holder.frame), i++) {
+    if (holder.hidden) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Hidden itself, lying in a hidden frame, or a line to something hidden.
 export function isHidden(object, objects) {
-  return !!(object.hidden || (object.frame && objects.get(object.frame)?.hidden)
+  return !!(object.hidden || (object.frame && liesInHidden(object, objects)) || isLayerHidden(object, objects)
     || (object.type === "connector" && (objects.get(object.fromId)?.hidden || objects.get(object.toId)?.hidden)));
 }
 
@@ -116,8 +143,8 @@ export function topLayer(objects) {
 }
 
 export function framesInOrder(objects) {
-  return objects.filter(object => object.type === "frame")
-    .sort((first, second) => (first.order ?? 100001) - (second.order ?? 100001) || first.y - second.y || first.x - second.x);
+  return sortedFrames(objects.filter(object => object.type === "frame"),
+    objects.some(object => object.type === "settings" && object.isFramesAuto));
 }
 
 export function shortText(object, limit = 60) {

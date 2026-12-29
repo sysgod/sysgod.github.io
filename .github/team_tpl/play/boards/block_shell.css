@@ -1,0 +1,82 @@
+/* Block "shell": app, tabs, phone, big screen (spec BD-03) */
+.tabstrip { position: fixed; left: 0; right: 0; top: 0; height: 40px; z-index: 8; display: flex; gap: 2px; align-items: stretch;
+  padding: 0 6px;
+  background: var(--surface-2); border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+.tabstrip[hidden] { display: none; }
+.hometab { display: grid; place-items: center; width: 44px; flex: none; color: var(--text); }
+.tab { display: flex; align-items: center; flex: 0 1 220px; min-width: 90px; border-radius: 8px 8px 0 0; margin-top: 4px;
+  padding: 0 2px 0 10px; }
+.tab a { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); text-decoration: none; }
+.tab:hover { background: var(--hover); }
+.tab[data-here] { background: var(--surface-1); }
+.tab[data-here] a, .hometab[aria-current] { color: var(--accent); }
+.tab[data-here] a { color: var(--text); font-weight: 600; }
+.hastabs .topbar { top: 48px; }
+.hastabs .listpage { padding-top: 40px; }
+.hastabs .side { top: 100px; }
+.hastabs .banner { margin-top: 36px; }
+.startedit { flex: 1; min-height: 44px; }
+.boardinfo { display: grid; gap: 14px; }
+.boardinfo dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; }
+.boardinfo dt { color: var(--soft); }
+.boardinfo dd { overflow-wrap: anywhere; }
+.infotitle { font-size: 18px; overflow-wrap: anywhere; }
+.coverpart { display: grid; gap: 8px; }
+.cover { object-fit: cover; border-radius: 0; }
+.boardinfo .cover { border: 1px solid var(--line); border-radius: 8px; }
+.coverchoice { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; }
+.coverchoice button { padding: 0; border: 0; background: none; min-height: 44px; }
+.installfiles, .displays { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.installfiles li, .displayrow { display: flex; align-items: center; gap: 10px; }
+.installfiles li > div, .displayrow > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.installfiles small, .displayrow small { display: block; }
+.displays li { border-bottom: 1px solid var(--line); padding-bottom: 8px; }
+.displays:not(:empty) { margin-bottom: 14px; }
+.displayidle input[type=number] { width: 76px; }
+.connectpage { height: 100%; overflow: auto; padding: 24px 16px; display: grid; gap: 14px; align-content: start; max-width: 560px;
+  margin: 0 auto; }
+.connectpage h1 { font-size: 22px; }
+.connectpage .row { width: 100%; min-height: 48px; }
+
+/* ---------------- a big screen: everything at the bottom, large enough for an arm's length */
+.big .toolbar { left: 50%; top: auto; bottom: 20px; transform: translateX(-50%); flex-direction: row; gap: 6px; padding: 8px; }
+.big .toolbar .tool, .big .topbar .tool, .big .zoombox .tool, .big .properties .tool, .big .options .tool { width: 64px; height: 64px; }
+.big .tool svg { width: 32px; height: 32px; }
+.big .options { left: 50%; top: auto; bottom: 116px; transform: translateX(-50%); }
+.big .options .row5 { grid-template-columns: repeat(5, 64px); }
+.big .options .row3 { grid-template-columns: repeat(4, 64px); }
+.big .options .swatches { grid-template-columns: repeat(6, 48px); }
+.big .options .swatch { width: 48px; height: 48px; }
+.big .boardtitle { font-size: 22px; }
+.big .status, .big .zoomlabel { font-size: 18px; }
+.big .hint { bottom: 340px; }
+.displaybar { position: absolute; right: 12px; bottom: 100px; display: flex; gap: 10px; z-index: 4; }
+.displaybar button { min-height: 64px; padding: 0 24px; font-size: 20px; background-clip: padding-box; }
+.displaybar .ghost { background: var(--surface-1); }
+.displaywait { min-height: 100%; display: grid; place-content: center; justify-items: center; gap: 36px; padding: 32px;
+  text-align: center; }
+.displaywait h1 { font-size: 40px; }
+.displaycode { display: flex; align-items: center; gap: 40px; text-align: left; font-size: 20px; max-width: 900px; flex-wrap: wrap;
+  justify-content: center; }
+.displaycode > div { max-width: 440px; }
+.displaycode output { display: block; font-size: 84px; font-weight: 700; letter-spacing: 4px; font-variant-numeric: tabular-nums; }
+.displaycode .muted { font-size: 18px; }
+.displaywait .actions button { min-height: 64px; padding: 0 28px; font-size: 20px; }
+.qr { width: 260px; height: 260px; background: #fff; border-radius: 12px; flex: none; }
+.qr path { fill: #000; }
+.savedisplay { display: grid; gap: 14px; justify-items: center; }
+.idlewarning { position: fixed; inset: auto 50% 30% auto; transform: translateX(50%); z-index: 40; display: grid; gap: 12px;
+  padding: 32px 40px;
+  border-radius: 16px; background: var(--surface-1); border: 1px solid var(--line-strong); box-shadow: var(--shadow); text-align: center;
+  font-size: 20px; }
+.idlewarning button { min-height: 64px; font-size: 20px; }
+@media (max-width: 700px) {
+  .tabstrip { display: none; }
+  .hastabs .topbar { top: calc(6px + env(safe-area-inset-top)); }
+  .hastabs .listpage { padding-top: 0; }
+  .hastabs .side { top: auto; }
+  .hastabs .banner { margin-top: 0; }
+  .displaycode output { font-size: 56px; }
+  .boardinfo dl { grid-template-columns: 1fr; gap: 2px; }
+  .boardinfo dd { margin-bottom: 8px; }
+}

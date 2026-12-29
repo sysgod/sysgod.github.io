@@ -1,15 +1,17 @@
 // Puts the parts of shared/draw.mjs on a canvas: outlines, words, pictures.
 import { dashOf } from "./shared/lines.mjs";
-import { FONT_FAMILY, FONT_STACKS } from "./shared/text.mjs";
+import { stackOf } from "./shared/fonts.mjs";
+import { showFont } from "./own_fonts.mjs";
 
 const ALIGNMENTS = { start: "left", middle: "center", end: "right" };
 export const SMALLEST_LETTERS = 3.2;
 const ANCHOR_SHARE = { start: 0, middle: 0.5, end: 1 };
 
 function paintWords(context, part, alpha) {
+  part.font && showFont(part.font);
   context.globalAlpha = (part.opacity ?? 1) * alpha;
   context.fillStyle = part.color;
-  context.font = `${part.italic ? "italic " : ""}${part.bold ? "600 " : ""}${part.size}px ${FONT_STACKS[part.font] || FONT_FAMILY}`;
+  context.font = `${part.italic ? "italic " : ""}${part.bold ? "600 " : ""}${part.size}px ${stackOf(part.font)}`;
   context.textAlign = ALIGNMENTS[part.anchor];
   if (part.spacing) {
     context.letterSpacing = `${part.size * part.spacing - context.measureText("0").width}px`;
@@ -71,7 +73,24 @@ function shapeOf(part) {
 // Paints the parts of one object. zoom only decides what is too small to be seen. alpha: the object itself may be see-through.
 export function paintParts(context, parts, { zoom, pictures, smallest = SMALLEST_LETTERS, alpha = 1 }) {
   for (const part of parts) {
+    // near: only when the board is that close, far: only when it is farther away.
+    if (zoom < part.near || zoom >= part.far) {
+      continue;
+    }
+    if (part.turn) {
+      // Upright words of a cell: the same part around a corner. turn = [degrees, x, y], the part itself counts from that corner.
+      const [degrees, x, y] = part.turn;
+      context.save();
+      context.translate(x, y);
+      context.rotate(degrees * Math.PI / 180);
+      paintParts(context, [{ ...part, turn: null }], { zoom, pictures, smallest, alpha });
+      context.restore();
+      continue;
+    }
     if (part.path) {
+      if (part.until && pictures(part.until)) {
+        continue;
+      }
       if (part.opacity === 0.13 && zoom < 0.35) {
         continue;
       }
@@ -97,7 +116,14 @@ export function paintParts(context, parts, { zoom, pictures, smallest = SMALLEST
       const image = pictures(part.picture);
       if (image) {
         context.globalAlpha = alpha;
-        paintImage(context, part, image);
+        if (part.clip) {
+          context.save();
+          context.clip(part.cut = part.cut || new Path2D(part.clip));
+          paintImage(context, part, image);
+          context.restore();
+        } else {
+          paintImage(context, part, image);
+        }
       }
     }
   }

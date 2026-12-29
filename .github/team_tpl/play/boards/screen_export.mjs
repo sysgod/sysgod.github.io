@@ -1,51 +1,83 @@
 // Taking a board out: PNG, SVG, PDF, tables for Excel, Mermaid, JSON Canvas, printing. Everything is made here in the browser.
 import { NOTE_COLUMNS, noteRows } from "./shared/contents.mjs";
 import { boundsOf, growBounds, uniteBounds } from "./shared/geometry.mjs";
+import { pictureIn } from "./shared/names.mjs";
+import { leavingOf } from "./shared/frames.mjs";
 import { renderSvg } from "./shared/svg.mjs";
+import { ticksOfBoard } from "./closed_ticks.mjs";
 import { toJsonCanvas } from "./shared/canvas_format.mjs";
 import { toMermaid } from "./shared/mermaid.mjs";
-import { buildPdf } from "./shared/pdf.mjs";
 import { rowsOf, toCsv } from "./shared/widget_table.mjs";
 import { blobToAddress, readPicture } from "./api.mjs";
+import { collect } from "./blocks.mjs";
+import { pickArea } from "./area_picker.mjs";
+import { vectorPdf } from "./pdf_sheets.mjs";
 import { element, field, openDialog, saveFile, toast } from "./dom.mjs";
+import { assertTake, mayTake } from "./take_guard.mjs";
 
 const SIZES = [["0", "Обычный"], ["1600", "1600 точек"], ["4000", "4000 точек"], ["8000", "8000 точек"]];
 const SLIDE_PIXELS = 2200;
-const POINTS_IN_PIXEL = 0.75;
 
 export const withExport = Base => class extends Base {
-  openExport() {
+  // area: a part of the board that was drawn by hand; without it the chosen things or the whole board go out.
+  openExport(area = null) {
+    if (!mayTake("export")) {
+      toast("Эту доску нельзя скачивать: так решил её владелец или её метка");
+      return;
+    }
     const { store, tools } = this;
     const chosen = tools.selected.filter(object => object.type !== "comment");
-    const what = chosen.length ? `Скачается выбранное: ${chosen.length}` : "Скачается вся доска";
+    const what = area ? "Скачается выделенная область" : chosen.length ? `Скачается выбранное: ${chosen.length}` : "Скачается вся доска";
     const size = element("select", { "data-export-size": "" }, SIZES.map(([value, label]) => element("option", { value }, label)));
+    const ticks = ticksOfBoard(store.objects, () => {
+      this.exportOpened = ticks.opened();
+    });
+    this.exportOpened = [];
     const clear = element("input", { type: "checkbox", "data-export-clear": "" });
-    const run = make => async event => {
+    const run = (make, name) => async event => {
       const button = event.currentTarget;
       button.disabled = true;
       try {
-        await make(chosen);
+        assertTake("export", name);
+        this.exportFrom = area;
+        await make(area ? [] : chosen);
         close();
       } catch (error) {
         toast(`Не получилось: ${error.message}`, { isBad: true });
         button.disabled = false;
+      } finally {
+        this.exportFrom = null;
       }
     };
+    const pick = async () => {
+      close();
+      const drawn = await pickArea(this);
+      drawn && this.openExport(drawn);
+    };
     const row = (name, title, about, make) => element("button", { type: "button", class: "template", "data-export": name,
-      onclick: run(make) }, element("b", {}, title), element("span", { class: "muted" }, about));
-    const close = openDialog("Скачать", [element("p", { class: "muted" }, store.objects.size ? what : "Доска пустая"),
-      element("div", { class: "exportlook" }, field("Размер PNG", size), element("label", { class: "check" }, clear, "Без фона")),
+      onclick: run(make, name) }, element("b", {}, title), element("span", { class: "muted" }, about));
+    const close = openDialog("Скачать", [element("p", { class: "muted" }, store.objects.size ? what : "Доска пустая"), ticks.node,
+      element("div", { class: "exportlook" }, field("Размер PNG", size), element("label", { class: "check" }, clear, "Без фона"),
+        element("button", { type: "button", class: "ghost", "data-action": "export-area", onclick: pick }, "Выделить область")),
       element("div", { class: "templates" },
         row("png", "PNG", "картинка для чата и документа",
           objects => this.savePng(objects, { side: Number(size.value), isClear: clear.checked })),
+        row("jpg", "JPG", "лёгкая картинка для почты",
+          objects => this.savePng(objects, { side: Number(size.value), type: "image/jpeg" })),
         row("svg", "SVG", "картинка без потери чёткости", objects => this.saveSvg(objects, { isClear: clear.checked })),
-        row("pdf", "PDF", this.framesToShow().length && !chosen.length ? "рамка на страницу" : "одна страница",
+        row("pdf", "PDF", this.framesToShow().length && !chosen.length && !area ? "рамка на страницу" : "одна страница",
           objects => this.savePdf(objects)),
         row("print", "Печать", "на принтер", objects => this.print(objects)),
         row("csv", "Таблица для Excel", "стикеры и таблицы, CSV", objects => this.saveCsv(objects)),
         row("mermaid", "Mermaid", "схема или карта мыслей текстом", objects => this.saveMermaid(objects)),
-        row("canvas", "JSON Canvas", "всё содержимое, открывается в Obsidian и загружается обратно", () => this.saveCanvas()))],
+        row("canvas", "JSON Canvas", "всё содержимое, открывается в Obsidian и загружается обратно", () => this.saveCanvas()),
+        ...collect("exports", this, chosen).map(({ name, title, about, make }) => row(name, title, about, make)))].filter(Boolean),
           { wide: true });
+  }
+
+  // What may leave the board now: without closed frames that were not ticked in the window.
+  get leavingNow() {
+    return leavingOf(this.store.objects, this.exportOpened).objects;
   }
 
   nameFor(extension) {
@@ -54,6 +86,9 @@ export const withExport = Base => class extends Base {
 
   // The chosen things with everything that lies in the chosen frames.
   exportArea(chosen) {
+    if (this.exportFrom) {
+      return this.exportFrom;
+    }
     const bounds = chosen.length ? uniteBounds(chosen.map(object => this.view.drawingOf(object).bounds)
       .filter(Boolean)) : this.view.contentBounds();
     if (!bounds) {
@@ -64,13 +99,14 @@ export const withExport = Base => class extends Base {
   }
 
   async savePng(chosen, look) {
-    saveFile(this.nameFor("png"), await this.view.toPicture(this.exportArea(chosen), look));
+    saveFile(this.nameFor(look?.type === "image/jpeg" ? "jpg" : "png"), await this.view.toPicture(this.exportArea(chosen),
+      { ...look, opened: this.exportOpened }));
   }
 
   async saveSvg(chosen, { isClear = false } = {}) {
     const pictures = new Map();
-    const objects = [...this.store.objects.values()];
-    for (const { file } of objects.filter(object => object.file && ["picture", "link", "embed"].includes(object.type))) {
+    const objects = [...this.leavingNow.values()];
+    for (const file of objects.map(pictureIn).filter(Boolean)) {
       if (!pictures.has(file)) {
         pictures.set(file, await blobToAddress(await readPicture(file)));
       }
@@ -82,7 +118,10 @@ export const withExport = Base => class extends Base {
 
   // Sheets: every chosen frame, or every frame of the board, or, without frames, one sheet with everything.
   sheetsOf(chosen) {
-    const frames = chosen.length ? chosen.filter(object => object.type === "frame") : this.framesToShow();
+    if (this.exportFrom) {
+      return [this.exportFrom];
+    }
+    const frames = chosen.length ? chosen.filter(object => object.type === "frame") : this.framesToShow().filter(frame => this.leavingNow.has(frame.id));
     return frames.length && (!chosen.length || frames.length === chosen.length) ? frames.map(boundsOf) : [this.exportArea(chosen)];
   }
 
@@ -91,7 +130,7 @@ export const withExport = Base => class extends Base {
     const pages = [];
     for (const area of areas) {
       this.say(`Готовлю страницы: ${pages.length + 1} из ${areas.length}`, true);
-      const blob = await this.view.toPicture(area, { type: "image/jpeg", side: SLIDE_PIXELS, isLight: true });
+      const blob = await this.view.toPicture(area, { type: "image/jpeg", side: SLIDE_PIXELS, isLight: true, opened: this.exportOpened });
       const picture = await createImageBitmap(blob);
       pages.push({ blob, across: picture.width, down: picture.height, width: area.width, height: area.height });
       picture.close();
@@ -100,14 +139,19 @@ export const withExport = Base => class extends Base {
     return pages;
   }
 
+  // Words stay words and links stay links (pdf_sheets.mjs).
   async savePdf(chosen = []) {
-    const pages = await this.picturesOf(this.sheetsOf(chosen));
-    const sheets = await Promise.all(pages.map(async ({ blob, ...page }) => ({ ...page, jpeg: new Uint8Array(await blob.arrayBuffer()),
-      width: page.width * POINTS_IN_PIXEL, height: page.height * POINTS_IN_PIXEL })));
-    saveFile(this.nameFor("pdf"), new Blob([buildPdf(sheets, { title: this.store.board.title })], { type: "application/pdf" }));
+    const { title } = this.store.board;
+    const say = (number, count) => this.say(`Готовлю страницы: ${number} из ${count}`, true);
+    const { bytes, lost } = await vectorPdf(this, this.sheetsOf(chosen), { title, say }).finally(() => {
+      this.hint.hidden = true;
+    });
+    saveFile(this.nameFor("pdf"), new Blob([bytes], { type: "application/pdf" }));
+    lost && toast(`Картинок не загрузилось: ${lost}. В PDF на их месте пусто`, { isBad: true });
   }
 
   async saveSlides() {
+    this.exportOpened = [];
     try {
       await this.savePdf();
     } catch (error) {
@@ -117,6 +161,7 @@ export const withExport = Base => class extends Base {
 
   // The pages are put under the board on this very page and only the printer sees them.
   async print(chosen) {
+    assertTake("export", "print");
     const pages = await this.picturesOf(this.sheetsOf(chosen));
     const addresses = pages.map(({ blob }) => URL.createObjectURL(blob));
     const paper = element("div", { class: "paper" }, addresses.map(address => element("img", { src: address, alt: "" })));
@@ -130,7 +175,7 @@ export const withExport = Base => class extends Base {
   }
 
   saveCsv(chosen) {
-    const { objects } = this.store;
+    const objects = this.leavingNow;
     const inside = new Set(chosen.map(object => object.id));
     const list = [...objects.values()].filter(object => !chosen.length || inside.has(object.id) || inside.has(object.frame));
     const tables = list.filter(object => object.type === "table");
@@ -147,7 +192,7 @@ export const withExport = Base => class extends Base {
   }
 
   saveMermaid(chosen) {
-    const { objects } = this.store;
+    const objects = this.leavingNow;
     const inside = new Set(chosen.map(object => object.id));
     const list = [...objects.values()].filter(object => !chosen.length || inside.has(object.id) || inside.has(object.frame)
       || (object.type === "connector" && inside.has(object.fromId) && inside.has(object.toId)));
@@ -155,7 +200,10 @@ export const withExport = Base => class extends Base {
   }
 
   async saveCanvas() {
-    const canvas = toJsonCanvas([...this.store.objects.values()], this.store.board);
+    const left = [...this.leavingNow.values()];
+    const canvas = toJsonCanvas(left, this.store.board);
     saveFile(this.nameFor("canvas"), new Blob([JSON.stringify(canvas, null, 1)], { type: "application/json" }));
+    const pages = left.filter(object => object.type === "page").length;
+    pages && toast(`В JSON Canvas не поместились страницы HTML: ${pages}, остались карточки. С ними: «Копия со всеми файлами»`, { isBad: true });
   }
 };

@@ -1,0 +1,80 @@
+/* The assistant right on the board: the line at the lower edge, the strip of a running question, the offer to keep, cursors, chains, words of sounds. */
+.helperline { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 5; width: min(620px, calc(100% - 420px)); min-width: 360px;
+  background: var(--surface-1); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.helperline[hidden] { display: none; }
+.helperline.is-small { width: auto; min-width: 0; padding: 0; border-radius: 22px; }
+.helperpill { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 16px 0 14px; border: 0; border-radius: 22px; background: transparent; color: var(--text); }
+.helperpill:hover { background: var(--hover); }
+.helperpill svg, .helperrow > svg, .helperoffer b svg { color: var(--accent); flex: none; }
+.helperrow { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.helperrow > svg { margin-left: 6px; }
+.helperline textarea { flex: 1; min-width: 0; border: 0; background: transparent; resize: none; padding: 8px 4px; max-height: 130px; line-height: 1.4; min-height: 38px; }
+.helperline textarea:focus { outline: none; }
+.helperline:focus-within:not(.is-small) { border-color: var(--accent); }
+.helperwhat { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; white-space: nowrap; }
+.helperwhat { min-width: 0; flex: 0 1 auto; }
+.helperwhat span { overflow: hidden; text-overflow: ellipsis; }
+.helperwhat svg, .helpersend, .helperline .tool { flex: none; }
+.helperabout { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.helpersend { min-height: 40px; }
+.helperline .tool[aria-pressed=true] { background: var(--critical); }
+.boardpage:has(.helperline:not([hidden])) .hint { bottom: 70px; }
+.boardpage:has(.helperline:not([hidden]):not(.is-small)) .hint { bottom: 116px; }
+.boardpage:has(.trackbar) .helperline, .is-showing .helperline, .boardpage:has(.helperoffer) .helperline, .is-cropping .helperline { display: none; }
+.helperstrip { position: fixed; left: 50%; bottom: 72px; transform: translateX(-50%); z-index: 30; display: flex; align-items: center; gap: 10px; max-width: calc(100vw - 24px);
+  padding: 6px 8px 6px 14px; border-radius: 22px; background: var(--surface-1); border: 1px solid var(--line); box-shadow: var(--shadow); }
+.helperstrip > span:first-of-type { overflow: hidden; text-overflow: ellipsis; }
+/* A message never lies over the line, the strip or the offer. */
+body:has(.helperline:not([hidden]):not(.is-small)) #toasts, body:has(.helperstrip) #toasts, body:has(.helperoffer) #toasts { bottom: 134px; }
+.helperdots { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line-strong); border-top-color: var(--accent); animation: helperturn 1s linear infinite; flex: none; }
+@keyframes helperturn { to { transform: rotate(1turn); } }
+[data-motion=less] .helperdots { animation: none; }
+.helperoffer { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 8; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px;
+  width: max-content; max-width: calc(100% - 24px); padding: 10px 14px; border-radius: 14px; background: var(--surface-1); border: 2px solid var(--accent); box-shadow: var(--shadow); }
+.helperoffer b { display: inline-flex; align-items: center; gap: 6px; }
+.helpercursors { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 4; }
+.helpercursor { position: absolute; left: 0; top: 0; display: flex; align-items: flex-start; gap: 2px; color: #7048e8; }
+.helpercursor svg { fill: currentColor; flex: none; }
+.helpercursor span { background: #7048e8; color: #fff; border-radius: 4px 12px 12px; padding: 4px 10px; margin-top: 12px; font-size: 13px; white-space: nowrap; }
+/* The panel stands beside the board, never over its buttons. */
+@media (min-width: 1000px) {
+  .has-helper .boardpage, .has-helper .listpage { width: calc(100% - min(440px, 100vw)); }
+}
+.helpertool svg { color: var(--accent); }
+.helperformats .tiles { max-height: min(56vh, 460px); overflow-y: auto; }
+.helperformats .tile { min-height: 64px; }
+.languagemenu { max-height: min(60vh, 460px); overflow-y: auto; }
+.menuhead { font-size: 13px; color: var(--soft); font-weight: 600; padding: 6px 10px 2px; }
+.helpernone { padding: 10px 14px; max-width: 280px; }
+.chainrun { display: inline-flex; align-items: center; gap: 6px; min-height: 38px; white-space: nowrap; padding: 4px 12px; }
+.helperanswer { display: flex; flex-direction: column; gap: 8px; line-height: 1.45; overflow-wrap: anywhere; }
+.helperanswer .is-item { padding-left: 14px; text-indent: -12px; }
+.is-lit { outline: 4px solid #f08c00 !important; outline-offset: 3px; border-radius: 10px; animation: helperlit .8s ease-in-out 5 alternate; }
+@keyframes helperlit { to { outline-offset: 7px; } }
+[data-motion=less] .is-lit { animation: none; }
+.offeredit { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-left: 3px solid var(--accent); background: var(--surface-2); border-radius: 0 8px 8px 0;
+  overflow-wrap: anywhere; white-space: pre-wrap; }
+.offeredit del { color: var(--soft); }
+.offeredit ins { text-decoration: none; font-weight: 600; }
+.talksummary { padding: 8px 10px; background: var(--surface-2); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.soundlines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; max-height: 46vh; overflow-y: auto; }
+.soundline { display: flex; gap: 10px; width: 100%; text-align: left; border: 0; background: transparent; color: var(--text); padding: 8px 6px; border-radius: 8px; min-height: 36px; }
+.soundline:hover { background: var(--hover); }
+.soundline time { color: var(--soft); font-variant-numeric: tabular-nums; flex: none; }
+.voicewords { display: flex; flex-direction: column; gap: 4px; }
+.voicewords .soundlines { max-height: 220px; }
+.storytitles { margin: 0; padding: 6px 10px; text-align: center; font-size: 17px; background: #1f2329; color: #fff; border-radius: 8px; }
+.storytitles[hidden] { display: none; }
+@media (max-width: 700px) {
+  .helperline { left: 6px; right: 6px; width: auto; min-width: 0; transform: none; bottom: calc(66px + env(safe-area-inset-bottom)); z-index: 9; }
+  .helperline.is-small { display: none; }
+  .helperwhat, .helpersend, .helperline .tool, .soundline, .helperstrip button, .offeredit button, .chainrun { min-height: 44px; }
+  .helperline .tool { width: 44px; }
+  .helperline textarea { font-size: 16px; min-height: 44px; }
+  .helperabout { display: none; }
+  .helperstrip { bottom: calc(126px + env(safe-area-inset-bottom)); width: max-content; }
+  .helperoffer { left: 6px; right: 6px; transform: none; width: auto; max-width: none; bottom: calc(66px + env(safe-area-inset-bottom)); }
+  .helperoffer button { min-height: 44px; }
+  body:has(.helperline:not([hidden]):not(.is-small)) #toasts, body:has(.helperstrip) #toasts, body:has(.helperoffer) #toasts { bottom: calc(210px + env(safe-area-inset-bottom)); }
+  .boardpage:has(.helperoffer) .properties, .boardpage:has(.helperline:not([hidden]):not(.is-small)) .properties { display: none; }
+}

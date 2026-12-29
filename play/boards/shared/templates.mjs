@@ -2,11 +2,15 @@
 import { createObject } from "./objects.mjs";
 import { buildDiagram } from "./diagram.mjs";
 import { buildNotes } from "./layout.mjs";
+import { buildSmart, SMART } from "./smart_templates.mjs";
+import { PIECES, SHELF } from "./template_shelf.mjs";
+import { tableFromRows } from "./widget_table.mjs";
 
 const FRAME_GAP = 100;
 const HINT_WIDTH = 520;
+const PIECE_STEP = 380;
 
-const TEMPLATES = {
+const FIRST = {
   brainstorm: {
     title: "Мозговой штурм", summary: "Вопрос, идеи всех, выбор голосами",
     frames: [
@@ -78,15 +82,24 @@ const TEMPLATES = {
   },
 };
 
+const TOPIC_OF_FIRST = { brainstorm: "meet", core_loop: "game", level_flow: "game", screen_flow: "game", retro: "meet", roadmap: "plan",
+  moodboard: "art" };
+const TEMPLATES = { ...Object.fromEntries(Object.entries(FIRST).map(([id, template]) => [id, { topic: TOPIC_OF_FIRST[id], ...template }])),
+  ...SHELF, ...SMART };
+
+const hasExample = ({ frames }) => frames.some(frame => frame.example);
+
 export function listTemplates() {
-  return Object.entries(TEMPLATES).map(([id, { title, summary }]) => ({ id, title, summary }));
+  return Object.entries(TEMPLATES).map(([id, template]) => ({ id, title: template.title, summary: template.summary, topic: template.topic,
+    has_example: hasExample(template) }));
 }
 
 export function hasTemplate(id) {
   return Object.hasOwn(TEMPLATES, id);
 }
 
-export function buildTemplate(id, { x = 0, y = 0, z = 0 } = {}) {
+// filled: with an example of how others filled it in; otherwise every note says what to write there.
+export function buildTemplate(id, { x = 0, y = 0, z = 0, filled = false } = {}) {
   const { title, summary, frames } = TEMPLATES[id];
   const objects = [createObject("text", { x, y, z: z + 1, width: HINT_WIDTH, height: 62, text: title, textSize: 48, bold: true }),
     createObject("text", { x, y: y + 72, z: z + 2, width: 700, height: 31, text: summary, textSize: 24, color: "gray" })];
@@ -96,15 +109,34 @@ export function buildTemplate(id, { x = 0, y = 0, z = 0 } = {}) {
     let built;
     if (sheet.diagram) {
       built = buildDiagram({ ...at, text: sheet.diagram, direction: sheet.direction });
+    } else if (sheet.things) {
+      built = buildSmart(sheet, at);
     } else if (sheet.empty) {
       const frame = createObject("frame", { x: at.x, y: at.y, z: at.z, text: sheet.title, width: sheet.width, height: sheet.height });
       built = { frame, objects: [frame] };
     } else {
-      built = buildNotes({ ...at, notes: sheet.notes, color: sheet.color, columns: sheet.columns });
+      built = buildNotes({ ...at, notes: (filled && sheet.example) || sheet.notes, color: sheet.color, columns: sheet.columns });
     }
     built.frame.order = index + 1;
     objects.push(...built.objects);
     left += built.frame.width + FRAME_GAP;
   }
   return objects;
+}
+
+// ---------------------------------------------------------------- small pieces for an open board
+
+export const listPieces = () => Object.entries(PIECES).map(([id, { title, type }]) => ({ id, title, type }));
+export const hasPiece = id => Object.hasOwn(PIECES, id);
+
+export function buildPiece(id, { x = 0, y = 0, z = 0 } = {}) {
+  const { type, set, titles, color, rows } = PIECES[id];
+  if (type === "frames") {
+    return titles.flatMap((title, index) => {
+      const { frame, objects } = buildNotes({ x: x + index * PIECE_STEP, y, z: z + 10 + index * 100, title, notes: ["", "", ""], color,
+        columns: 1 });
+      return objects.map(object => (object.id === frame.id ? { ...frame } : object));
+    });
+  }
+  return [createObject(type, { x, y, z: z + 1, ...(type === "table" ? tableFromRows(rows) : set) })];
 }

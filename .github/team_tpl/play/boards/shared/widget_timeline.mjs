@@ -9,9 +9,9 @@ const HEAD = 54;
 const BAR = 34;
 const ROW_MARGIN = 8;
 const DAY_MS = 86400000;
-const DAY_WIDTH = { day: 34, week: 13, month: 4 };
+const DAY_WIDTH = { day: 34, week: 13, month: 4, quarter: 1.7, year: 0.7 };
 const WIDEST = 3600;
-const SMALLEST_SPAN = { day: 14, week: 42, month: 120 };
+const SMALLEST_SPAN = { day: 14, week: 42, month: 120, quarter: 365, year: 1095 };
 const MONTHS = ["янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
 
 export const dayNumber = text => Math.round(Date.parse(`${text}T00:00:00Z`) / DAY_MS);
@@ -87,9 +87,15 @@ function headParts(object, { span, left, width, height }, theme) {
   for (let day = span.from; day <= span.until; day++) {
     const { day: number, month, year, weekday } = partsOfDay(day);
     const x = left + (day - span.from) * span.dayWidth;
-    if (number === 1 || day === span.from) {
-      months.push({ text: `${MONTHS[month]} ${year}`, x: x + 6, y: object.y + 20, day });
+    // Far away a month is narrower than its name: then the years are named above and the months or quarters below.
+    const isLong = span.scale === "quarter" || span.scale === "year";
+    if (day === span.from || (number === 1 && (!isLong || month === 0))) {
+      months.push({ text: isLong ? String(year) : `${MONTHS[month]} ${year}`, x: x + 6, y: object.y + 20, day });
       line.push(`M${x} ${object.y}v${height}`);
+    }
+    if (isLong && number === 1 && (span.scale === "quarter" || month % 3 === 0)) {
+      marks.push({ text: span.scale === "quarter" ? MONTHS[month] : `${month / 3 + 1} кв`, x: x + 4, y: object.y + 44 });
+      line.push(`M${x} ${object.y + 28}v${height - 28}`);
     }
     const isMark = span.scale === "day" || (span.scale === "week" && weekday === 0) || (span.scale === "month" && [1, 15].includes(number));
     if (isMark) {

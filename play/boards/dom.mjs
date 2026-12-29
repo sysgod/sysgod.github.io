@@ -1,5 +1,6 @@
 // Small helpers for the interface. Text always goes in as text, never as HTML, so nothing typed on a board can run.
 import { icon } from "./icons.mjs";
+import { mayTake } from "./take_guard.mjs";
 
 const TOAST_MS = 5000;
 const EDGE = 8;
@@ -57,7 +58,12 @@ export function openDialog(title, content, { wide = false, onClose = () => {} } 
     }
   };
   const onKey = event => {
-    if (event.key === "Escape") {
+    // Of two windows one over another only the upper one hears the keys.
+    if (layer !== [...document.querySelectorAll(".layer")].at(-1)) {
+      return;
+    }
+    // A menu opened from the window lies over it and closes first.
+    if (event.key === "Escape" && !document.querySelector(".menu")) {
       event.stopPropagation();
       event.preventDefault();
       close();
@@ -157,9 +163,26 @@ export function openMenu(anchor, content, { className = "", isBeside = false } =
     if (event.key === "Escape") {
       event.stopPropagation();
       close();
+      return;
     }
+    const step = { ArrowDown: 1, ArrowUp: -1, Home: "first", End: "last" }[event.key];
+    const isField = event.target.closest?.("input, textarea, select") && menu.contains(event.target);
+    if (!step || isField || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) {
+      return;
+    }
+    const stops = [...menu.querySelectorAll("button:not(:disabled), a[href], input")].filter(node => node.offsetParent);
+    const index = stops.indexOf(document.activeElement);
+    const next = step === "first" ? 0 : step === "last" ? stops.length - 1 : index < 0 ? (step > 0 ? 0 : stops.length - 1)
+      : (index + step + stops.length) % stops.length;
+    event.preventDefault();
+    event.stopPropagation();
+    stops[next]?.focus();
   };
   function close() {
+    // Whoever walked the menu with keys goes back to the button that opened it.
+    if (menu.contains(document.activeElement) && anchor instanceof HTMLElement && anchor.isConnected) {
+      anchor.focus({ preventScroll: true });
+    }
     menu.remove();
     document.removeEventListener("pointerdown", outside, true);
     document.removeEventListener("keydown", onKey, true);
@@ -174,16 +197,21 @@ export function openMenu(anchor, content, { className = "", isBeside = false } =
   return close;
 }
 
+// Every file made on the page goes out through here, so a board that must not be downloaded is closed for all blocks at once.
 export function saveFile(name, blob) {
+  if (!mayTake("export")) {
+    toast("Эту доску нельзя скачивать: так решил её владелец или её метка", { isBad: true });
+    return;
+  }
   const address = URL.createObjectURL(blob);
   const link = element("a", { href: address, download: name.replace(/[<>:"/\\|?*]/g, "_") });
   link.click();
   setTimeout(() => URL.revokeObjectURL(address), 30000);
 }
 
-export function pickFiles(accept, isMany = false) {
+export function pickFiles(accept, isMany = false, more = {}) {
   return new Promise(resolve => {
-    const input = element("input", { type: "file", accept, multiple: isMany, hidden: true, id: "filepicker", onchange: () => {
+    const input = element("input", { type: "file", accept, multiple: isMany, hidden: true, id: "filepicker", ...more, onchange: () => {
       resolve([...input.files]);
       input.remove();
     } });
