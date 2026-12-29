@@ -110,7 +110,17 @@
     document.write('<link rel="stylesheet" href="' + name + '.css?t=' + stamp + '">');
   });
   document.write('<script type="importmap">' + JSON.stringify({ imports: imports }) + '<\/script>');
-  document.write('<script type="module" src="main.mjs?t=' + stamp + '"><\/script>');
+  // For some minutes after a release the site answers "no such file" for a part of the new files, and the page would say "opening" for ever.
+  function partIsLate() {
+    var place = document.getElementById("app");
+    if (!place || !place.querySelector(".loading")) {
+      return;
+    }
+    place.innerHTML = '<div class="state whole" data-part="late"><h1>' + (navigator.onLine ? "Сайт обновляется" : "Нет связи") + '</h1>'
+      + '<p>Страница откроется сама, обычно в течение десяти минут.</p><button type="button" onclick="location.reload()">Попробовать сейчас</button></div>';
+    setTimeout(function () { location.reload(); }, 30000);
+  }
+  document.write('<script type="module" src="main.mjs?t=' + stamp + '" onerror="partIsLate()"><\/script>');
 </script>
 </head>
 <body>
