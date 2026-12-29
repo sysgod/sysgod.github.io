@@ -114,11 +114,12 @@
   function partIsLate() {
     var place = document.getElementById("app");
     if (!place || !place.querySelector(".loading")) {
-      return;
+      return false;
     }
     place.innerHTML = '<div class="state whole" data-part="late"><h1>' + (navigator.onLine ? "Сайт обновляется" : "Нет связи") + '</h1>'
       + '<p>Страница откроется сама, обычно в течение десяти минут.</p><button type="button" onclick="location.reload()">Попробовать сейчас</button></div>';
     setTimeout(function () { location.reload(); }, 30000);
+    return true;
   }
   document.write('<script type="module" src="main.mjs?t=' + stamp + '" onerror="partIsLate()"><\/script>');
 </script>

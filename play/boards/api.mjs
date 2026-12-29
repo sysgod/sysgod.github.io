@@ -36,6 +36,13 @@ export const addressOf = name => config[name];
 
 export async function loadConfig() {
   const response = await fetch(`config.json?t=${Date.now()}`);
+  if (!response.ok) {
+    // For a minute after a release the site does not find even its old files; index.html says so and opens the page again.
+    if (window.partIsLate?.()) {
+      await new Promise(() => {});
+    }
+    throw new Error(`config.json: ${response.status}`);
+  }
   Object.assign(config, await response.json());
   // On this PC the page and the service come from one local server (admin.mjs local, the gates).
   if (!config.api && location.hostname === "127.0.0.1") {
