@@ -1,0 +1,74 @@
+/* Block «rules»: rules, templates, bundles, forms. Loaded after tracker.css. */
+.ru-mark { font-size: 12px; padding: 1px 8px; border-radius: 999px; background: var(--surface-2); color: var(--soft); text-decoration: none; white-space: nowrap; }
+.ru-mark.bad { color: var(--critical); }
+.ru-mark.good { color: var(--good); }
+.ru-rule > .muted { flex: 1 1 320px; }
+.ru-rule > a:first-child { color: var(--text); text-decoration: none; }
+.ru-rule.off > a:first-child { color: var(--soft); }
+.ru-narrow { max-width: 320px; }
+.ru-search { width: 100%; max-width: 460px; }
+.ru-search input { flex: 1; min-width: 0; }
+.ru-ready { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; width: 100%; }
+.ru-card { display: flex; flex-direction: column; gap: 4px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; color: var(--text); text-decoration: none; background: var(--surface-1); }
+a.ru-card:hover { background: var(--hover); }
+.ru-card > button { margin-top: auto; align-self: flex-start; }
+.ru-card b { line-height: 1.3; }
+.panelbox h4 { margin: 8px 0 0; font-size: 13px; color: var(--soft); font-weight: 600; }
+.ru-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ru-head h2 { font-size: 19px; }
+.ru-offer { border-color: var(--accent); }
+.ru-broken { border-color: var(--critical); }
+.ru-more { width: 100%; }
+.ru-more > summary { color: var(--soft); padding: 6px 0; }
+.trashline > .ru-more { width: auto; }
+.trashline > .ru-more[open] { width: 100%; }
+/* One rule: events and branches one under another, tied by a line. */
+.ru-flow { display: flex; flex-direction: column; width: 100%; }
+.ru-node { position: relative; padding: 0 0 14px 22px; }
+.ru-node::before { content: ""; position: absolute; left: 3px; top: 6px; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); }
+.ru-node:not(:last-child)::after { content: ""; position: absolute; left: 7px; top: 17px; bottom: -4px; width: 1px; background: var(--line-strong); }
+.ru-node ul, .ru-run ul { margin: 4px 0 0; padding-left: 18px; }
+.ru-log { list-style: none; margin: 0; padding: 0; width: 100%; display: flex; flex-direction: column; gap: 12px; }
+.ru-run { display: flex; gap: 10px; }
+.ru-run > div { min-width: 0; overflow-wrap: anywhere; }
+.ru-dot { flex: none; width: 9px; height: 9px; border-radius: 50%; margin-top: 6px; background: var(--good); }
+.ru-run.failed .ru-dot { background: var(--critical); }
+.ru-run.stopped .ru-dot { background: var(--amber); }
+.ru-run.skipped .ru-dot { background: var(--line-strong); }
+.ru-part-line { width: 100%; flex-wrap: wrap; }
+.ru-part-line > .grow { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+.ru-items { list-style: none; margin: 0; padding: 0; width: 100%; }
+.ru-items li { display: flex; align-items: center; gap: 10px; padding: 5px 0; border-top: 1px solid var(--line); flex-wrap: wrap; }
+.ru-items li:first-child { border-top: 0; }
+.ru-items .child { padding-left: 20px; }
+/* The builder */
+/* The buttons stay in sight below: what is scrolled to must not end under them. */
+.dialog.ru-window { width: min(720px, calc(100vw - 20px)); scroll-padding: 12px 0 90px; }
+.ru-window .ru-part { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--line); padding-top: 12px; align-items: stretch; }
+.ru-window h3 { font-size: 15px; }
+.ru-window h4 { font-size: 13px; color: var(--soft); margin: 4px 0 0; font-weight: 600; }
+.ru-window .ru-part > button { align-self: flex-start; }
+.ru-hint { padding: 8px 12px; border-radius: 8px; background: var(--hover); }
+.ru-box { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-0); }
+.ru-line { display: flex; gap: 8px; align-items: center; }
+.ru-line > select, .ru-line > input { flex: 1 1 0; min-width: 0; }
+.ru-line > .fieldline { flex: 1 1 0; min-width: 0; align-self: flex-start; }
+.ru-group { display: flex; flex-direction: column; gap: 6px; }
+.ru-group.inner { margin-left: 4px; padding-left: 12px; border-left: 2px solid var(--line-strong); }
+.ru-checks fieldset { border: 0; margin: 0; padding: 4px 0; display: flex; flex-direction: column; gap: 6px; max-height: 240px; overflow-y: auto; }
+.ru-checks summary { padding: 6px 0; overflow-wrap: anywhere; }
+.ru-words summary { color: var(--soft); font-size: 13px; padding: 4px 0; }
+.ru-words .actions { flex-wrap: wrap; }
+.ru-code { font: 13px/1.5 Consolas, monospace; }
+.ru-window footer { position: sticky; bottom: 0; background: var(--surface-1); padding: 10px 0; align-items: center; }
+@media (max-width: 700px) {
+  /* Six parts do not fit in one line: two lines are seen, a line that scrolls is not. */
+  .filters.ru-tabs { flex-wrap: wrap; overflow: visible; }
+  .ru-leaf { flex-wrap: wrap; padding: 6px 0; border-bottom: 1px solid var(--line); }
+  .ru-leaf > select { flex: 1 1 40%; }
+  .ru-leaf > input, .ru-leaf > .ru-checks { flex: 1 1 60%; }
+  .ru-rule .muted { flex-basis: 100%; }
+  .ru-window .ghost, .ru-window .primary, .ru-window select, .ru-window input:not([type=checkbox]), .ru-words summary, .ru-checks summary, .ru-more > summary, .ru-search input, .ru-search button { min-height: 44px; }
+  .ru-window .icon { min-width: 44px; }
+  .ru-window .flag { min-height: 40px; }
+}

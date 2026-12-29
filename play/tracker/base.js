@@ -1,4 +1,5 @@
 // Small shared pieces of the tracker page: safe HTML, dates, Markdown, toasts, icons.
+import { isHerFace, MURKA_FACE } from "./murka.mjs";
 
 class SafeHtml {
   constructor(text) {
@@ -44,6 +45,9 @@ const ICONS = {
   gallery: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z", overview: "M4 19V5M4 19h16M8 15l3-4 3 2 4-6", clip: "M20 11l-8 8a5 5 0 01-7-7l8-8a3 3 0 015 5l-8 8a1.500 1.500 0 01-2-2l7-7",
   table: "M4 5h16v14H4zM4 10h16M4 15h16M10 5v14", charts: "M5 20V11M10 20V5M15 20v-6M20 20V8", goals: "M12 4a8 8 0 110 16 8 8 0 010-16zM12 9a3 3 0 110 6 3 3 0 010-6z",
   portfolio: "M4 8h16v11H4zM9 8V5h6v3M4 13h16", load: "M4 20h16M6 16h4v4H6zM11 11h4v9h-4zM16 6h3v14h-3z", clock: "M12 4a8 8 0 110 16 8 8 0 010-16zM12 8v4l3 2",
+  home: "M4 11l8-7 8 7v9h-5v-6H9v6H4z", book: "M5 4h6a2 2 0 012 2v14a2 2 0 00-2-2H5zM19 4h-4a2 2 0 00-2 2v14a2 2 0 012-2h4z", tag: "M4 4h8l8 8-8 8-8-8zM8.500 8.500h.01",
+  ticket: "M4 7h16v3a2 2 0 000 4v3H4v-3a2 2 0 000-4zM14 7v10", release: "M12 3l7 4v9l-7 5-7-5V7zM5 7l7 4 7-4M12 11v10", client: "M4 20V8l8-4 8 4v12zM9 20v-6h6v6", flag: "M6 21V4h11l-2 4 2 4H6",
+  star: "M12 4l2.500 5 5.500 1-4 4 1 5.500-5-2.500-5 2.500 1-5.500-4-4 5.500-1z", murka: MURKA_FACE,
   heart: "M12 20C5 15 4 11 4 9a4 4 0 018-1 4 4 0 018 1c0 2-1 6-8 11z", form: "M5 4h14v16H5zM8 9h8M8 13h8M8 17h4", files: "M6 3h8l4 4v14H6zM14 3v4h4",
   comment: "M4 5h16v11H9l-5 4z", print: "M7 9V4h10v5M7 17H4V9h16v8h-3M7 14h10v6H7z", lock: "M6 11h12v9H6zM9 11V8a3 3 0 016 0v3",
   people: "M9 5a3 3 0 110 6 3 3 0 010-6zM3 19c0-3 3-5 6-5s6 2 6 5M16 6a3 3 0 010 5M17 14c2 0 4 2 4 5", link: "M10 14a4 4 0 006 0l3-3a4 4 0 00-6-6l-1 1M14 10a4 4 0 00-6 0l-3 3a4 4 0 006 6l1-1", repeat: "M4 11a7 7 0 0112-4l3 3M20 13a7 7 0 01-12 4l-3-3M19 4v6h-6M5 20v-6h6",
@@ -53,6 +57,9 @@ export function icon(name, size = 18) {
   return raw(`<svg class="icon" viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true"><path d="${ICONS[name] || ICONS.task}" fill="none"`
     + " stroke=\"currentColor\" stroke-width=\"1.900\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>");
 }
+
+// The sign of the assistant: the cat of Мурка, or the sign the owner or the person has set instead.
+export const face = (look = "", size = 18) => (isHerFace(look) ? icon("murka", size) : look);
 
 // ---------------------------------------------------------------- time
 
@@ -78,10 +85,22 @@ export function dayNumber(text) {
   return Math.round(Date.UTC(year, month - 1, day) / DAY);
 }
 
+// The look of dates and the zone of the clock are chosen by the person (look.js).
+let dateForm = "";
+let clockZone;
+export const setDateForm = (form, zone) => {
+  dateForm = form;
+  clockZone = zone || undefined;
+};
+export const chosenZone = () => clockZone;
+
 export function shortDate(text) {
   const date = fromIso(text);
+  if (dateForm === "iso" || dateForm === "dots") {
+    return dateForm === "iso" ? text : text.split("-").reverse().join(".");
+  }
   const near = Math.abs(date.getTime() - Date.now()) < 200 * DAY;
-  return date.toLocaleDateString("ru-RU", { day: "numeric", month: "short", ...(near ? {} : { year: "numeric" }) });
+  return date.toLocaleDateString("ru-RU", { day: "numeric", month: dateForm === "words" ? "long" : "short", ...(near ? {} : { year: "numeric" }) });
 }
 
 export function ago(time) {
@@ -99,7 +118,7 @@ export function ago(time) {
 }
 
 export function fullTime(time) {
-  return new Date(time).toLocaleString("ru-RU", { dateStyle: "medium", timeStyle: "short" });
+  return new Date(time).toLocaleString("ru-RU", { dateStyle: "medium", timeStyle: "short", timeZone: clockZone });
 }
 
 // 90 -> «1 ч 30 м»
@@ -143,12 +162,24 @@ export function plural(count, one, few, many) {
 
 const CODE_LINK = /(^|[\s(,;])([BDITP]-\d+(?:\.\d+)?)(?=$|[\s).,:;!?])/g;
 
+// Drawn stickers of thanks: `:sticker-thanks:` in any text (word_box.js offers them, block_work.css draws them).
+export const STICKERS = { thanks: "Спасибо!", great: "Отлично!", hero: "Герой дня", done: "Сделано", coffee: "Перерыв", star: "Звезда",
+  fire: "Огонь!", rocket: "Полетели!", flower: "Это тебе", hug: "Обнимаю", clever: "Гениально", calm: "Спокойно" };
+const sticker = (all, name) => STICKERS[name] ? `<span class="wk-sticker wk-s-${name}" role="img" aria-label="Наклейка: ${STICKERS[name]}"><b>${STICKERS[name]}</b></span>` : all;
+// A picture or a video kept by the tracker itself: `![name](file:id)`. The page loads it with the pass of the person (showPictures).
+const inside = (_, name, id) => /\.(webm|mp4|mov|m4v)$/i.test(name) ? `<button type="button" class="ghost" data-play="${id}">▶ ${name}</button>`
+  : `<img class="wk-inside" data-file="${id}" alt="${name}">`;
+
 function inline(escaped) {
   const codes = [];
   const kept = escaped.replace(/`([^`\n]+)`/g, (_, code) => `\u0000${codes.push(code) - 1}\u0000`);
   const marked = kept
+    .replace(/!\[([^\]\n]*)\]\(file:([\w-]{1,60})\)/g, inside)
+    .replace(/:sticker-(\w+):/g, sticker)
+    .replace(/\[([^\]\n]+)\]\((#\/[^\s)]+)\)/g, "<a href=\"$2\">$1</a>")
     .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, "<a href=\"$2\" target=\"_blank\" rel=\"noopener noreferrer\">$1</a>")
     .replace(/(^|[\s(])(https?:\/\/[^\s<]+[^\s<.,;:!?)])/g, "$1<a href=\"$2\" target=\"_blank\" rel=\"noopener noreferrer\">$2</a>")
+    .replace(/(^|[\s(])(#\/[a-z]+\/[^\s<]*[^\s<.,;:!?)])/g, "$1<a href=\"$2\">$2</a>")
     .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
     .replace(/(^|\s)_([^_\n]+)_(?=$|\s)/g, "$1<i>$2</i>")
     .replace(/~~([^~\n]+)~~/g, "<s>$1</s>")
@@ -178,6 +209,18 @@ export function markdown(text) {
       output.push(`<pre><code>${code.join("\n")}</code></pre>`);
       continue;
     }
+    if (/^\|.*\|\s*$/.test(line)) {
+      closeList();
+      const rows = [];
+      for (; i < lines.length && /^\|.*\|\s*$/.test(lines[i]); i++) {
+        rows.push(lines[i].trim().slice(1, -1).split("|").map(cell => cell.trim()));
+      }
+      i -= 1;
+      const isHeaded = rows[1]?.every(cell => /^:?-{2,}:?$/.test(cell));
+      const cells = (row, tag) => `<tr>${row.map(cell => `<${tag}>${inline(cell)}</${tag}>`).join("")}</tr>`;
+      output.push(`<table class="table">${rows.filter((_, index) => !(isHeaded && index === 1)).map((row, index) => cells(row, isHeaded && !index ? "th" : "td")).join("")}</table>`);
+      continue;
+    }
     const heading = line.match(/^(#{1,4})\s+(.+)$/);
     const item = line.match(/^\s*(?:([-*•])|\d+[.)])\s+(.+)$/);
     if (item) {
@@ -196,6 +239,8 @@ export function markdown(text) {
       output.push(`<h${heading[1].length + 2}>${inline(heading[2])}</h${heading[1].length + 2}>`);
     } else if (line.startsWith("&gt; ")) {
       output.push(`<blockquote>${inline(line.slice(5))}</blockquote>`);
+    } else if (/^-{3,}$/.test(line.trim())) {
+      output.push("<hr>");
     } else if (line.trim()) {
       output.push(`<p>${inline(line)}</p>`);
     }
@@ -222,9 +267,28 @@ export function saveFile(name, text, type) {
 
 // ---------------------------------------------------------------- messages
 
+// A pile of notices covers the work under it: the same words come once, and the oldest plain one gives way first.
+const MOST_TOASTS = 3;
+// How long a line stays is chosen by the person (look.js); a word longer than usual gets more time by itself.
+let toastSeconds = 0;
+export const setToastSeconds = seconds => { toastSeconds = seconds || 0; };
+
+function makeRoomForToast(text) {
+  const shown = [...document.querySelectorAll("#toasts .toast")];
+  const same = shown.filter(box => box.dataset.plain && box.firstChild.textContent === text);
+  same.forEach(box => box.remove());
+  const rest = shown.filter(box => !same.includes(box));
+  const extra = Math.max(0, rest.length - MOST_TOASTS + 1);
+  [...rest.filter(box => box.dataset.plain), ...rest.filter(box => !box.dataset.plain)].slice(0, extra).forEach(box => box.remove());
+}
+
 export function toast(text, { bad = false, action = "", onAction = null } = {}) {
+  makeRoomForToast(text);
   const box = document.createElement("div");
   box.className = `toast${bad ? " bad" : ""}`;
+  if (!bad && !action) {
+    box.dataset.plain = "1";
+  }
   box.append(Object.assign(document.createElement("span"), { textContent: text }));
   if (action) {
     const button = Object.assign(document.createElement("button"), { type: "button", textContent: action });
@@ -239,7 +303,7 @@ export function toast(text, { bad = false, action = "", onAction = null } = {}) 
   close.addEventListener("click", () => box.remove());
   box.append(close);
   document.getElementById("toasts").append(box);
-  setTimeout(() => box.remove(), action || bad ? 9000 : 4000);
+  setTimeout(() => box.remove(), toastSeconds ? toastSeconds * 1000 : action || bad ? 9000 : 4000);
 }
 
 export function debounce(callback, delay) {

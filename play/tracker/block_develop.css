@@ -1,0 +1,26 @@
+/* Block «develop»: the games: facts, versions, pictures by Codex. Loaded after tracker.css. */
+.dev-two { display: grid; grid-template-columns: minmax(0, 1fr) 270px; gap: 16px; align-items: start; }
+.dev-chips { display: flex; gap: 6px; flex-wrap: wrap; } .dev-chip { display: inline-flex; align-items: center; }
+.dev-strip > summary { display: none; } .dev-strip h4 { margin: 12px 0 6px; } .dev-strip div:first-of-type > h4 { margin-top: 0; }
+.dev-strip .chipbutton { gap: 6px; } .chipbutton[data-tint]:not([data-tint=""]):not(.on) { color: var(--tint); border-color: var(--tint); }
+.mark.tag[data-tint]:not([data-tint=""]) { color: var(--tint); background: color-mix(in srgb, var(--tint) 14%, var(--surface-1)); }
+.dev-dot { min-width: 28px; padding: 4px; }
+.dev-line { display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--line); } .dev-line > .row { flex: 1; min-width: 0; border: 0; }
+.dev-line.over { box-shadow: 0 -3px 0 var(--accent); } .dev-number { min-width: 26px; text-align: right; color: var(--soft); font-variant-numeric: tabular-nums; }
+.dev-line.stuck { background: color-mix(in srgb, var(--amber) 9%, transparent); } .dev-late { color: var(--critical); }
+.dev-end { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-left: 4px solid var(--accent); background: var(--surface-2); font-size: 14px; flex-wrap: wrap; }
+.dev-verdict { padding: 1px 8px; border-radius: 8px; font-size: 13px; background: var(--surface-1); } .dev-verdict.v-ok { color: var(--good); } .dev-verdict.v-tight { color: var(--amber); }
+.dev-verdict.v-late { color: var(--critical); }
+.dev-page > .actions { align-items: center; }
+.dev-bar { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; } .dev-bar i { display: block; height: 100%; background: var(--good); }
+.dev-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 330px), 1fr)); } .dev-release h3 { margin: 0; overflow-wrap: anywhere; }
+.dev-forecast dl { display: grid; gap: 4px; margin: 0; } .dev-forecast dl div { display: flex; justify-content: space-between; gap: 12px; } .dev-forecast dd { margin: 0; font-weight: 600; }
+.dev-weeks { display: flex; align-items: end; gap: 4px; height: 54px; } .dev-weeks i { flex: 1; background: var(--accent); border-radius: 3px 3px 0 0; }
+.dev-job { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; } .dev-job ol { margin: 6px 0; padding-left: 18px; font-size: 14px; }
+.dev-job li, .dev-result { overflow-wrap: anywhere; white-space: pre-line; } .dev-job li.k-question { font-weight: 600; } .dev-job.j-asks { border-color: var(--amber); }
+.dev-pull-merged, .dev-pull-approved { color: var(--good); } .dev-pull-changes { color: var(--critical); }
+@media (max-width: 900px) {
+  .dev-two { grid-template-columns: minmax(0, 1fr); } .dev-two > .dev-strip { order: -1; } .dev-strip > summary { display: flex; align-items: center; min-height: 44px; font-weight: 600; }
+  .dev-strip .chipbutton, .dev-dot, .dev-line .tb-more > summary, .dev-page .chipbutton, .dev-release .actions button { min-height: 44px; } .dev-dot, .dev-line .tb-more > summary { min-width: 44px; }
+  .dev-line .tb-more > summary { display: inline-flex; align-items: center; justify-content: center; } .dev-line .tb-menu { left: auto; right: 0; } .dev-line .tb-menu button { min-height: 44px; }
+}

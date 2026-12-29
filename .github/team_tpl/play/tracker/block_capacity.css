@@ -1,0 +1,103 @@
+/* Block «capacity» (spec TR-06): load, the plan of people, timesheets, budgets. */
+.budgetrow .linkline { border: 0; padding: 0; min-height: 36px; }
+.plot[class*=kind-] text { font-size: 11.5px; }
+.pageparts { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; margin: 0 0 8px; border-bottom: 1px solid var(--line); }
+.pageparts a { padding: 9px 12px; color: var(--soft); text-decoration: none; white-space: nowrap; border-bottom: 2px solid transparent; }
+.pageparts a.on { color: var(--text); border-color: var(--accent); font-weight: 600; }
+.hintline summary { padding: 6px 0; }
+.workload { table-layout: fixed; min-width: 720px; }
+.workload thead th:first-child { width: 230px; }
+.workload tbody th, .workload tfoot th { position: sticky; left: 0; background: var(--surface-1); z-index: 2; overflow: hidden;
+  text-overflow: ellipsis; }
+.workload tfoot th, .workload tfoot td { border-top: 1px solid var(--line-strong); }
+.workload .nowcolumn, .timesheet .nowcolumn { color: var(--text); font-weight: 600; }
+.freeday { font-size: 12px; color: var(--amber); }
+.rowname { display: inline-flex; align-items: center; gap: 8px; border: 0; background: transparent; padding: 4px 0; min-height: 36px;
+  max-width: 150px; text-align: left; vertical-align: middle; }
+.rowname:disabled { cursor: default; color: var(--text); }
+.rowname > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rowname[aria-expanded=true] { font-weight: 600; }
+.load small { position: absolute; left: 0; right: 0; bottom: 2px; font-size: 11px; color: var(--amber); }
+.load.nohours button, .load.nohours > div { background: repeating-linear-gradient(135deg, transparent 0 6px, var(--surface-2) 6px 8px); }
+.plancell > div { position: relative; height: 52px; display: flex; align-items: center; justify-content: center; }
+.plangroup th, .plangroup td { background: var(--surface-2); font-weight: 600; }
+.chipline { display: flex; gap: 8px; align-items: center; } .chipline .chip { flex: 1; }
+[data-strip-row].over > th { outline: 2px dashed var(--accent); outline-offset: -2px; }
+
+.striprow td, .striprow th { border-bottom: 1px solid var(--line); padding: 0; }
+.striprow th span { padding: 0 10px; font-size: 12px; }
+.strips { position: relative; height: calc(var(--lanes) * 34px + 8px);
+  background: repeating-linear-gradient(to right, var(--line) 0 1px, transparent 1px calc(100% / var(--columns))); }
+.strip { position: absolute; top: calc(var(--lane) * 34px + 5px); height: 28px; border: 0; border-radius: 6px;
+  border-left: 4px solid var(--tone, var(--c1)); background: var(--surface-2); color: var(--text);
+  font-size: 13px; padding: 0 6px; text-align: left; overflow: hidden; white-space: nowrap; cursor: grab; touch-action: pan-y pan-x;
+    user-select: none; -webkit-touch-callout: none; }
+.strip[data-strip-kind=""] { cursor: pointer; }
+.strip span { pointer-events: none; } .strip.held { box-shadow: var(--shadow); transform: scale(1.02); }
+.strip.picked { outline: 2px solid var(--accent); } .strip.vacant { background: transparent; border: 1px dashed var(--line-strong);
+  border-left: 4px solid var(--amber); }
+.strip [data-side] { position: absolute; top: 0; bottom: 0; width: 9px; cursor: ew-resize; } .strip [data-side=first] { left: 0;
+  } .strip [data-side=last] { right: 0; }
+.strip:hover [data-side] { background: var(--line-strong); opacity: .5; }
+
+.threecell { border-left: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: 3px 4px; }
+.threecell button { position: relative; display: block; width: 100%; height: 24px; margin: 2px 0; border: 0; border-radius: 4px;
+  background: transparent; text-align: left; padding: 0 6px; font-size: 13px; }
+.threecell button i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 0 4px 4px 0; opacity: .3; min-width: 2px; }
+.threecell button span { position: relative; } .threecell button:disabled { color: var(--soft); cursor: default; } .threecell button.open {
+  outline: 2px solid var(--accent); }
+.legend i.side-plan, .side-plan i { background: var(--c1); } .legend i.side-estimate, .side-estimate i { background: var(--c2);
+  } .legend i.side-actual, .side-actual i { background: var(--c3); }
+
+.timesheet { border-collapse: separate; border-spacing: 0; width: 100%; }
+.timesheet th, .timesheet td { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: left; font-weight: 400;
+  white-space: nowrap; }
+.timesheet thead th { color: var(--soft); font-size: 13px; }
+.timesheet tbody th { max-width: 320px; overflow: hidden; text-overflow: ellipsis; position: sticky; left: 0; background: var(--surface-1);
+  z-index: 1; }
+.timesheet small { display: block; font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
+.timesheet input { width: 64px; text-align: right; } .timesheet .suggested th { opacity: .75; }
+.sheetline { display: grid; grid-template-columns: 1fr 76px auto; gap: 8px; align-items: center; padding: 8px 0;
+  border-bottom: 1px solid var(--line); } .sheetline small { display: block; font-size: 12px; }
+.sheetline input { width: 76px; min-height: 44px; text-align: right; }
+.sheetstate { border-left: 3px solid var(--line-strong); padding-left: 10px; } .sheetstate b { margin-right: 8px; }
+.sheetstate.state-returned, .sheetcell.state-returned { border-color: var(--critical); } .sheetstate.state-sent, .sheetcell.state-sent {
+  border-color: var(--amber); }
+.sheetstate.state-approved, .sheetcell.state-approved { border-color: var(--good); }
+.sheetcell { display: block; border-left: 3px solid var(--line-strong); padding: 4px 8px; color: var(--text); text-decoration: none;
+  min-height: 44px; } .sheetword { display: block; font-size: 12px; color: var(--soft); }
+.badrow td { background: var(--surface-2); }
+
+.budget { width: 100%; } .budget p { margin-top: 4px; }
+.budgetline { position: relative; height: 12px; border-radius: 6px; background: var(--surface-2); }
+.budgetline i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 6px; background: var(--c1); min-width: 2px; }
+.tone-near .budgetline i { background: var(--amber); } .tone-over .budgetline i { background: var(--critical); }
+.budgetline u { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -2px; background: var(--text); }
+.budgetrow { width: 100%; padding: 10px 0; border-top: 1px solid var(--line); } .totalrow { border-top-color: var(--line-strong); }
+.rateowner { width: 100%; padding: 8px 0; border-top: 1px solid var(--line); }
+
+.numbers.fieldline, fieldset.numbers { border: 0; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(auto-fill,
+  minmax(58px, 1fr)); gap: 8px; }
+fieldset.numbers legend { padding: 0 0 4px; color: var(--soft); font-size: 13px; } fieldset.numbers label { display: flex;
+  flex-direction: column; font-size: 12px; color: var(--soft); }
+fieldset.numbers input { padding: 6px; color: var(--text); font-size: 15px; }
+
+.fill.c1, .dot.c1 { fill: var(--c1); } .fill.c2, .dot.c2 { fill: var(--c2); } .fill.c3, .dot.c3 { fill: var(--c3); } .fill.c4, .dot.c4 {
+  fill: var(--c4); } .fill.c5, .dot.c5 { fill: var(--c5); } .fill.c6, .dot.c6 { fill: var(--c6); }
+.stem { stroke-width: 2; } .stem.c1 { stroke: var(--c1); } .dot { stroke: var(--surface-1); stroke-width: 2; }
+.line.c3 { stroke: var(--c3); } .line.c4 { stroke: var(--c4); } .line.c5 { stroke: var(--c5); } .line.c6 { stroke: var(--c6); }
+.line.dashed { stroke-dasharray: 6 4; opacity: .7; } .limitline { stroke: var(--soft); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.plot .limitname { fill: var(--text); } .hit { fill: transparent; } .hit[data-act] { cursor: pointer; } .hit[data-act]:hover {
+  fill: var(--text); fill-opacity: .06; }
+
+@media (max-width: 860px) {
+  .chipbutton[data-act="sheet-day"] { gap: 6px; }
+  .workload { min-width: 480px; } .workload thead th:first-child { width: 132px; }
+  .rowname { max-width: 116px; min-height: 44px; } .pageparts a { min-height: 44px; display: inline-flex; align-items: center; }
+  /* The hours of a person open with a press on the name. */
+  .workload th [data-act="capacity"] { display: none; }
+  .chipline .ghost { min-height: 44px; }
+  .strips { height: calc(var(--lanes) * 50px + 8px); } .strip { height: 44px; top: calc(var(--lane) * 50px + 5px); }
+  .threecell button { height: 44px; }
+}
+@media print { .pageparts, .loadviews, .hintline { display: none; } }

@@ -1,0 +1,3 @@
+/* Block «app»: the tracker without a network. */
+.app-from { font-size: 13px; white-space: nowrap; }
+@media (max-width: 760px) { .app-from { display: none; } }

@@ -1,0 +1,69 @@
+/* Block «access»: who may come in and see what. Loaded after tracker.css. */
+.accessentry { flex-wrap: wrap; } .accessentry .grow { flex: 1 1 220px; } .accessentry a { flex: none; color: var(--accent); }
+.accessentry .flag { flex: 1 1 220px; align-items: flex-start; }
+.accesslist { display: flex; flex-direction: column; gap: 2px; max-height: min(52vh, 460px); overflow: auto; }
+.accessrow { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 40px; }
+.accessrow span { min-width: 0; overflow-wrap: anywhere; } .accessrow select { flex: none; width: auto; max-width: 55%; }
+.accessline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.settinggrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; width: 100%; }
+fieldset.checks { border: 0; padding: 0; margin: 0; min-width: 0; } fieldset.checks legend { padding: 0 0 4px; color: var(--soft); font-size: 13px; }
+.checkrow { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.checkrow .flag { flex: none; max-width: 100%; white-space: nowrap; }
+.dialog fieldset.checks { max-height: 46vh; overflow: auto; }
+.longlist { max-height: 56vh; overflow: auto; } .longlist p { margin: 4px 0; overflow-wrap: anywhere; } .longlist h3 { font-size: 15px; margin-top: 10px; }
+.picktable { display: none; }
+.scopelist { margin: 0; padding-left: 20px; } .scopelist li { margin: 4px 0; }
+
+/* groups */
+.teamgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+.teamcard h3 { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; overflow-wrap: anywhere; } .teamcard h3 a { text-decoration: none; }
+.teamcard p { margin: 0; }
+.teamday { display: grid; grid-template-columns: 90px 1fr; gap: 10px; padding: 6px 0; border-top: 1px solid var(--line); width: 100%; }
+.teamday a { color: var(--text); overflow-wrap: anywhere; }
+
+/* «Управление»: two rows, the groups and the parts of one group */
+.admingroups { display: flex; gap: 4px; overflow-x: auto; border-bottom: 1px solid var(--line); }
+.admingroups a { padding: 9px 12px; color: var(--soft); text-decoration: none; border-bottom: 2px solid transparent; white-space: nowrap; }
+.admingroups a.on { color: var(--text); font-weight: 600; border-color: var(--accent); }
+
+/* what the studio puts on every page */
+.announce { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: var(--surface-1); border: 1px solid var(--line);
+  border-left: 4px solid var(--amber); border-radius: 10px; padding: 8px 12px; margin: 0 0 10px; overflow-wrap: anywhere; }
+.announce.quiet { border-left-color: var(--line-strong); }
+.firststeps { background: var(--surface-1); border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin: 0 0 12px; }
+.firststeps h3 { font-size: 15px; } .firststeps ol { padding-left: 22px; } .firststeps li { margin: 6px 0; }
+.spacemark { font-size: 13px; border-radius: 999px; padding: 3px 10px; background: var(--surface-2); white-space: nowrap; }
+.spacemark.istrial { background: var(--amber); color: var(--surface-1); font-weight: 600; }
+body.owncolor .primary { background: var(--studio); border-color: var(--studio); color: var(--studio-ink); }
+body.owncolor .side { border-top: 4px solid var(--studio); }
+
+/* the lock of this device: nothing behind it can be read */
+.lockscreen { position: fixed; inset: 0; width: 100vw; height: 100vh; max-width: none; max-height: none; margin: 0; border: 0; padding: 24px;
+  background: var(--surface-0, var(--surface-1)); color: var(--text); }
+.lockscreen[open] { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; text-align: center; }
+.lockscreen::backdrop { background: var(--surface-1); }
+body.islocked #app, body.islocked #layer { visibility: hidden; }
+
+/* a project by an address */
+.outside .shared { max-width: 1200px; margin: 0 auto; padding: 16px; } .shared h1 { font-size: 22px; overflow-wrap: anywhere; }
+.sharedcard { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; background: var(--surface-1); border: 1px solid var(--line); border-radius: 8px;
+  padding: 9px 12px; margin-top: 6px; overflow-wrap: anywhere; }
+.sharedcard.isdone > span:first-child, .sharedbar .isdone { text-decoration: line-through; color: var(--soft); }
+.shared .late { color: var(--critical); }
+.sharedbars { display: flex; flex-direction: column; gap: 6px; overflow-x: auto; } .barends { display: flex; justify-content: space-between; margin-left: 40%; }
+.sharedbar { display: grid; grid-template-columns: 40% 1fr; align-items: center; min-height: 28px; } .sharedbar span { overflow-wrap: anywhere; padding-right: 10px; }
+.sharedbar i { position: relative; height: 16px; background: var(--surface-2); border-radius: 4px; }
+.sharedbar b { position: absolute; top: 0; bottom: 0; min-width: 4px; background: var(--accent); border-radius: 4px; } .sharedbar b.islate { background: var(--critical); }
+.sharedbar b.diamond { width: 12px !important; height: 12px; top: 2px; bottom: auto; transform: rotate(45deg); border-radius: 2px; background: var(--violet); }
+.lookbox { width: min(1100px, 96vw); max-height: 92vh; overflow: auto; } .lookhead { display: flex; justify-content: space-between; align-items: center; }
+
+@media (max-width: 760px) {
+  .accessentry button, .accessentry .ghost, .admingroups a, .teamcard button, .accessline .ghost, .announce button, .firststeps button, .shared .chipbutton,
+  .shared .calendarhead button, .overview .filters.flat .chipbutton { min-height: 44px; }
+  .admingroups a { display: flex; align-items: center; }
+  .announce button { min-width: 44px; }
+  .accessrow { min-height: 48px; } .accessrow select { min-height: 44px; }
+  fieldset.checks .flag, .panelbox .flag { min-height: 44px; align-items: center; }
+  .teamday { grid-template-columns: 1fr; gap: 2px; }
+  .spacemark { max-width: 34vw; overflow: hidden; text-overflow: ellipsis; }
+}

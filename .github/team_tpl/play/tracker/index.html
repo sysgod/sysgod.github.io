@@ -9,16 +9,48 @@
 <!-- Studio tracker (spec Tools/Tracker/Docs/Specs/TR-01). The site is public: this page holds no data and no secrets.
      Access = a personal token got for a one-time code from Мурка; it lives in localStorage and goes only into the Authorization header. -->
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="manifest" href="manifest.json">
 <script>
   // Pages are cached for ten minutes: one stamp for all files, so a half-old page never runs.
   var stamp = Date.now();
-  var names = ["base", "api", "views", "games", "card", "dialogs", "charts", "table", "gantt", "plans", "slides", "team"];
+  // The common files, then one line per block: its own files besides block_<name>.js and block_<name>.css.
+  var common = ["hooks", "blocks", "base", "api", "views", "card", "dialogs"];
+  var blocks = {
+    work: ["my_work", "project_page", "messages", "room", "word_box", "talk", "text_merge", "lines", "look", "item_files", "item_menu", "item_parts", "list_view", "list_tools", "list_keys", "list_drag", "table_keys", "project_tabs", "home_page", "person_page",
+      "pages_page", "news_page", "overview_parts", "search_page", "inbox_page", "my_modes", "first_steps"],
+    access: ["project_access", "staff", "account", "account_people", "qr", "access_kit", "access_links", "access_requests", "teams", "people_care", "studio_page",
+      "studio_keep", "studio_look", "programs", "my_access", "account.css"],
+    fields: ["table", "table_page", "kinds_look", "field_look", "field_lines", "field_window", "fields_page", "people_fields", "kinds_page", "my_fields", "tables_page", "thing_talk"],
+    dates: ["calendar", "clock", "gantt", "gantt_drag", "gantt_tools", "plan_view", "plan_public", "workdays", "ties", "repeat"],
+    rules: ["rules", "rule_words", "rule_edit", "templates_page", "bundles_page", "forms", "form_edit"],
+    capacity: ["scale_parts", "strip_drag", "workload", "people_plan", "load_compare", "time", "timesheet", "time_setup", "budgets", "plots"],
+    reports: ["health", "goals", "goal_words", "goal_ask", "goal_page", "goal_map", "thing_views", "portfolios", "portfolio_table", "portfolio_plan", "portfolio_talk",
+      "charts", "chart_words", "own_charts", "chart_image", "chart_drag", "sheets", "live_links", "report", "slides"],
+    clients: ["service_kit", "service_desk", "service_rules", "service_ask", "kb_page", "clients_page", "client_portal", "mail_page"],
+    develop: ["games", "codex", "develop_kit", "develop_team", "develop_releases", "develop_git"],
+    links: ["connections", "meetings", "meeting_items", "dev_page", "doors_page", "card_apps", "imports_page", "focus", "link_shows", "board_shows"],
+    app: ["offline_desk"],
+    ai: ["ai_panel", "ai_places", "ai_words", "ai_step", "ai_desk", "ai_call"],
+  };
   var imports = {};
-  names.forEach(function (name) {
+  function add(name) {
     imports["tracker/" + name] = new URL(name + ".js?t=" + stamp, location.href).href;
-  });
+  }
+  function style(name) {
+    document.write('<link rel="stylesheet" href="' + name + '.css?t=' + stamp + '">');
+  }
+  common.forEach(add);
   imports["tracker/live"] = new URL("live.mjs?t=" + stamp, location.href).href;
-  document.write('<link rel="stylesheet" href="tracker.css?t=' + stamp + '">');
+  imports["tracker/offline"] = new URL("offline.mjs?t=" + stamp, location.href).href;
+  imports["tracker/install"] = new URL("install.mjs?t=" + stamp, location.href).href;
+  style("tracker");
+  Object.keys(blocks).forEach(function (name) {
+    ["block_" + name].concat(blocks[name]).forEach(function (file) {
+      file.endsWith(".css") ? style(file.slice(0, -4)) : add(file);
+    });
+    style("block_" + name);
+  });
   document.write('<script type="importmap">' + JSON.stringify({ imports: imports }) + '<\/script>');
   document.write('<script type="module" src="app.js?t=' + stamp + '"><\/script>');
 </script>

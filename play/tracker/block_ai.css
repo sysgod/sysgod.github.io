@@ -1,0 +1,57 @@
+/* The assistant in the tracker (SK-02). The panel at the side has its own file, assistant_panel.css. */
+.ai-top { min-width: 38px; font-size: 18px; color: var(--accent); }
+.ai-top[aria-pressed=true] { background: var(--hover); border-color: var(--accent); }
+/* The panel stands beside the page, not over it: the card and the page make room. */
+@media (min-width: 1001px) {
+  html.ai-open #app { margin-right: 440px; }
+  html.ai-open .card { right: 440px; width: min(680px, calc(100vw - 460px)); }
+  html.ai-open .shade { right: 440px; }
+  html.ai-open .ai-call { left: calc(50% - 220px); width: min(560px, calc(100vw - 480px)); }
+  html.ai-open .ai-call.is-folded { left: auto; right: 456px; }
+  html.ai-open #toasts { left: calc(50% - 220px); }
+}
+.ai-box .chipbutton { min-height: 36px; }
+.ai-card-line { margin: 0; }
+.ai-decision { border-left: 3px solid var(--accent); width: 100%; }
+.ai-decision textarea, .ai-made textarea { width: 100%; resize: vertical; }
+.ai-decision p, .ai-decision ul { margin: 0; }
+.ai-fields { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; }
+.ai-fields dt { color: var(--soft); }
+.ai-fields dd { margin: 0; overflow-wrap: anywhere; }
+.ai-long { overflow-wrap: anywhere; white-space: pre-wrap; margin: 0; }
+blockquote.ai-long { border-left: 3px solid var(--line-strong); padding-left: 10px; }
+.ai-advice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; margin-bottom: 8px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 10px; background: var(--surface-1); }
+.ai-inbox { margin-bottom: 8px; }
+.ai-siri { margin: 0; padding-left: 20px; }
+.ai-voice { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.ai-voice .on { background: var(--critical); color: #fff; }
+.ai-wishlist select { min-height: 34px; }
+.ai-made { display: grid; }
+.ai-step-more { display: grid; gap: 10px; padding-top: 8px; }
+.ai-file { align-self: flex-start; }
+.ai-sender .inline { width: 100%; }
+.ai-sender input { flex: 1; min-width: 0; }
+.ai-sender [data-ai-lines] { display: grid; gap: 8px; width: 100%; }
+.ai-call { position: fixed; z-index: 40; left: 50%; bottom: 20px; transform: translateX(-50%); width: min(720px, calc(100vw - 24px)); max-height: calc(100dvh - 40px); overflow: auto; display: grid; gap: 10px;
+  padding: 12px 14px; background: var(--surface-1); border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: var(--shadow); }
+.ai-call header { display: flex; align-items: center; gap: 8px; }
+.ai-call p { margin: 0; }
+.ai-call.is-folded { left: auto; right: 16px; transform: none; width: min(320px, calc(100vw - 24px)); }
+.ai-call.is-folded .ai-faces, .ai-call.is-folded .actions { display: none; }
+.ai-faces { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+/* Short messages of the page stand above: below they would lie on the buttons of the call. */
+body.ai-calling #toasts { bottom: auto; top: 70px; }
+/* The end of the page can always be scrolled out from under the call. */
+body.ai-calling main, body.ai-calling .cardbody { padding-bottom: 260px; }
+.ai-faces figure { position: relative; margin: 0; aspect-ratio: 4 / 3; border-radius: 10px; overflow: hidden; background: var(--surface-2); }
+.ai-faces video { width: 100%; height: 100%; object-fit: cover; }
+.ai-faces figure.is-dark { aspect-ratio: auto; height: 52px; }
+.ai-faces .is-dark video { visibility: hidden; }
+.ai-faces figcaption { position: absolute; left: 8px; bottom: 6px; padding: 1px 8px; border-radius: 6px; background: #000a; color: #fff; font-size: 13px; }
+@media (max-width: 900px) {
+  .ai-box .chipbutton, .ai-inbox .chipbutton, .ai-card-line button, .ai-advice button, .ai-decision button, .ai-voice button, .ai-wishlist > *, .ai-words-window footer button, .ai-call button, .ai-top, .ai-file, .ai-page button,
+  .ai-page .chipbutton { min-height: 44px; }
+  .ai-top { min-width: 44px; }
+  .ai-call { bottom: 70px; }
+}
+@media print { .ai-call, .ai-advice { display: none; } }

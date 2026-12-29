@@ -1,0 +1,128 @@
+/* Block «reports»: goals, portfolios, charts, reports, slides. Loaded after tracker.css. */
+
+/* ---------- a page of charts: six columns, a chart takes 2, 3, 4 or all 6 of them */
+.chartgrid { grid-template-columns: repeat(6, minmax(0, 1fr)); grid-auto-flow: row; }
+.chart { position: relative; grid-column: span 3; }
+.chart.w2 { grid-column: span 2; } .chart.w4 { grid-column: span 4; } .chart.w6 { grid-column: span 6; }
+.chart.h2:not(.words) { min-height: 520px; }
+.chart > header { display: flex; align-items: center; gap: 8px; }
+.chart > header h3 { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.chart > header[data-chart-move] { cursor: grab; }
+.chart.words { background: transparent; border-color: transparent; }
+.chart.words:hover { border-color: var(--line); }
+.chartmenu { min-width: 34px; }
+.chartedge { position: absolute; right: 2px; bottom: 2px; width: 16px; height: 16px; cursor: nwse-resize;
+  border-right: 2px solid var(--line-strong); border-bottom: 2px solid var(--line-strong); border-radius: 0 0 6px 0; opacity: 0; }
+.chart:hover .chartedge { opacity: .8; }
+.chart.moving { opacity: .5; } .chart.before { box-shadow: -4px 0 0 var(--accent); } .chart.after { box-shadow: 4px 0 0 var(--accent); }
+.chartadd { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 12px 0; }
+button.hbar, .slicename, button.bignumber { font: inherit; color: var(--text); background: none; border: 0; padding: 0; text-align: left;
+  cursor: pointer; }
+button.hbar { width: 100%; min-height: 24px; border-radius: 4px; } button.hbar:hover, .slicename:hover { background: var(--hover); }
+button.hbar:disabled, .slicename:disabled { cursor: default; background: none; }
+.hbar i { position: relative; }
+.hbar b.c1 { background: var(--c1); } .hbar b.c2 { background: var(--c2); } .hbar b.c3 { background: var(--c3); }
+.hbar b.c4 { background: var(--c4); } .hbar b.c5 { background: var(--c5); } .hbar b.c6 { background: var(--c6); }
+.hbar u { position: absolute; top: -4px; bottom: -4px; width: 0; border-left: 2px dashed var(--soft); }
+.marknote { color: var(--soft); font-size: 13px; } .marknote u { display: inline-block; height: 12px; margin-right: 6px;
+  border-left: 2px dashed var(--soft); vertical-align: -2px; }
+.slicename { min-height: 26px; padding: 0 6px; border-radius: 6px; } .donut .slice { cursor: pointer; }
+button.bignumber { font-size: 44px; font-weight: 700; text-align: left; align-self: flex-start; }
+.stem.c2 { stroke: var(--c2); } .stem.c3 { stroke: var(--c3); } .stem.c4 { stroke: var(--c4); } .stem.c5 { stroke: var(--c5); } .stem.c6 {
+  stroke: var(--c6); }
+.line.c3 { stroke: var(--c3); } .line.c4 { stroke: var(--c4); } .line.c5 { stroke: var(--c5); } .line.c6 { stroke: var(--c6); }
+.dialog.chartwindow { width: min(1400px, 96vw); max-width: 96vw; max-height: 94vh; }
+.partslist { max-height: 56vh; overflow: auto; }
+.partline { display: flex; gap: 10px; align-items: center; min-height: 40px; padding: 4px 6px; color: var(--text); text-decoration: none;
+  border-bottom: 1px solid var(--line); }
+.partline:hover { background: var(--hover); } .partline .grow { min-width: 0; overflow: hidden; text-overflow: ellipsis; } .partline b {
+  font-variant-numeric: tabular-nums; }
+.presets { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; margin-bottom: 12px; }
+.preset { display: flex; gap: 10px; align-items: center; text-align: left; justify-content: flex-start; min-height: 56px; }
+.dialog .askmore { border-top: 1px solid var(--line); padding: 6px 0; } .askmore summary { cursor: pointer; min-height: 32px; display: flex;
+  align-items: center; color: var(--soft); }
+.askmore summary::before { content: "›"; display: inline-block; width: 16px; transition: transform .15s; } .askmore[open] summary::before {
+  transform: rotate(90deg); }
+
+/* ---------- pages of reports, own tabs */
+.sheethead, .thingline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; width: 100%; }
+.starred { font-size: 20px; } .starred.on { color: var(--amber); }
+.pageparts > button { white-space: nowrap; }
+.viewtab { display: inline-flex; align-items: center; }
+.lineclamp { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 80px; flex-basis: 200px; }
+
+/* ---------- goals */
+.mission { font-size: 18px; font-weight: 600; margin: 0 0 4px; }
+.switch { display: inline-flex; gap: 4px; }
+.goal h3 a, .goalpage h2 { color: var(--text); text-decoration: none; } .goal h3 a:hover { text-decoration: underline; }
+.goaltable th a, .portfoliotable th a { color: inherit; text-decoration: none; white-space: nowrap; } .goaltable th a.on,
+  .portfoliotable th a.on { color: var(--accent); }
+.goaltable tr.done { opacity: .65; }
+.tablewrap { width: 100%; overflow-x: auto; }
+.goalpage .stack { display: flex; flex-direction: column; gap: 8px; width: 100%; }
+.goalpage .ghost.on { color: var(--critical); }
+.goalhistory .change { padding: 4px 0; }
+.goalmap { position: relative; width: 100%; }
+.maptools { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+.mapview { overflow: auto; height: min(70vh, 640px); border: 1px solid var(--line); border-radius: 10px; background: var(--surface-1);
+  cursor: grab; }
+.mapground { position: relative; overflow: hidden; min-width: 100%; } .mapsheet { position: relative; transform-origin: 0 0; }
+.mapsheet > svg { position: absolute; inset: 0; } .mapsheet path { fill: none; stroke: var(--line-strong); stroke-width: 2; }
+.mapsheet path.on { stroke: var(--accent); stroke-width: 3; } .mapsheet path.off { opacity: .3; }
+.mapgoal { position: absolute; width: 220px; height: 92px; padding: 8px 12px 8px 10px; box-sizing: border-box; display: flex;
+  flex-direction: column; gap: 4px; font-size: 13px; cursor: pointer;
+  background: var(--surface-2); border: 1px solid var(--line); border-left: 4px solid var(--line-strong); border-radius: 10px; }
+.mapgoal.h-good, .mapgoal.h-finished { border-left-color: var(--good); } .mapgoal.h-risk { border-left-color: var(--amber);
+  } .mapgoal.h-bad { border-left-color: var(--critical); }
+.mapgoal > a { color: var(--text); font-weight: 600; font-size: 14px; text-decoration: none; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; }
+.mapgoal > .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mapgoal.off { opacity: .35; } .mapgoal.chosen { outline: 2px solid var(--accent); }
+.mapbar { height: 6px; border-radius: 3px; background: var(--surface-0); overflow: hidden; } .mapbar i { display: block; height: 100%;
+  background: var(--c1); }
+.mapfold { position: absolute; right: -14px; top: 32px; min-width: 28px; height: 28px; padding: 0 6px; border-radius: 14px;
+  border: 1px solid var(--line-strong); background: var(--surface-1); color: var(--text); font: inherit; cursor: pointer; }
+.minimap { position: absolute; right: 14px; bottom: 14px; background: var(--surface-0); border: 1px solid var(--line-strong);
+  border-radius: 8px; cursor: pointer; opacity: .92; }
+.minimap rect { fill: var(--line-strong); } .minimap rect.on { fill: var(--c1); } .minimap rect.window { fill: none; stroke: var(--accent);
+  stroke-width: 2; }
+
+/* ---------- portfolios */
+.portfoliotable input, .portfoliotable select { min-width: 90px; max-width: 160px; }
+.portfoliotable .grouprow th { padding-top: 16px; } .portfoliotable .grouprow, .portfoliotable .totalrow { font-weight: 600;
+  } .portfoliotable .totalrow { border-top: 2px solid var(--line-strong); }
+.portfoliotable th { text-align: left; } .portfoliotable td { white-space: nowrap; }
+.planhead { display: grid; grid-template-columns: 160px 1fr; gap: 10px; color: var(--soft); font-size: 12px; } .lanedays {
+  position: relative; height: 18px; } .lanedays span { position: absolute; white-space: nowrap; }
+.portfoliopage .laneline { height: 38px; } .portfoliopage .laneline .strips { height: 38px; background: none; } .portfoliopage .strip {
+  background: color-mix(in srgb, var(--tone, var(--c1)) 30%, var(--surface-1)); }
+.projecttile h3 .mark { margin-left: 6px; } .projecttile h3 svg { margin-right: 6px; vertical-align: -1px; }
+.portfoliopage .laneline .now { z-index: 1; } .portfoliopage .diamond { top: 12px; z-index: 2; }
+.strip.h-good, .strip.h-finished { --tone: var(--good); } .strip.h-risk { --tone: var(--amber); } .strip.h-bad { --tone: var(--critical); }
+.flagline { display: flex; gap: 8px; align-items: center; min-height: 36px; }
+
+@media (max-width: 860px) {
+  .chartgrid { grid-template-columns: minmax(0, 1fr); } .chart, .chart.w2, .chart.w4, .chart.w6 { grid-column: 1 / -1;
+    } .chart.h2:not(.words) { min-height: 0; }
+  .chartedge { display: none; }
+  :is(.sheetpage, .chartadd, .goals, .goalpage, .portfoliopage) :is(.ghost, .primary, .chipbutton, select) { min-height: 44px; }
+  .chartmenu, button.hbar, .slicename, .partline, .askmore summary, .mapfold, .rowmenu, .flagline { min-height: 44px; } .chartmenu,
+    .mapfold, .rowmenu { min-width: 44px; }
+  .mapfold { border-radius: 22px; top: 24px; right: -22px; }
+  .goalbar { flex-wrap: wrap; overflow: visible; }
+  .minimap { position: static; margin-top: 8px; }
+  .planhead { grid-template-columns: 90px 1fr; } .portfoliopage .laneline, .portfoliopage .laneline .strips { height: 54px;
+    } .portfoliopage .diamond { top: 20px; }
+  .goal h3 a, .goaltable td a, .portfoliotable td a, .goalpage p > a { min-height: 44px; display: inline-flex; align-items: center; }
+  .portfoliotable input, .portfoliotable select { min-height: 44px; }
+}
+
+@media print {
+  .sheetpage .chartadd, .chartmenu, .chartedge, .goalbar, .maptools, .minimap, .goalpage form, .flagline, .rowmenu, .numberstable,
+    .thingline button { display: none !important; }
+  .chartgrid { display: block; } .chart { margin-bottom: 14px; } .mapview, .partslist, .tablewrap { height: auto; max-height: none;
+    overflow: visible; }
+  button.hbar, .slicename, button.bignumber { display: grid !important; } .slicename { display: block !important; }
+  .goalhistory:not([open]) { display: none; } .lanes button.strip { display: block !important; }
+  h1, .panelbox h3 { break-after: avoid; }
+}
