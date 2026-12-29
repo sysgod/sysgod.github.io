@@ -23,11 +23,30 @@
   } catch (error) {
     document.documentElement.dataset.theme = "light";
   }
+  // One lost connection is no update of the site: the page tries again at once, twice, and only then says anything.
+  function triesAgainAtOnce() {
+    try {
+      var tries = Number(sessionStorage.getItem("late_tries")) || 0;
+      sessionStorage.setItem("late_tries", tries + 1);
+      if (tries < 2) {
+        setTimeout(function () { location.reload(); }, 1000);
+        return true;
+      }
+    } catch (error) { /* no storage: the words come at once */ }
+    return false;
+  }
+  // Called once the settings are here too (loadConfig): counted off earlier, a page without them would open itself again for ever.
+  window.partsAreHere = function () {
+    try { sessionStorage.removeItem("late_tries"); } catch (error) { /* nothing was kept */ }
+  };
   // For some minutes after a release the site answers "no such file" for a part of the new files, and the page would say "opening" for ever.
   function partIsLate() {
     var place = document.getElementById("app");
     if (!place || !place.querySelector(".loading")) {
       return false;
+    }
+    if (navigator.onLine && triesAgainAtOnce()) {
+      return true;
     }
     place.innerHTML = '<div class="state whole" data-part="late"><h1>' + (navigator.onLine ? "Сайт обновляется" : "Нет связи") + '</h1>'
       + '<p>Страница откроется сама, обычно в течение десяти минут.</p><button type="button" onclick="location.reload()">Попробовать сейчас</button></div>';
@@ -37,7 +56,7 @@
 </script>
 <!-- On the site this loader is replaced by a few bundled files (Tools/ServiceKit/page_bundle.mjs); here the modules run as they lie in the folder. -->
 <link rel="stylesheet" href="page-F674096E.css">
-<script type="module" src="page-3P5PE67M.js" onerror="partIsLate()"></script>
+<script type="module" src="page-GT62OOS3.js" onerror="partIsLate()"></script>
 </head>
 <body>
 <div id="app"><p class="loading">Открываю доски…</p></div>

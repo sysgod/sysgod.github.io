@@ -1,8 +1,0 @@
-.dependlist { margin: 0; padding: 0; list-style: none; max-height: 52vh; overflow: auto; }
-.dependlist li { border-bottom: 1px solid var(--line); }
-.dependrow { display: grid; gap: 2px; width: 100%; min-height: 44px; padding: 8px 6px; text-align: left; background: none; border: 0;
-  color: inherit; font: inherit; cursor: pointer; overflow-wrap: anywhere; }
-.dependrow:hover, .dependrow:focus-visible { background: var(--hover, rgba(127, 127, 127, 0.12)); }
-.dependrow .problem { margin: 0; }
-.dependpicks { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-@media (max-width: 520px) { .dependpicks { grid-template-columns: 1fr; } }
