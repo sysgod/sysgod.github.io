@@ -1,19 +1,18 @@
 // Columns of a table: the menu of a header and the window with the type and its settings. grid is the open table (tableview.js).
+import { fillEntries } from "./tableai.js";
 import { formDialog, line } from "./asks.js";
-import { button, confirmDialog, icon, iconButton, make, openMenu, toast } from "./dom.js";
-import { FORMULA_WORDS } from "./formula.js";
+import { button, confirmDialog, icon, iconButton, make, openDialog, openMenu, toast } from "./dom.js";
+import { numberForm, settingsOf } from "./columnsettings.js";
+import { formulaField } from "./formulaeditor.js";
 import { relativePath } from "./state.js";
-import { chipClass, fitsType, numberText } from "./tablecells.js";
-import { addColumn, changeColumn, CHOICE_TYPES, COLOURS, COLUMN_TYPES, deleteColumn, STATUS_GROUPS } from "./table.js";
-import { createReader, plainValue, readRelation, readRollup, ROLLUPS, viewColumns, writeRelation } from "./tabledata.js";
-import { actionList } from "./tablerules.js";
+import { chipClass, COLOUR_WORDS, fitsType, openSource } from "./tablecells.js";
+import { addColumn, changeColumn, CHOICE_TYPES, COLOURS, COLUMN_TYPES, deleteColumn, setAbout, STATUS_GROUPS,
+  translateCell } from "./table.js";
+import { readRelation, readRollup, ROLLUPS, rollupsFor, viewColumns, writeRelation } from "./tabledata.js";
+import { fitColumn } from "./tablebody.js";
+import { stepsPlace } from "./tablerules.js";
+import { actionList } from "./tablesteps.js";
 
-const COLOUR_WORDS = { gray: "Серый", brown: "Коричневый", orange: "Оранжевый", yellow: "Жёлтый", green: "Зелёный", blue: "Синий",
-  purple: "Фиолетовый",
-  pink: "Розовый", red: "Красный" };
-const NUMBER_FORMS = { "": "Как написано", comma: "1 234,5", percent: "Проценты (0,5 = 50 %)", usd: "Доллары", eur: "Евро", rub: "Рубли",
-  "bar 100": "Полоса до 100", "ring 100": "Кольцо до 100" };
-const FORMULA_HELP = "prop(\"Цена\") * 2, if(prop(\"Готово\"), \"да\", \"нет\"), dateBetween(prop(\"Срок\"), now(), \"days\")";
 
 export const selectOf = (label, pairs, value = "") => {
   const select = make("select", { "aria-label": label }, pairs.map(([key, text]) => make("option", { value: key, text })));
@@ -22,7 +21,8 @@ export const selectOf = (label, pairs, value = "") => {
 };
 
 export function columnMenu(grid, anchor, column) {
-  const { table, view, canEdit } = grid;
+  const { table, view } = grid;
+  const canEdit = table.isPlain ? grid.canEdit : grid.canShape;
   const sortBy = descending => grid.changeView({ sorts: [{ column: column.name, descending }] });
   const shown = viewColumns(table, view).map(entry => entry.name);
   const shift = step => {
@@ -34,6 +34,9 @@ export function columnMenu(grid, anchor, column) {
   };
   const at = shown.indexOf(column.name);
   openMenu(anchor, [
+    ...fillEntries(grid, column),
+    column.about?.synced ? { label: "Откуда строки", icon: "sync", role: "source-info", run: () => openSource(column) } : null,
+    column.about?.note ? { label: column.about.note, icon: "bulb", run: () => {} } : null,
     ...(table.isPlain ? [] : [
       { label: "По возрастанию", icon: "up", run: () => sortBy(false) }, { label: "По убыванию", icon: "down", run: () => sortBy(true) },
       { label: "Фильтр по колонке", icon: "filter", run: () => grid.filterDialog(column.name) },
@@ -44,21 +47,46 @@ export function columnMenu(grid, anchor, column) {
       canEdit && shown.length > 1 ? { label: "Скрыть в этом виде", icon: "eye", run: () => grid.changeView(view.show?.length
         ? { show: shown.filter(name => name !== column.name) } : { hide: [...(view.hide || []), column.name] }) } : null,
     ]),
+    canEdit && !table.isPlain && view.kind === "table" ? { label: view.freeze === column.name ? "Открепить колонки"
+      : "Закрепить до этой колонки", icon: "lock",
+      run: () => grid.changeView({ freeze: view.freeze === column.name ? "" : column.name }) } : null,
+    canEdit && !table.isPlain ? { label: column.about?.wrap ? "Не переносить текст" : "Переносить текст", icon: "text",
+      run: () => grid.attempt(raw => setAbout(raw, column.name, { wrap: !column.about?.wrap })) } : null,
+    canEdit && !table.isPlain && view.kind === "table" ? { label: "По ширине содержимого", icon: "columns", run: () => fitColumn(grid,
+      column) } : null,
     canEdit ? { label: table.isPlain ? "Переименовать" : "Название и тип", icon: "edit", run: () => columnDialog(grid, column) } : null,
     canEdit && !table.isPlain ? { label: "Дублировать колонку", icon: "copy", run: () => copyColumn(grid, column) } : null,
-    canEdit ? { label: "Удалить колонку", icon: "trash", danger: true, run: async () => {
-      if (await confirmDialog(`Удалить колонку «${column.name}»?`, "Значения колонки уйдут из таблицы. Прошлая версия останется в истории.",
-        "Удалить", { danger: true })) {
-        grid.attempt(raw => deleteColumn(raw, column.name));
-      }
+    canEdit && !table.isPlain && at > 0 ? { label: "Новая колонка левее", icon: "plus", run: () => columnDialog(grid, null, column.name) }
+      : null,
+    canEdit && !table.isPlain ? { label: "Новая колонка правее", icon: "plus", run: () => columnDialog(grid, null,
+      table.columns[table.columns.indexOf(column) + 1]?.name) } : null,
+    canEdit && column !== table.columns[0] ? { label: "Удалить колонку", icon: "trash", danger: true, run: () => {
+      dropColumn(grid, column);
     } } : null,
   ], { label: column.name });
 }
 
-function copyColumn(grid, column) {
-  let name = `${column.name} 2`;
+// A deleted column lies in the basket of the table with its values: nothing is lost by a wrong tap. A plain table has no basket.
+export function dropColumn(grid, column) {
+  if (column === grid.table.columns[0]) {
+    toast("Первая колонка это название строки, её можно только переименовать");
+    return;
+  }
+  if (grid.table.isPlain) {
+    grid.attempt(raw => deleteColumn(raw, column.name));
+    return;
+  }
+  if (grid.attempt(raw => setAbout(raw, column.name, { deleted: true }))) {
+    toast(`Колонка «${column.name}» в корзине базы`, { label: "Вернуть", run: () => grid.attempt(raw => setAbout(raw, column.name,
+      { deleted: false })) });
+  }
+}
+
+export function copyColumn(grid, column) {
+  const base = column.name.replace(/ \d+$/, "");
+  let name = `${base} 2`;
   for (let number = 3; grid.table.columns.some(entry => entry.name === name); number++) {
-    name = `${column.name} ${number}`;
+    name = `${base} ${number}`;
   }
   const index = grid.table.columns.indexOf(column);
   const isValued = !["formula", "rollup", "button", "id"].includes(column.type);
@@ -102,7 +130,10 @@ function optionEditor(column, grid) {
         list.splice(index - 1, 2, list[index], list[index - 1]);
         fill();
       }
-    }), iconButton("close", "Убрать", () => {
+    }), index < list.length - 1 ? iconButton("down", "Ниже", () => {
+      list.splice(index, 2, list[index + 1], list[index]);
+      fill();
+    }) : null, iconButton("close", "Убрать", () => {
       list.splice(index, 1);
       fill();
     }));
@@ -132,7 +163,7 @@ function optionEditor(column, grid) {
       ...list.map((option, index) => optionLine(list, option, index)), add(list)]).filter(Boolean));
   }
   fill();
-  return { element: box, read: () => {
+  return { element: box, choices: () => groups.flat(), read: () => {
     const typed = [...box.querySelectorAll("input[aria-label='Новый вариант']")];
     typed.forEach((input, index) => input.value.trim() && !groups[index].includes(input.value.trim()) && groups[index]
       .push(input.value.replace(/[,{}|;]/g, " ").trim()));
@@ -178,12 +209,25 @@ function rollupEditor(grid, column) {
   const relation = selectOf("Связь", relations.map(entry => [entry.name, entry.name]), rule.relation || relations[0]?.name);
   const goal = selectOf("Колонка", []);
   const how = selectOf("Как считать", Object.entries(ROLLUPS), rule.how);
+  const fillWays = () => {
+    const chosen = grid.read.targetOf(relations.find(entry => entry.name === relation.value) || relations[0]).table;
+    const target = chosen?.columns.find(entry => entry.name === goal.value);
+    const known = how.value || rule.how;
+    how.replaceChildren(...(target ? rollupsFor(target) : Object.entries(ROLLUPS)).map(([key, text]) => make("option", { value: key,
+      text })));
+    how.value = known;
+    how.value = how.value || "show";
+  };
+  goal.addEventListener("change", fillWays);
   const fill = () => {
     const chosen = relations.find(entry => entry.name === relation.value);
     const target = chosen && grid.read.targetOf(chosen).table;
     goal.replaceChildren(...(target ? target.columns.map(entry => make("option", { value: entry.name, text: entry.name })) : []));
     if (target?.columns.some(entry => entry.name === rule.column)) {
       goal.value = rule.column;
+    }
+    if (relations.length) {
+      fillWays();
     }
   };
   relation.addEventListener("change", fill);
@@ -195,54 +239,13 @@ function rollupEditor(grid, column) {
 }
 
 function formulaEditor(grid, column) {
-  const field = make("textarea", { rows: 4, "aria-label": "Формула", spellcheck: "false", class: "raw small" });
-  field.value = column?.type === "formula" ? column.detail : "";
-  const answer = make("p", { class: "soft", role: "status" });
-  const insert = text => {
-    field.setRangeText(text, field.selectionStart, field.selectionEnd, "end");
-    field.focus();
-    check();
-  };
-  const check = () => {
-    const text = field.value.replace(/\s*\n\s*/g, " ").trim();
-    if (!text) {
-      answer.textContent = `Например: ${FORMULA_HELP}`;
-      return;
-    }
-    const probe = { name: " проба", type: "formula", detail: text, options: [] };
-    const table = { ...grid.table, columns: [...grid.table.columns, probe] };
-    const row = grid.table.rows[0] || { at: 0, cells: grid.table.columns.map(() => "") };
-    const value = plainValue(createReader(table, { related: grid.related, now: grid.place.now })(row, probe));
-    answer.textContent = `Первая строка: ${Array.isArray(value) ? value.join(", ") : value ?? "пусто"}`;
-  };
-  field.addEventListener("input", check);
-  check();
-  const names = selectOf("Вставить колонку", [["", "Колонка…"], ...grid.table.columns.filter(entry => entry !== column)
-    .map(entry => [entry.name, entry.name])]);
-  names.addEventListener("change", () => {
-    insert(`prop("${names.value}")`);
-    names.value = "";
-  });
-  const words = selectOf("Вставить функцию", [["", "Функция…"], ...FORMULA_WORDS.map(word => [word, word])]);
-  words.addEventListener("change", () => {
-    insert(`${words.value}(`);
-    words.value = "";
-  });
-  return { element: make("div", { class: "form-lines" }, line("Формула", field), make("div", { class: "date-pair" }, names, words), answer),
-    read: () => ({ detail: field.value.replace(/\s*\n\s*/g, " ").trim() }) };
+  const field = formulaField(grid, { value: column?.type === "formula" ? column.detail : "", column });
+  return { element: field.element, read: () => ({ detail: field.read() }) };
 }
 
 function numberEditor(column) {
-  const known = column?.detail || "";
-  const pairs = Object.hasOwn(NUMBER_FORMS, known) ? Object.entries(NUMBER_FORMS) : [...Object.entries(NUMBER_FORMS), [known, known]];
-  const form = selectOf("Формат числа", pairs, known);
-  const sample = make("small", { class: "soft" });
-  const show = () => {
-    sample.textContent = `Например: ${numberText(0.5, form.value)}`;
-  };
-  form.addEventListener("change", show);
-  show();
-  return { element: make("div", { class: "form-lines" }, line("Формат", form), sample), read: () => ({ detail: form.value }) };
+  const form = numberForm(column?.detail || "");
+  return { element: form.element, read: () => ({ detail: form.read() }) };
 }
 
 function editorFor(grid, type, column) {
@@ -262,7 +265,7 @@ function editorFor(grid, type, column) {
     return { element: line("Буквы перед номером", prefix), read: () => ({ detail: prefix.value.trim() }) };
   }
   if (type === "button") {
-    const actions = actionList(grid, same?.detail || "");
+    const actions = actionList(stepsPlace(grid, { isButton: true }), same?.detail || "");
     return { element: actions.element, read: () => ({ detail: actions.read() }) };
   }
   const makers = { relation: relationEditor, rollup: rollupEditor, formula: formulaEditor };
@@ -278,15 +281,20 @@ async function addBack(grid, { goal, back }, name) {
       : addColumn(raw, { name: back, type: "relation", detail, options: [] })));
 }
 
-export function columnDialog(grid, column) {
+// before: a new column stands in front of this one.
+const TYPE_WORDS = ["default", "look", "day", "clock", "zone", "one", "notify", "short", "fields", "pick", "format", "fill", "when",
+  "docs"];
+export function columnDialog(grid, column, before) {
   const { table } = grid;
   const name = make("input", { value: column ? column.name : "", "aria-label": "Название колонки", required: true });
   const type = selectOf("Тип", Object.entries(COLUMN_TYPES), column ? column.type : "text");
   const place = make("div", { class: "form-lines" });
   let editor = null;
+  let settings = null;
   const refresh = () => {
     editor = editorFor(grid, type.value, column);
-    place.replaceChildren(...[editor.element].filter(Boolean));
+    settings = settingsOf(grid, column, type.value, () => editor.choices?.() || []);
+    place.replaceChildren(...[editor.element, settings.element].filter(Boolean));
   };
   type.addEventListener("change", refresh);
   if (!table.isPlain) {
@@ -298,11 +306,14 @@ export function columnDialog(grid, column) {
         : addColumn(raw, { name: name.value.trim(), type: "text" })));
     }
     const extra = editor.read();
+    const about = { ...Object.fromEntries(TYPE_WORDS.map(word => [word, ""])), ...settings.read() };
     const next = { name: name.value.trim(), type: type.value, options: [], groups: undefined, colours: {}, detail: "", ...extra };
     if (column && !["formula", "rollup", "button", "relation"].includes(next.type)) {
-      const isBad = grid.usedValues(column).some(value => !fitsType(value, { ...next, options: [] }));
-      if (isBad) {
-        toast(`В колонке есть значения, которые не подходят к типу «${COLUMN_TYPES[next.type]}». Исправьте их сначала.`);
+      const cells = table.rows.map(row => row.cells[table.columns.indexOf(column)]).filter(Boolean);
+      const lost = next.type === column.type ? grid.usedValues(column).filter(value => !fitsType(value, { ...next, options: [] }))
+        : cells.filter(cell => translateCell(cell, column, next) === null);
+      if (lost.length) {
+        toast(`К типу «${COLUMN_TYPES[next.type]}» не подходит: ${[...new Set(lost)].slice(0, 3).join(", ")}. Исправьте сначала.`);
         return false;
       }
     }
@@ -311,7 +322,8 @@ export function columnDialog(grid, column) {
       if (column && extra.renamed?.length) {
         current = grid.renameOptions(current, column.name, extra.renamed);
       }
-      return column ? changeColumn(current, column.name, next) : addColumn(current, next);
+      current = column ? changeColumn(current, column.name, next) : addColumn(current, next, before);
+      return setAbout(current, next.name, about);
     });
     if (isSaved && next.type === "relation" && extra.back) {
       await addBack(grid, extra, next.name);
@@ -319,5 +331,30 @@ export function columnDialog(grid, column) {
     return isSaved;
   };
   formDialog(column ? "Колонка" : "Новая колонка", [line("Название", name), table.isPlain ? null : line("Тип", type), place]
-    .filter(Boolean), "Сохранить", save);
+    .filter(Boolean), "Сохранить", save, column && !table.isPlain && column !== table.columns[0] ? { extra: button("Удалить", event => {
+    event.currentTarget.closest("dialog").close();
+    dropColumn(grid, column);
+  }, { class: "quiet is-danger" }) } : {});
+}
+
+// The basket of columns: they keep their values until somebody erases them.
+export function columnBasket(grid) {
+  const box = make("div", { class: "column-list" });
+  const fill = () => {
+    const columns = grid.fresh().columns.filter(column => column.isDeleted);
+    box.replaceChildren(...(columns.length ? columns.map(column => make("div", { class: "option-line" }, make("b", { text: column.name }),
+      make("small", { class: "soft", text: COLUMN_TYPES[column.type] }), button("Вернуть", () => {
+        grid.attempt(raw => setAbout(raw, column.name, { deleted: false }));
+        fill();
+      }, { class: "quiet small" }), button("Стереть", async () => {
+        if (await confirmDialog(`Стереть колонку «${column.name}»?`,
+          "Её значения уйдут из таблицы насовсем. Останется только прошлая версия страницы.",
+          "Стереть", { danger: true })) {
+          grid.attempt(raw => deleteColumn(raw, column.name));
+          fill();
+        }
+      }, { class: "quiet small is-danger" }))) : [make("p", { class: "soft", text: "Корзина пуста" })]));
+  };
+  fill();
+  openDialog("Корзина колонок", make("div", { class: "dialog-body" }, box));
 }

@@ -3,15 +3,15 @@
 import { make, toast } from "./dom.js";
 import { cutRuns, markRuns, marksAt, offsetAt, readCaret, readRuns, restoreSource, runsLength, setCaret, signatureOf, textOfRuns, valueRuns,
   writeRuns } from "./inline.js";
-import { mergeTexts } from "./lines.js";
 import { parseBlocks } from "./markdown.js";
-import { drawBlock, fillBlock, fillWords, hasWords, isGrid } from "./blockview.js";
-import { closingAt, indentOf, isNumbered, joinRows, lastOf, makeRow, newRow, nextMarker, parentOf, rawOf, readRows, renumber, rowsOf,
-  SHORTCUTS,
+import { drawBlock, fillBlock, isLockedRow, fillWords, hasWords, isGrid } from "./blockview.js";
+import { blockAt, offsetOf } from "./textplaces.js";
+import { closingAt, indentOf, isNumbered, joinPieces, joinRows, lastOf, makeRow, newRow, nextMarker, parentOf, rawOf, readRows, renumber, rowsOf,
+  SHORTCUTS, styleNumbers,
   TEXT_KINDS, tidyColumns, writeFields } from "./rows.js";
+import { chooseTab, showTabs, tabWork } from "./tabs.js";
+import { changesOf, mergeWords } from "./textdiff.mjs";
 
-const HISTORY_LIMIT = 200;
-const GROUP_MS = 1200;
 const FIRST_BLOCKS = 300;
 const COLOUR_MS = 500;
 // After these letters the words may mean something else than they look like: **bold**, `code`, [a](b).
@@ -30,29 +30,54 @@ const isFaithful = value => {
 };
 
 // options: { text, path, context(), canEdit(), host, headingTools(row), tableOptions(row), copy(text, words), editRaw(row), onChange(),
-//   onTyped(row, wordsBefore, caret), onFocus(row), openLink(link, event) }
+//   onTyped(row, wordsBefore, caret), onFocus(row), openLink(link, event), history() }
+// history() gives the shared text of the page (session.mjs): it holds the steps of undo and knows every letter by its name. A page that is
+// only read has none.
 export function createEditor(options) {
-  let rows = readRows(options.text);
+  let rows = readRows(options.text.replace(/\r\n/g, "\n"));
   let active = null;
   let isTyped = false;
+  let lastStep = "";
+  let placeBefore = null;   // where the caret stood before the letter that is being typed
   let pending = null;
   let colourTimer = 0;
-  const undoSteps = [];
-  const redoSteps = [];
-  let lastStep = { name: "", at: 0 };
+  let isComposing = false;
+  let hasLocks = false;
   const root = make("div", { class: "doc", tabindex: "-1" });
   const editor = { root, onSelect: () => {}, onDraw: () => {}, keyHandlers: [] };
   const shownRows = () => rows.filter(row => row.kind !== "blank" && row.kind !== "close");
   const canEdit = () => options.canEdit();
+  // A block is locked by itself or by the container it stands in.
+  const isLocked = row => {
+    for (let entry = hasLocks ? row : null; entry; entry = parentOf(rows, rows.indexOf(entry))) {
+      if (isLockedRow(entry)) {
+        return true;
+      }
+    }
+    return false;
+  };
   const openKey = row => `wiki_open:${options.path}:${row.value}`;
 
   const view = {
-    host: options.host, canEdit, context: options.context, copy: options.copy, headingTools: options.headingTools,
-    tableOptions: row => options.tableOptions(row, next => {
-      remember();
-      Object.assign(row, { raw: next, value: next.replace(/\n$/, ""), isChanged: false });
-      changed();
-    }),
+    host: options.host, canEdit, isLocked, context: options.context, copy: options.copy, headingTools: options.headingTools,
+    undo: isRedo => travel(!isRedo),
+    // A plain table becomes one with views and back: raw is the new text of the block.
+    tableToBase: (row, raw) => editor.onSelect(editor.setRaw(row, raw).slice(0, 1)),
+    tableOptions(row) {
+      row.shownRaw = row.raw;
+      return options.tableOptions(row, next => {
+        remember();
+        // Somebody changed the table while a cell of it was open here: both changes stay.
+        const joined = row.shownRaw === row.raw ? next : mergeWords(row.shownRaw, next, row.raw).text;
+        row.shownRaw = next;
+        Object.assign(row, { raw: joined, value: joined.replace(/\n$/, ""), isChanged: false });
+        if (joined !== next) {
+          row.isStale = true;
+          setTimeout(() => refreshStale(row));
+        }
+        changed();
+      });
+    },
     change(row, fields, { isRedrawn = false } = {}) {
       remember();
       setFields(row, fields);
@@ -66,6 +91,9 @@ export function createEditor(options) {
       setFields(row, { checked });
       row.element.querySelector(".item").classList.toggle("is-done", checked);
       changed();
+      if (checked && isListDone(row)) {
+        import("./pagebuttons.js").then(({ throwConfetti }) => throwConfetti());
+      }
     },
     isOpen: row => (row.isOpened ??= sessionStorage.getItem(openKey(row)) === "1"),
     toggle(row) {
@@ -79,9 +107,14 @@ export function createEditor(options) {
     },
     calloutMenu: (row, anchor) => editor.calloutMenu?.(row, anchor),
     captionDialog: (row, token) => editor.captionDialog?.(row, token),
+    mediaMenu: (row, anchor) => editor.mediaMenu?.(row, anchor),
+    codeCaption: row => editor.codeCaption?.(row),
     copySynced: row => editor.copySynced?.(row),
+    syncedMenu: (row, anchor) => editor.syncedMenu?.(row, anchor),
     resizeColumn: (row, event) => editor.resizeColumn?.(row, event),
   };
+
+  view.tabs = tabWork(editor);
 
   // ---------------- drawing ----------------
   function putInOrder(holder, wanted) {
@@ -98,6 +131,13 @@ export function createEditor(options) {
   }
 
   function layout(limit = Infinity) {
+    hasLocks = rows.some(isLockedRow);
+    styleNumbers(rows).forEach(row => {
+      const mark = row.body?.querySelector(".number");
+      if (mark) {
+        mark.textContent = row.markShown;
+      }
+    });
     const inside = new Map([[null, []]]);
     const stack = [null];
     let count = 0;
@@ -121,6 +161,9 @@ export function createEditor(options) {
       putInOrder(parent ? parent.holder || (drawBlock(parent, view), parent.holder) : root,
         list.map(row => row.element || drawBlock(row, view)));
       parent?.element.classList.toggle("has-nothing", !list.length);
+      if (parent?.name === "tabs") {
+        showTabs(parent, list, view, options.path);
+      }
     }
     editor.onDraw();
     return count;
@@ -149,69 +192,66 @@ export function createEditor(options) {
     if (!shownRows().length) {
       rows.push(newRow({ kind: "paragraph" }));
     }
-    renumber(rows).forEach(row => {
-      const mark = row.body?.querySelector(".number");
-      if (mark) {
-        mark.textContent = row.marker;
-      }
-    });
+    renumber(rows);
     layout();
   }
 
   function changed() {
-    options.onChange();
+    const place = readPlace();
+    options.onChange(place ? place.to : -1);
   }
 
   // ---------------- undo ----------------
-  const placeNow = () => {
-    const caret = active?.words && readCaret(active.words);
-    return { index: active ? shownRows().indexOf(active) : -1, start: caret?.start || 0, end: caret?.end || 0 };
-  };
+  const history = () => options.history?.() || null;
 
-  // Called before a change. Letters typed one after another in one block are one step.
-  function remember(name = "") {
-    const now = Date.now();
-    const isSame = name && name === lastStep.name && now - lastStep.at < GROUP_MS;
-    lastStep = { name, at: now };
-    if (!isSame) {
-      undoSteps.push({ text: joinRows(rows), place: placeNow() });
-      undoSteps.splice(0, undoSteps.length - HISTORY_LIMIT);
+  // Where the caret stands: as places in the text (from, to) and as the letters before it (start, end), which stay when others type.
+  function readPlace() {
+    const caret = active?.words && rows.includes(active) && document.activeElement === active.words ? readCaret(active.words) : null;
+    if (!caret) {
+      return null;
     }
-    redoSteps.length = 0;
+    const runs = runsOf(active);
+    const from = offsetOf(rows, active, runs, caret.start);
+    const to = caret.end === caret.start ? from : offsetOf(rows, active, runs, caret.end);
+    return { from, to, start: history()?.idAt(from) || null, end: history()?.idAt(to) || null };
   }
 
-  function travel(from, to) {
-    const now = joinRows(rows);
-    let step = from.pop();
-    while (step && step.text === now) {
-      step = from.pop();
-    }
-    if (!step) {
-      toast(from === undoSteps ? "Отменять больше нечего" : "Возвращать больше нечего");
+  // Called before a change. Letters typed one after another in one block are one step.
+  function remember(name = "", place = readPlace()) {
+    if (!history()) {
       return;
     }
-    to.push({ text: now, place: placeNow() });
-    lastStep = { name: "", at: 0 };
-    setText(step.text, { isOwn: true });
-    const row = shownRows()[step.place.index];
-    if (row) {
-      focusRow(row, step.place.start, step.place.end);
+    if (!name || name !== lastStep) {
+      options.onChange(-1);   // whatever has been typed until now belongs to the step before
+    }
+    lastStep = name;
+    history().begin(name, place);
+  }
+
+  function travel(isBack) {
+    options.onChange(-1);
+    const step = history()?.travel(isBack, readPlace());
+    if (!step) {
+      toast(isBack ? "Отменять больше нечего" : "Возвращать больше нечего");
+      return;
+    }
+    lastStep = "";
+    setText(step.text, { place: step.place });
+    if (step.place) {
+      const spot = blockAt(rows, history().placeAfter(step.place.start));
+      if (spot) {
+        focusRow(spot.row, spot.letters);
+      }
     }
     changed();
   }
 
   // ---------------- a text from outside: undo, another person, another tab ----------------
-  // Blocks that are the same keep their elements, so the caret and an open film stay. isOwn: the undo steps are not touched.
-  function setText(text, { isOwn = false, base = "" } = {}) {
-    const caret = active?.words && readCaret(active.words);
-    const isFocused = active && root.contains(document.activeElement);
-    if (!isOwn) {
-      for (const steps of [undoSteps, redoSteps]) {
-        const moved = steps.map(step => ({ ...step, text: mergeTexts(base, step.text, text).text })).filter(step => step.text !== null);
-        steps.splice(0, steps.length, ...moved);
-      }
-    }
-    const next = readRows(text);
+  // Blocks that are the same keep their elements, so the caret and an open film stay. place: see readPlace, where the caret stood.
+  function setText(text, { place = null } = {}) {
+    const now = readPlace();
+    const oldText = joinRows(rows);
+    const next = readRows(text.replace(/\r\n/g, "\n"));
     const old = rows.filter(row => row.kind !== "blank");
     const places = new Map();
     old.forEach((row, index) => {
@@ -221,14 +261,17 @@ export function createEditor(options) {
     let last = -1;
     const pairs = new Map();
     next.filter(row => row.kind !== "blank").forEach(row => {
-      const at = (places.get(row.raw.replace(/\r\n/g, "\n").trimEnd()) || places.get(row.raw.trimEnd()) || []).find(index => index > last);
+      const at = (places.get(row.raw.trimEnd()) || []).find(index => index > last);
       if (at !== undefined) {
         pairs.set(row, old[at]);
         last = at;
       }
     });
     const used = new Set(pairs.values());
-    const free = old.filter(row => !used.has(row));
+    let waitingSpace = "";   // a space at the end of a line gets into the text only together with the next word
+    // An empty block that was made a moment ago is not in the text yet: it stays behind its neighbour.
+    const waiting = rows.filter(row => !used.has(row) && isWaitingRow(row)).map(row => ({ row, before: rows[rows.indexOf(row) - 1] || null }));
+    const free = old.filter(row => !used.has(row) && !isWaitingRow(row));
     const changedRows = [];
     const result = next.map(row => {
       const same = pairs.get(row);
@@ -238,25 +281,84 @@ export function createEditor(options) {
       }
       if (!same) {
         free.splice(0, free.indexOf(near) + 1);
-        changedRows.push(near);
+        changedRows.push([near, shapeOf(near)]);
       }
-      const { id, element, body, holder, words, isOpened } = near;
-      return Object.assign(near, row, { id, element, body, holder, words, isOpened, written: same ? near.written : null });
+      const { id, element, body, holder, words, isOpened, shownRaw, isStale } = near;
+      if (near === active && now && now.from === now.to && TEXT_KINDS.includes(near.kind)) {
+        waitingSpace = String(near.value ?? "").match(/[ \t]*$/)[0];
+      }
+      return Object.assign(near, row, { id, element, body, holder, words, isOpened, shownRaw, isStale,
+        written: same ? near.written : null });
     });
     result.forEach((row, index) => {
       row.next = result[index + 1] || null;
     });
+    for (const { row, before } of waiting) {
+      result.splice(before && result.includes(before) ? result.indexOf(before) + 1 : before ? result.length : 0, 0, row);
+    }
     rows = result;
     if (active && !rows.includes(active)) {
       active = null;
     }
-    const before = caret && active ? textOfRuns(readRuns(active.words)) : "";
-    changedRows.forEach(redraw);
+    const caret = now && caretAfter(now, place, oldText);
+    if (waitingSpace && caret.start?.row === active && !/\s$/.test(active.value.slice(0, caret.start.value))) {
+      const { value } = active;
+      Object.assign(active, { value: value.slice(0, caret.start.value) + waitingSpace + value.slice(caret.start.value), isChanged: true });
+      caret.start.letters += waitingSpace.length;
+    }
+    changedRows.forEach(([row, shape]) => refresh(row, shape));
     layout();
-    if (isFocused && active?.words && caret && changedRows.includes(active)) {
-      const after = textOfRuns(readRuns(active.words));
-      const shift = after.endsWith(before.slice(caret.start)) ? after.length - before.length : 0;
-      focusRow(active, Math.max(0, caret.start + shift), Math.max(0, caret.end + shift), { isQuiet: true });
+    if (now && !(active && isWaitingRow(active) && document.activeElement === active.words)) {
+      putCaretBack(caret);
+    }
+  }
+
+  const isWaitingRow = row => row.isNew && row.kind === "paragraph" && !row.value.trim();
+  const shapeOf = row => JSON.stringify([row.kind, row.name, row.level, row.checked, row.marker, row.indent, row.attributes, row.tone, row.icon,
+    row.info, hasWords(row)]);
+
+  // Where the caret belongs in the new text: behind the same letter.
+  function caretAfter(now, place, oldText) {
+    const isKnown = place && history() && place.from === now.from && place.to === now.to;
+    const moved = offset => changesOf(oldText, joinRows(rows)).filter(change => change.from < offset)
+      .reduce((sum, change) => sum + change.text.length - (Math.min(change.to, offset) - change.from), offset);
+    const [from, to] = isKnown ? [place.start, place.end].map(id => history().placeAfter(id)) : [now.from, now.to].map(moved);
+    const start = blockAt(rows, from);
+    return { start, end: to === from ? start : blockAt(rows, to) };
+  }
+
+  function putCaretBack({ start, end }) {
+    if (!start?.row.words) {
+      return;
+    }
+    const caret = active === start.row && document.activeElement === start.row.words ? readCaret(start.row.words) : null;
+    const lettersEnd = end.row === start.row ? end.letters : start.letters;
+    if (caret?.start !== start.letters || caret?.end !== lettersEnd) {
+      focusRow(start.row, start.letters, lettersEnd, { isQuiet: true });
+    }
+  }
+
+  // Only the words are drawn anew when nothing else has changed: the field stays, and with it the keyboard of a phone.
+  function refresh(row, shape) {
+    if (!row.element) {
+      return;
+    }
+    const field = document.activeElement;
+    if (row.words && shape === shapeOf(row)) {
+      fillWords(row, view);
+    } else if (field !== row.words && row.element.contains(field) && field.matches("input, textarea, select, [contenteditable]")) {
+      row.isStale = true;   // a cell or a field in it is open: the new look waits until it is closed
+    } else {
+      fillBlock(row, view);
+    }
+  }
+
+  function refreshStale(row) {
+    const field = document.activeElement;
+    if (row?.isStale && rows.includes(row) && !(row.element.contains(field) && field !== document.body
+      && field.matches("input, textarea, select, [contenteditable]"))) {
+      row.isStale = false;
+      fillBlock(row, view);
     }
   }
 
@@ -272,6 +374,20 @@ export function createEditor(options) {
     const element = (node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement)?.closest(".block");
     return element && root.contains(element) ? rows.find(row => row.element === element) || null : null;
   };
+  // The last task of a list of tasks was just done.
+  function isListDone(row) {
+    let start = rows.indexOf(row);
+    let end = start;
+    while (rows[start - 1]?.kind === "item") {
+      start--;
+    }
+    while (rows[end + 1]?.kind === "item") {
+      end++;
+    }
+    const tasks = rows.slice(start, end + 1).filter(entry => entry.checked !== null);
+    return tasks.length > 1 && tasks.every(entry => entry.checked);
+  }
+
   const groupOf = row => rows.slice(rows.indexOf(row), lastOf(rows, rows.indexOf(row)) + 1);
   const siblingsOf = row => {
     const holder = row.element.parentElement;
@@ -299,6 +415,10 @@ export function createEditor(options) {
     const first = shown.indexOf(list[0]);
     list.filter(row => rows.includes(row)).forEach(row => {
       markTouched(row);
+      const next = row.attributes?.marks && siblingsOf(row)[siblingsOf(row).indexOf(row) + 1];
+      if (next?.kind === "item" && !next.attributes.marks) {
+        setFields(next, { attributes: { ...next.attributes, marks: row.attributes.marks } });   // the list keeps its letters
+      }
       takeOut(row);
     });
     if (list.includes(active)) {
@@ -324,7 +444,7 @@ export function createEditor(options) {
     const keep = row.kind === "item" && fields.kind === "item" ? { indent: row.indent } : { indent: fields.indent ?? "" };
     const next = newRow({ ...fields, ...(fields.kind === "item" || fields.kind === "paragraph" ? keep : {}) },
       fields.kind === "heading" || fields.kind === "open" ? words.replace(/\\?\n\s*/g, " ") : words);
-    next.attributes = fields.kind === "code" ? {} : { ...(row.attributes?.color ? { color: row.attributes.color } : {}) };
+    next.attributes = fields.kind === "code" ? {} : { ...(row.attributes?.color ? { color: row.attributes.color } : {}), ...fields.attributes };
     const at = rows.indexOf(row);
     rows.splice(at, 1, ...(fields.kind === "open" ? [next, newRow({ kind: "close" })] : fields.kind === "divider"
       ? [next, newRow({ kind: "paragraph" })] : [next]));
@@ -381,7 +501,7 @@ export function createEditor(options) {
 
   function indent(list, direction) {
     remember();
-    const place = placeNow();
+    const place = (active?.words && readCaret(active.words)) || { start: 0, end: 0 };
     const row = active;
     if (list.map(entry => shiftIndent(entry, direction)).some(Boolean)) {
       list.forEach(entry => groupOf(entry).forEach(redraw));
@@ -398,7 +518,7 @@ export function createEditor(options) {
     if (!row.element) {
       layout();
     }
-    if (!row.words || !canEdit()) {
+    if (!row.words || !canEdit() || isLocked(row)) {
       editor.onSelect([row]);
       return;
     }
@@ -507,7 +627,7 @@ export function createEditor(options) {
   }
 
   function onInput(row) {
-    remember(`type${row.id}`);
+    remember(`type${row.id}`, placeBefore);
     isTyped = true;
     if (row.kind === "code") {
       setFields(row, { value: codeText(row) });
@@ -544,7 +664,6 @@ export function createEditor(options) {
       if (match && (!isPlainItem || (fields.kind === "item" && fields.checked !== null))) {
         // The step back gives the typed letters, not the block before them.
         writeWords(row, runs);
-        lastStep = { name: "", at: 0 };
         remember();
         writeWords(row, cutRuns(runs, caret.start));
         const next = turn(row, fields);
@@ -710,6 +829,10 @@ export function createEditor(options) {
       return;
     }
     remember();
+    if (isLocked(previous)) {
+      focusRow(above);
+      return;
+    }
     if (isText(previous) || isToggle(previous)) {
       const runs = runsOf(previous);
       const length = runsLength(runs);
@@ -733,7 +856,7 @@ export function createEditor(options) {
 
   function joinNext(row) {
     const next = neighbour(row, 1);
-    if (!next || next.element.parentElement !== row.element.parentElement || !["paragraph", "heading", "item", "quote"]
+    if (!next || isLocked(next) || next.element.parentElement !== row.element.parentElement || !["paragraph", "heading", "item", "quote"]
       .includes(next.kind)) {
       return;
     }
@@ -769,6 +892,9 @@ export function createEditor(options) {
   root.addEventListener("focusout", event => {
     const row = rowOf(event.target);
     row?.element.classList.remove("is-active");
+    if (row?.isStale) {
+      setTimeout(() => refreshStale(row));
+    }
     if (row && event.target === row.words && document.hasFocus()) {
       setTimeout(() => {
         if (document.activeElement !== row.words) {
@@ -783,7 +909,11 @@ export function createEditor(options) {
       onInput(row);
     }
   });
+  root.addEventListener("compositionstart", () => {
+    isComposing = true;
+  });
   root.addEventListener("compositionend", event => {
+    isComposing = false;
     const row = rowOf(event.target);
     if (row && event.target === row.words) {
       onInput(row);
@@ -796,9 +926,10 @@ export function createEditor(options) {
       return;
     }
     const type = event.inputType;
+    placeBefore = readPlace();
     if (type === "historyUndo" || type === "historyRedo") {
       event.preventDefault();
-      travel(...(type === "historyUndo" ? [undoSteps, redoSteps] : [redoSteps, undoSteps]));
+      travel(type === "historyUndo");
     } else if (type === "insertParagraph" || (type === "insertLineBreak" && row.kind === "code")) {
       event.preventDefault();
       splitRow(row);
@@ -877,7 +1008,39 @@ export function createEditor(options) {
     view, isText, isToggle, rowOf, shownRows, groupOf, siblingsOf, lengthOfRow, runsOf, neighbour, focusRow, focusEnd, redraw, arrange,
       remember,
     changed, turn, indent, insertAfter, removeRows, takeOut, markTouched, replaceRange, setRuns, mark, setText,
-    undo: () => travel(undoSteps, redoSteps), redo: () => travel(redoSteps, undoSteps),
+    isLocked,
+    // Everything that hides the block opens: folds and tabs.
+    reveal(row) {
+      for (let entry = row; entry; entry = parentOf(rows, rows.indexOf(entry))) {
+        const parent = parentOf(rows, rows.indexOf(entry));
+        if (isToggle(parent) && !view.isOpen(parent)) {
+          view.toggle(parent);
+        } else if (parent?.name === "tabs") {
+          chooseTab(parent, entry, view, options.path);
+        }
+      }
+    },
+    // The blocks inside a container become these ones.
+    setInside(row, markdown) {
+      remember();
+      const at = rows.indexOf(row);
+      rows.splice(at + 1, lastOf(rows, at) - at - 1, ...rowsOf(markdown));
+      arrange();
+      changed();
+    },
+    // The line of the text where a block begins, counted from 1.
+    lineOf(row) {
+      let line = 1;
+      for (const piece of joinPieces(rows)) {
+        if (piece.row === row) {
+          break;
+        }
+        line += piece.raw.split("\n").length - 1;
+      }
+      return line;
+    },
+    undo: () => travel(true), redo: () => travel(false), readPlace, isComposing: () => isComposing,
+    blockAt: offset => blockAt(rows, offset),
     readText: () => joinRows(rows),
     allRows: () => rows,
     activeRow: () => (active && rows.includes(active) ? active : null),

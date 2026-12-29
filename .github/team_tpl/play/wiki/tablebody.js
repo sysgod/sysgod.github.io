@@ -1,19 +1,18 @@
-// The views of a table that are made of rows and cards: table, list, board, gallery, feed. grid is the open table (tableview.js).
+// The table itself: head, cells, groups, totals; and what the other views share with it. Cards: tablecards.js. grid is the open table.
 import { button, icon, iconButton, make, openMenu } from "./dom.js";
-import { imageAddress } from "./api.js";
-import { inlineTokens, resolveTarget } from "./markdown.js";
+import { inlineTokens } from "./markdown.js";
 import { renderTokens } from "./render.js";
-import { chip, chipClass, editCell, fileLinks, isTyped, numberText, showValue } from "./tablecells.js";
-import { CHOICE_TYPES, readValue, titleTarget } from "./table.js";
-import { groupRows, paintOf, plainValue, ROLLUPS, summarise, treeRows, viewColumns } from "./tabledata.js";
+import { numberText } from "./numbers.js";
+import { chip, chipClass, editCell, isTyped, showValue } from "./tablecells.js";
+import { dateWordsOf } from "./tabledates.js";
+import { CHOICE_TYPES, titleTarget } from "./table.js";
+import { cleanGroup, isPercent, paintOf, plainValue, ROLLUPS, rollupsFor, summarise, treeRows, viewColumns,
+  viewGroups } from "./tabledata.js";
 import { columnMenu } from "./tablecolumns.js";
 
 const DRAG_START_PX = 6;
 const NARROWEST_PX = 60;
 const WIDEST_PX = 900;
-export const GROUP_TYPES = ["select", "status", "person", "checkbox", "multi", "date", "number", "item", "relation", "text", "creator",
-  "editor",
-  "created", "edited"];
 
 export const paintClass = (grid, row) => {
   const colour = paintOf(grid.table, grid.view, row, grid.read, grid.place);
@@ -44,13 +43,41 @@ export function followDrag(start, { onMove, onDrop }) {
 
 export const rowName = (grid, row) => (row.cells[0] ? renderTokens(inlineTokens(row.cells[0]), grid.options.context) : ["Без названия"]);
 
-export function groupsOf(grid, rows) {
-  const { table, view, read } = grid;
-  return view.group ? groupRows(table, rows, view.group, read, view.by) : [];
+export const groupsOf = (grid, rows) => viewGroups(grid.table, rows, grid.view, grid.read);
+
+// What a new row of a group gets; a value that is counted cannot be given.
+export function groupValues(grid, name, value) {
+  const column = groupColumn(grid.table, name);
+  return !column || ["formula", "rollup", "creator", "editor", "created", "edited", "verification"].includes(column.type) ? {}
+    : { [column.name]: column.type === "relation" ? [value].filter(Boolean) : value };
 }
 
-const groupColumn = (table, name) => table.columns.find(column => column.name.toLowerCase() === String(name || "").toLowerCase());
-const groupLabel = (group, column) => (column && CHOICE_TYPES.includes(column.type) && group.value && group.key === group.value
+// The groups of the view as they stand now, with "hide", "earlier" and "later" for one of them.
+export function groupMenu(grid, anchor, group, groups) {
+  const names = groups.map(entry => cleanGroup(entry.label));
+  const at = names.indexOf(cleanGroup(group.label));
+  const move = shift => () => {
+    names.splice(at + shift, 0, ...names.splice(at, 1));
+    grid.changeView({ groups: names, groupsort: "" });
+  };
+  openMenu(anchor, [{ label: "Скрыть группу", icon: "eye", run: () => hideGroup(grid, group) },
+    at > 0 ? { label: "Раньше", icon: "up", run: move(-1) } : null, at < names.length - 1 ? { label: "Позже", icon: "down", run: move(1) }
+      : null],
+  { label: group.label });
+}
+export const hideGroup = (grid, group) => grid.changeView({ hidegroups: [...(grid.view.hidegroups || []), cleanGroup(group.label)] });
+
+// A small button that says how many groups are hidden and gives them back.
+export function hiddenGroups(grid) {
+  const hidden = grid.view.hidegroups || [];
+  return hidden.length ? button(`Скрыто групп: ${hidden.length}`, event => openMenu(event.currentTarget,
+    hidden.map(name => ({ label: `Показать «${name}»`, icon: "eye",
+    run: () => grid.changeView({ hidegroups: hidden.filter(entry => entry !== name) }) })), { label: "Скрытые группы" }),
+      { class: "quiet small hidden-groups", icon: "eye" }) : null;
+}
+
+export const groupColumn = (table, name) => table.columns.find(column => column.name.toLowerCase() === String(name || "").toLowerCase());
+export const groupLabel = (group, column) => (column && CHOICE_TYPES.includes(column.type) && group.value && group.key === group.value
   ? chip(group.label, column) : make("span", { text: group.label }));
 
 // ---------------- the table ----------------
@@ -63,6 +90,23 @@ function resizeColumn(grid, column, head, start) {
     width = Math.round(Math.min(WIDEST_PX, Math.max(NARROWEST_PX, from + event.clientX - start.clientX)));
     setWidth(head, width);
   }, onDrop: () => grid.changeView({ width: { ...grid.view.width, [column.name]: width } }) });
+}
+
+// The width at which the longest value of the column on the screen stands in one line.
+export function fitColumn(grid, column) {
+  const cells = [...grid.box.querySelectorAll(`[data-column="${CSS.escape(column.name)}"]`)].filter(cell => ["TD",
+    "TH"].includes(cell.tagName));
+  const probe = make("div", { class: "fit-probe" });
+  grid.box.append(probe);
+  const widths = cells.map(cell => {
+    const copy = make("div", { class: cell.className });
+    copy.append(...[...cell.childNodes].filter(node => !node.classList?.contains("row-open")).map(node => node.cloneNode(true)));
+    probe.replaceChildren(copy);
+    return copy.getBoundingClientRect().width;
+  });
+  probe.remove();
+  grid.changeView({ width: { ...grid.view.width, [column.name]: Math.round(Math.min(WIDEST_PX, Math.max(NARROWEST_PX, ...widths)
+    + 24)) } });
 }
 
 function setWidth(element, width) {
@@ -103,27 +147,38 @@ function drawHeader(grid, columns) {
       grid.selected = new Set(event.target.checked ? grid.rows.map(row => row.row) : []);
       grid.draw();
     } })) : null, columns.map(column => {
-    const words = renderTokens(inlineTokens(column.name), grid.options.context);
-    const head = make("th", { scope: "col", data: { column: column.name } }, canEdit || !table.isPlain
+    const words = [column.about?.icon ? `${column.about.icon} ` : null, renderTokens(inlineTokens(column.name), grid.options.context),
+      column.about?.synced ? make("i", { class: "is-synced", title: "Приходит из другого места", "aria-label": "Приходит из другого места" }, icon("sync")) : null,
+      column.about?.note ? make("i", { class: "has-note", "aria-hidden": "true" }) : null].flat().filter(Boolean);
+    const head = make("th", { scope: "col", data: { column: column.name }, title: column.about?.note || null }, canEdit || !table.isPlain
       ? make("button", { type: "button", class: "column", onclick: event => columnMenu(grid, event.currentTarget, column) }, words)
       : words);
     if (canEdit && !table.isPlain) {
-      head.append(make("i", { class: "column-edge", "aria-hidden": "true",
-        onpointerdown: event => resizeColumn(grid, column, head, event) }));
+      head.append(make("i", { class: "column-edge", "aria-hidden": "true", title: "Двойное нажатие: по содержимому",
+        ondblclick: event => {
+          event.stopPropagation();
+          fitColumn(grid, column);
+        }, onpointerdown: event => resizeColumn(grid, column, head, event) }));
       head.addEventListener("pointerdown", event => moveColumn(grid, column, head, event));
     }
     if (view.width?.[column.name]) {
       setWidth(head, Number(view.width[column.name]));
     }
     return head;
-  }), canEdit ? make("th", { class: "narrow" }, iconButton("plus", "Добавить колонку", () => grid.columnDialog(null))) : null);
+  }), canEdit ? make("th", { class: "narrow" }, table.isPlain || grid.canShape
+    ? iconButton("plus", "Добавить колонку", () => grid.columnDialog(null)) : null) : null);
 }
 
 function drawCell(grid, row, column, { level = 0, toggle = null } = {}) {
   const isTitle = column === grid.table.columns[0];
   const value = showValue(grid, row, column);
-  const cell = make("td", { class: `type-${column.type} ${isTitle ? "is-title" : ""}`, data: { column: column.name, row: row.row } },
-    toggle, value);
+  const paint = grid.view.paints?.length ? paintOf(grid.table, grid.view, row, grid.read, grid.place, column) : "";
+  const text = row.cells[grid.table.columns.indexOf(column)] || "";
+  const isFilled = column.about?.look === "cell" && CHOICE_TYPES.includes(column.type) && text;
+  const tint = paint ? `back-${paint}` : isFilled ? `is-filled ${chipClass(text.split(",")[0].trim(), column)}` : "";
+  const cell = make("td", { class: `type-${column.type} ${isTitle ? "is-title" : ""} ${column.about?.wrap ? "is-wrapped" : ""} ${tint}`,
+    data: { column: column.name, row: row.row } }, toggle, isTitle && !grid.table.isPlain && !grid.view.noicons && titleTarget(row.cells[0])
+    ? make("i", { class: "row-icon" }, icon("page")) : null, value);
   if (isTitle && !grid.table.isPlain) {
     cell.style.paddingInlineStart = level ? `${10 + level * 22}px` : "";
     const target = titleTarget(row.cells[0]);
@@ -137,13 +192,13 @@ function drawCell(grid, row, column, { level = 0, toggle = null } = {}) {
   if (grid.canEdit) {
     cell.tabIndex = 0;
     cell.addEventListener("click", event => {
-      if (!event.target.closest("a, input, textarea, button")) {
+      if (!event.target.closest("a, input, textarea, button") && !event.shiftKey && !grid.range?.isWide()) {
         editCell(grid, cell, row, column);
       }
     });
     cell.addEventListener("keydown", event => {
       const step = { ArrowRight: { column: 1 }, ArrowLeft: { column: -1 }, ArrowDown: { row: 1 }, ArrowUp: { row: -1 } }[event.key];
-      if (event.target !== cell) {
+      if (event.target !== cell || grid.range?.onKey(event, row, column)) {
         return;
       }
       if (event.key === "Enter") {
@@ -202,6 +257,7 @@ function drawLine(grid, row, columns, tree) {
     event.stopPropagation();
     grid.toggleTree(row);
   }, { class: "sub-arrow", "aria-expanded": String(tree.isOpen) }) : null;
+  toggle?.append(make("small", { class: "sub-count", text: tree.count, title: `Подзадач: ${tree.count}` }));
   line.append(...columns.map((column, index) => drawCell(grid, row, column, index ? {} : { level: tree.level, toggle })));
   if (canEdit) {
     line.append(make("td", { class: "narrow" }, iconButton("more", "Открыть строку", () => grid.openRow(row))));
@@ -212,7 +268,7 @@ function drawLine(grid, row, columns, tree) {
 function linesOf(grid, rows, columns) {
   const lines = [];
   const closed = [];
-  for (const entry of treeRows(grid.table, rows)) {
+  for (const entry of treeRows(grid.table, rows, grid.view?.nested)) {
     while (closed.length && entry.level <= closed[closed.length - 1]) {
       closed.pop();
     }
@@ -228,16 +284,10 @@ function linesOf(grid, rows, columns) {
   return lines;
 }
 
-const COUNTS = ["count", "values", "empty", "distinct", "percent_filled", "percent_empty", "checked", "percent_checked", "sum", "average",
-  "median", "min", "max", "range", "earliest", "latest"];
-const FOR_NUMBERS = ["sum", "average", "median", "min", "max", "range"];
-const FOR_CHECKS = ["checked", "percent_checked"];
-const FOR_DATES = ["earliest", "latest"];
+const NOT_TOTALS = ["show", "unique"];
+export const totalsFor = column => rollupsFor(column).filter(([how]) => !NOT_TOTALS.includes(how));
 
 export function calcMenu(grid, anchor, column) {
-  const isNumber = ["number", "formula", "rollup"].includes(column.type);
-  const allowed = COUNTS.filter(how => (!FOR_NUMBERS.includes(how) || isNumber) && (!FOR_CHECKS.includes(how) || column.type === "checkbox")
-    && (!FOR_DATES.includes(how) || ["date", "created", "edited"].includes(column.type)));
   const chosen = grid.view.calc?.[column.name] || "";
   const use = how => {
     const calc = { ...grid.view.calc, [column.name]: how };
@@ -247,19 +297,32 @@ export function calcMenu(grid, anchor, column) {
     grid.changeView({ calc });
   };
   openMenu(anchor, [{ label: "Не считать", isActive: !chosen, run: () => use("") },
-    ...allowed.map(how => ({ label: ROLLUPS[how], isActive: how === chosen,
-    run: () => use(how) }))], { label: "Итог колонки" });
+    ...totalsFor(column).map(([how, label]) => ({ label, isActive: how === chosen, run: () => use(how) }))], { label: "Итог колонки" });
 }
 
-function calcText(grid, rows, column, how) {
-  const value = plainValue(summarise(rows.map(row => grid.read(row, column)), how));
+const LIKE_VALUES = ["sum", "average", "median", "min", "max", "range"];
+export function calcText(grid, rows, column, how) {
+  const value = plainValue(summarise(rows.map(row => grid.read(row, column)), how, column));
   if (value === null || value === undefined) {
     return "—";
   }
-  const isShare = /^percent/.test(how);
-  const isMoney = FOR_NUMBERS.includes(how) && column.type === "number";
-  return isShare ? `${value} %` : typeof value === "number" && isMoney ? numberText(value, column.detail.replace(/\b(bar|ring)\s+\S+/, ""))
-    : String(value);
+  if (typeof value !== "number") {
+    return ["earliest", "latest", "period"].includes(how) ? dateWordsOf(String(value), column) : String(value);
+  }
+  return isPercent(how) ? `${numberText(value)} %` : LIKE_VALUES.includes(how) && column.type === "number" ? numberText(value, column.detail
+    || "comma")
+    : numberText(value, "comma");
+}
+
+// The totals of one group, under its rows.
+function groupTotals(grid, rows, columns) {
+  const { view, canEdit } = grid;
+  return columns.some(column => view.calc?.[column.name]) ? make("tr", { class: "group-totals" }, canEdit ? make("td", { class: "narrow" })
+    : null,
+    columns.map(column => (view.calc?.[column.name] ? make("td", { class: "has-total" }, make("small",
+      { text: ROLLUPS[view.calc[column.name]] }),
+      make("b", { text: calcText(grid, rows, column, view.calc[column.name]) })) : make("td"))), canEdit ? make("td", { class: "narrow" })
+        : null) : null;
 }
 
 function drawTotals(grid, rows, columns) {
@@ -279,191 +342,63 @@ function drawTotals(grid, rows, columns) {
   }), canEdit ? make("td", { class: "narrow" }) : null));
 }
 
+// Columns up to the frozen one stay at the left while the others pass under them.
+function freezeColumns(grid, scroller, columns) {
+  const last = columns.findIndex(column => column.name.toLowerCase() === String(grid.view.freeze || "").toLowerCase());
+  if (last < 0) {
+    return;
+  }
+  const put = () => {
+    const heads = [...scroller.querySelectorAll("thead th")].slice(0, last + 1 + (grid.canEdit ? 1 : 0));
+    const lefts = heads.map(head => head.offsetLeft);
+    const width = lefts[lefts.length - 1] + heads[heads.length - 1].offsetWidth;
+    // On a narrow screen frozen columns would leave no room for the others.
+    if (width > scroller.clientWidth * 0.75) {
+      return;
+    }
+    for (const line of scroller.querySelectorAll("tr:not(.group-line)")) {
+      lefts.forEach((left, index) => {
+        const cell = line.children[index];
+        if (cell) {
+          cell.classList.add("is-frozen");
+          cell.classList.toggle("is-last-frozen", index === lefts.length - 1);
+          cell.style.insetInlineStart = `${left}px`;
+        }
+      });
+    }
+  };
+  requestAnimationFrame(() => scroller.isConnected && put());
+}
+
 export function drawTable(grid) {
   const { table, view, rows, canEdit } = grid;
   const columns = table.isPlain ? table.columns : viewColumns(table, view);
   const span = columns.length + (canEdit ? 2 : 0);
-  const sections = groupsOf(grid, rows).filter(group => group.rows.length).map(group => {
-    const isClosed = grid.isGroupClosed(group.key);
-    const head = make("tr", { class: "group-line" }, make("td", { colspan: span }, make("button", { type: "button", class: "group-head",
-      "aria-expanded": String(!isClosed), onclick: () => grid.toggleGroup(group.key) }, icon("chevron"),
-        groupLabel(group, groupColumn(table, view.group)),
-    make("small", { text: group.rows.length })), canEdit ? iconButton("plus", "Добавить в группу",
-    () => grid.newRow({ [view.group]: group.value })) : null));
-    const inner = view.sub && !isClosed ? groupRows(table, group.rows, view.sub, grid.read).filter(entry => entry.rows.length)
-      .flatMap(entry =>
-      [make("tr", { class: "group-line is-sub" }, make("td", { colspan: span }, groupLabel(entry, groupColumn(table, view.sub)),
-        make("small", { text: ` ${entry.rows.length}` }))), ...linesOf(grid, entry.rows, columns)]) : isClosed ? []
-          : linesOf(grid, group.rows, columns);
-    return make("tbody", {}, head, inner);
-  });
-  const bodies = sections.length ? sections : [make("tbody", {}, linesOf(grid, rows.slice(0, grid.shown), columns))];
-  return make("div", { class: `table-scroll ${view.wrap || table.isPlain ? "" : "no-wrap"}`, tabindex: "0", role: "region",
-    "aria-label": table.name || "Таблица" },
-    make("table", {}, make("thead", {}, drawHeader(grid, columns)), bodies, drawTotals(grid, rows, columns)));
-}
-
-// ---------------- cards ----------------
-const isWorthShowing = (grid, row, column) => {
-  if (column.type === "checkbox") {
-    return readValue(row.cells[grid.table.columns.indexOf(column)], column);
-  }
-  return ["formula", "rollup", "button"].includes(column.type) || !!row.cells[grid.table.columns.indexOf(column)];
-};
-
-export function drawCard(grid, row, skipped = []) {
-  const { table, view } = grid;
-  const columns = viewColumns(table, view).filter(column => column !== table.columns[0] && !skipped.includes(column.name)
-    && isWorthShowing(grid, row, column));
-  const card = make("article", { class: `card ${paintClass(grid, row)}`, tabindex: "0", role: "button", data: { row: row.row } },
-    make("strong", {}, rowName(grid, row)), columns.map(column => make("div", { class: "card-line", title: column.name },
-      ["checkbox", "formula", "rollup", "number"].includes(column.type) ? make("small", { text: column.name }) : null,
-      showValue(grid, row, column))));
-  card.addEventListener("click", event => {
-    if (!event.target.closest("a, button") && !card.dataset.dragged) {
-      grid.openRow(row);
-    }
-  });
-  card.addEventListener("keydown", event => {
-    if (event.key === "Enter" && event.target === card) {
-      grid.openRow(row);
-    }
-  });
-  return card;
-}
-
-// A mouse drags a card to another column or place; on a phone the card opens and the value is chosen there, so the page still scrolls
-// under a finger.
-function makeDraggable(grid, card, row, column) {
-  card.addEventListener("pointerdown", start => {
-    if (start.pointerType !== "mouse" || start.button || !grid.canEdit) {
-      return;
-    }
-    let target = null;
-    followDrag(start, { onMove(event) {
-      card.dataset.dragged = "1";
-      card.classList.add("is-dragged");
-      card.style.transform = `translate(${event.clientX - start.clientX}px, ${event.clientY - start.clientY}px)`;
-      const under = document.elementsFromPoint(event.clientX, event.clientY);
-      target = { place: under.map(element => element.closest(".board-column")).find(Boolean),
-        card: under.map(element => element.closest(".card")).find(entry => entry && entry !== card) };
-    }, onDrop() {
-      card.style.transform = "";
-      card.classList.remove("is-dragged");
-      setTimeout(() => delete card.dataset.dragged);
-      if (target?.place && grid.box.contains(target.place)) {
-        const values = target.place.dataset.value === card.closest(".board-column").dataset.value ? {}
-          : { [column.name]: target.place.dataset.value };
-        const lane = target.place.closest(".board-lane");
-        if (lane && lane !== card.closest(".board-lane")) {
-          values[grid.view.sub] = lane.dataset.value;
-        }
-        grid.dropCard(row, values, target.card ? Number(target.card.dataset.row) : 0);
-      }
-    } });
-  });
-}
-
-function boardColumns(grid, rows, extra = {}) {
-  const { table, view, canEdit } = grid;
+  const all = groupsOf(grid, rows);
   const column = groupColumn(table, view.group);
-  return make("div", { class: "board" }, groupRows(table, rows, view.group, grid.read, view.by).map(group =>
-    make("section", { class: `board-column ${CHOICE_TYPES.includes(column.type) && group.value ? `is-tinted ${chipClass(group.value, column)}` : ""}`, data: { value: group.value } },
-      make("header", {}, groupLabel(group, column), make("small", { text: group.rows.length }),
-        view.count ? make("b", { class: "column-total", text: calcText(grid, group.rows, groupColumn(table, view.count) || column,
-          "sum") }) : null),
-      group.rows.slice(0, grid.shown).map(row => {
-        const card = drawCard(grid, row, [column.name]);
-        makeDraggable(grid, card, row, column);
-        return card;
-      }), canEdit ? button("Добавить", () => grid.newRow({ ...extra, [column.name]: group.value }), { class: "quiet small", icon: "plus" })
-        : null)));
-}
-
-export function drawBoard(grid) {
-  const { table, view, rows } = grid;
-  if (!groupColumn(table, view.group)) {
-    return make("p", { class: "empty", text: "Доске нужна колонка для групп. Нажмите на название вида и выберите её." });
+  const sections = all.map(group => {
+    const isClosed = grid.isGroupClosed(group.key);
+    const head = make("tr", { class: "group-line", data: { group: group.label } }, make("td", { colspan: span }, make("div",
+      { class: "group-tools" },
+      make("button", { type: "button", class: "group-head", "aria-expanded": String(!isClosed),
+        onclick: () => grid.toggleGroup(group.key) },
+        icon("chevron"), groupLabel(group, column), make("small", { text: group.rows.length })),
+      iconButton("more", `Группа «${group.label}»`, event => groupMenu(grid, event.currentTarget, group, all)),
+      canEdit ? iconButton("plus", "Добавить в группу", () => grid.newRow(groupValues(grid, view.group, group.value))) : null)));
+    const inner = isClosed ? [] : view.sub ? viewGroups(table, group.rows, view, grid.read,
+      "sub").filter(entry => entry.rows.length).flatMap(entry =>
+      [make("tr", { class: "group-line is-sub" }, make("td", { colspan: span }, groupLabel(entry, groupColumn(table, view.sub)),
+        make("small", { text: ` ${entry.rows.length}` }))), ...linesOf(grid, entry.rows, columns)]) : linesOf(grid, group.rows.slice(0,
+          grid.shown), columns);
+    return make("tbody", {}, head, inner, isClosed ? null : groupTotals(grid, group.rows, columns));
+  });
+  const bodies = view.group && column ? sections : [make("tbody", {}, linesOf(grid, rows.slice(0, grid.shown), columns))];
+  const look = [view.wrap || table.isPlain ? "" : "no-wrap", view.nolines ? "no-lines" : "", view.height ? `height-${view.height}`
+    : ""].join(" ");
+  const scroller = make("div", { class: `table-scroll ${look}`, tabindex: "0", role: "region", "aria-label": table.name || "Таблица" },
+    make("table", {}, make("thead", {}, drawHeader(grid, columns)), bodies, drawTotals(grid, rows, columns)));
+  if (view.freeze) {
+    freezeColumns(grid, scroller, columns);
   }
-  const sub = groupColumn(table, view.sub);
-  return sub ? make("div", { class: "board-lanes" }, groupRows(table, rows, view.sub, grid.read).filter(group => group.rows.length)
-    .map(group =>
-    make("section", { class: "board-lane", data: { value: group.value } },
-      make("header", {}, groupLabel(group, sub), make("small", { text: group.rows.length })),
-      boardColumns(grid, group.rows, { [sub.name]: group.value })))) : boardColumns(grid, rows);
-}
-
-function coverOf(grid, row, column) {
-  const cell = column ? row.cells[grid.table.columns.indexOf(column)] : "";
-  const target = cell ? fileLinks(cell)[0]?.target : "";
-  const id = target && grid.options.context.images?.[resolveTarget(target, grid.options.path)?.path.toLowerCase()];
-  const cover = make("div", { class: "cover" });
-  if (id) {
-    imageAddress(id).then(address => cover.append(make("img", { src: address, alt: "" }))).catch(() => cover.append(icon("image")));
-  } else {
-    cover.append(icon("image"));
-  }
-  return cover;
-}
-
-export function drawGallery(grid) {
-  const { table, view, rows } = grid;
-  const column = groupColumn(table, view.cover);
-  return make("div", { class: `gallery size-${view.size || "medium"}` }, rows.slice(0, grid.shown).map(row => {
-    const card = drawCard(grid, row, column ? [column.name] : []);
-    if (column) {
-      card.prepend(coverOf(grid, row, column));
-    }
-    return card;
-  }));
-}
-
-export function drawList(grid) {
-  const { table, view, rows } = grid;
-  const columns = viewColumns(table, view).filter(column => column !== table.columns[0]);
-  const lineOf = row => {
-    const line = make("div", { class: `list-line ${paintClass(grid, row)}`, tabindex: "0", role: "button", data: { row: row.row } },
-      icon(titleTarget(row.cells[0]) ? "page" : "list"), make("strong", {}, rowName(grid, row)), make("span", { class: "list-values" },
-        columns.filter(column => isWorthShowing(grid, row, column))
-        .map(column => make("span", { title: column.name }, showValue(grid, row, column)))));
-    const open = event => {
-      if (!event.target.closest("a, button")) {
-        grid.openRow(row);
-      }
-    };
-    line.addEventListener("click", open);
-    line.addEventListener("keydown", event => {
-      if (event.key === "Enter" && event.target === line) {
-        open(event);
-      }
-    });
-    return line;
-  };
-  const groups = groupsOf(grid, rows).filter(group => group.rows.length);
-  return make("div", { class: "list-view" }, groups.length ? groups.map(group => make("section", {}, make("header", {},
-    groupLabel(group, groupColumn(table, view.group)), make("small", { text: group.rows.length })), group.rows.map(lineOf)))
-    : rows.slice(0, grid.shown).map(lineOf));
-}
-
-const FEED_LETTERS = 700;
-export function drawFeed(grid) {
-  const { table, rows } = grid;
-  const stamp = table.columns.find(column => column.type === "created") || table.columns.find(column => column.type === "date");
-  const ordered = grid.view.sorts.length ? rows : [...rows].reverse();
-  return make("div", { class: "feed" }, ordered.slice(0, 30).map(row => {
-    const card = drawCard(grid, row, stamp ? [stamp.name] : []);
-    const target = titleTarget(row.cells[0]);
-    if (stamp) {
-      card.prepend(make("small", { class: "soft" }, showValue(grid, row, stamp)));
-    }
-    if (target) {
-      const text = make("p", { class: "feed-text", text: "…" });
-      card.append(text);
-      grid.readPage(resolveTarget(target, grid.options.path)?.path).then(page => {
-        const words = page.text.replace(/^---\n[\s\S]*?\n---\n/, "").replace(/^# .*\n+/, "").replace(/[#*_`>|]/g, "").trim();
-        text.textContent = words.length > FEED_LETTERS ? `${words.slice(0, FEED_LETTERS)}…` : words;
-      }).catch(() => text.remove());
-    }
-    return card;
-  }));
+  return view.hidegroups?.length ? make("div", {}, scroller, hiddenGroups(grid)) : scroller;
 }

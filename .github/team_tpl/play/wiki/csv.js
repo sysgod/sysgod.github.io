@@ -2,8 +2,8 @@
 // CSV in and out. Shared with the page.
 import { addRows, newTable } from "./table.js";
 
-const COLUMN_LIMIT = 60;
-const ROW_LIMIT = 5000;
+export const COLUMN_LIMIT = 60;
+export const ROW_LIMIT = 5000;
 
 const quote = value => {
   const text = String(value ?? "");
@@ -71,9 +71,14 @@ function guessType(values) {
   return filled.length >= 6 && kinds.size <= Math.min(10, filled.length / 2) && every(/^[^,;]{1,40}$/) ? "select" : "text";
 }
 
+// The apostrophe that our own export puts before a formula (quote above) goes away again.
+const withoutShield = text => text.replace(/^'(?=[=+@]|-(?!\d))/, "");
+
 // { raw: the block of a table, rows: [{ "Колонка": "значение" }] }
-export function rowsToTable(csv, name) {
-  const [head, ...body] = parseCsv(csv);
+export const rowsToTable = (csv, name) => listToTable(parseCsv(csv).map(row => row.map(withoutShield)), name);
+
+// The same from ready rows, the first one holds the names of the columns (Excel, other programs).
+export function listToTable([head, ...body], name) {
   if (!head || head.length > COLUMN_LIMIT) {
     throw new Error(head ? `В CSV больше ${COLUMN_LIMIT} колонок` : "CSV пустой");
   }

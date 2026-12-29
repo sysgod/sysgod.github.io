@@ -4,6 +4,23 @@ import { iconButton, make } from "./dom.js";
 const HIGHLIGHTS = ["wiki-find", "wiki-find-now"];
 let bar = null;
 
+// The word without accents, "ё" as "е", in small letters. places[index]: where the letter with this number stands in the text itself.
+const SAME = { ё: "е", "\u00a0": " " };
+export function plainLetters(words) {
+  let text = "";
+  const places = [];
+  for (let at = 0; at < words.length; at++) {
+    const letter = words[at].toLowerCase();
+    // "й" and "ї" are letters of their own, not a letter with an accent.
+    const simple = SAME[letter] ?? (/[а-яієґї]/.test(letter) ? letter : letter.normalize("NFD").replace(/[\u0300-\u036f]/g, ""));
+    for (const own of simple) {
+      text += own;
+      places.push(at);
+    }
+  }
+  return { text, places: [...places, words.length] };
+}
+
 export function closeFind() {
   bar?.remove();
   bar = null;
@@ -21,11 +38,11 @@ export function findInPage(editor) {
     const found = [];
     const walker = document.createTreeWalker(editor.root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node && words; node = walker.nextNode()) {
-      const text = node.data.toLowerCase();
+      const { text, places: letters } = plainLetters(node.data);
       for (let at = text.indexOf(words); at >= 0; at = text.indexOf(words, at + words.length)) {
         const range = document.createRange();
-        range.setStart(node, at);
-        range.setEnd(node, at + words.length);
+        range.setStart(node, letters[at]);
+        range.setEnd(node, letters[at + words.length]);
         found.push(range);
       }
     }
@@ -46,6 +63,10 @@ export function findInPage(editor) {
 
   // A found word inside a folded block: the block opens.
   function openFolds(node) {
+    const place = editor.rowOf(node.parentElement);
+    if (place && node.parentElement.closest("[hidden]")) {
+      editor.reveal(place);   // a tab that is not chosen
+    }
     for (let element = node.parentElement.closest(".is-folded"); element; element = element.parentElement.closest(".is-folded")) {
       const row = editor.rowOf(element);
       if (row.words?.contains(node)) {
@@ -60,7 +81,7 @@ export function findInPage(editor) {
     show();
   };
   field.addEventListener("input", () => {
-    places = collect(field.value.trim().toLowerCase());
+    places = collect(plainLetters(field.value.trim()).text);
     now = 0;
     show();
   });

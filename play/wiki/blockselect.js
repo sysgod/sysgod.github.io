@@ -1,5 +1,5 @@
 // Whole blocks: choosing them, the handle beside a block, its menu, dragging (also several, also into columns and folding blocks).
-import { iconButton, make, openMenu } from "./dom.js";
+import { iconButton, make, openMenu, toast } from "./dom.js";
 import { COLOURS } from "./markdown.js";
 import { BLOCK_KINDS, closingAt, indentOf, kindOf, lastOf, newRow, parentOf, rowsOf } from "./rows.js";
 
@@ -10,6 +10,7 @@ export const COLOUR_NAMES = { gray: "Серый", brown: "Коричневый",
   purple: "Фиолетовый", pink: "Розовый", red: "Красный" };
 const TURN_FROM = ["paragraph", "heading", "item", "quote", "callout", "code"];
 const NO_COLUMNS = ["column", "columns"];
+const BOXES = ["callout", "synced", "tab"];
 
 // options: { holder, canEdit(), copyBlockLink(row), comment(row), moveToPage(rows), editRaw(row), askBelow(row) }
 export function addBlockSelection(editor, options) {
@@ -17,6 +18,15 @@ export function addBlockSelection(editor, options) {
   let selected = [];
   let hovered = null;
   let head = null;
+  let onTouched = null;   // blocks are being chosen by touches: who hears about every change
+  // A locked block stays as it is and where it is.
+  const areOpen = list => {
+    const isFree = !list.some(row => editor.groupOf(row).some(editor.isLocked));
+    if (!isFree) {
+      toast("Блок закрыт от правок. Открыть его можно в меню блока");
+    }
+    return isFree;
+  };
 
   // ---------------- choosing ----------------
   function select(list) {
@@ -24,7 +34,8 @@ export function addBlockSelection(editor, options) {
     selected.filter(row => !next.includes(row)).forEach(row => row.element?.classList.remove("is-selected"));
     next.forEach(row => row.element.classList.add("is-selected"));
     selected = next;
-    if (next.length) {
+    onTouched?.();
+    if (next.length && !onTouched) {
       getSelection().removeAllRanges();
       root.focus({ preventScroll: true });
     }
@@ -56,10 +67,50 @@ export function addBlockSelection(editor, options) {
     return [first];
   }
 
+  // Alt+Shift and a press: one more block is chosen or let go. A block inside a chosen one belongs to it already.
+  function addOne(row) {
+    const known = selected.length || onTouched ? selected : [editor.activeRow()].filter(Boolean);
+    const next = known.includes(row) ? known.filter(entry => entry !== row) : [...known, row];
+    const shown = editor.shownRows();
+    head = row;
+    select(next.filter(entry => !next.some(other => other !== entry && other.element.contains(entry.element)))
+      .sort((first, second) => shown.indexOf(first) - shown.indexOf(second)));
+  }
+
   const topRows = () => [...root.children].map(editor.rowOf);
+
+  // While blocks are chosen by touches nothing inside them answers: no caret, no keyboard, no link.
+  for (const kind of ["pointerdown", "mousedown", "click"]) {
+    root.addEventListener(kind, event => {
+      if (!onTouched) {
+        return;
+      }
+      event.stopPropagation();
+      if (kind !== "pointerdown") {
+        event.preventDefault();
+      }
+      const row = kind === "click" && editor.rowOf(event.target);
+      if (row) {
+        addOne(row);
+      }
+    }, { capture: true });
+  }
+  function chooseByTouch(heard) {
+    onTouched = heard;
+    root.classList.toggle("is-choosing", !!heard);
+    if (heard) {
+      document.activeElement?.blur?.();
+    }
+    select([]);
+  }
 
   root.addEventListener("pointerdown", start => {
     const row = editor.rowOf(start.target);
+    if (start.shiftKey && start.altKey && row) {
+      start.preventDefault();
+      addOne(row);
+      return;
+    }
     if (start.shiftKey && row && (editor.activeRow() || head)) {
       const anchor = selected.length ? head : editor.activeRow();
       if (anchor && anchor !== row) {
@@ -81,9 +132,21 @@ export function addBlockSelection(editor, options) {
   // The mouse goes out of the block where the press began: from here on whole blocks are chosen.
   function watchDrag(start, anchor) {
     let isBlocks = false;
+    let isWords = false;
     const move = event => {
       const over = editor.rowOf(document.elementFromPoint(event.clientX, event.clientY));
+      if (over && over !== anchor && !isBlocks && editor.across?.follow(anchor, start, over, event)) {
+        isWords = true;
+        event.preventDefault();
+        return;
+      }
+      if (over === anchor && isWords && !isBlocks) {
+        editor.across.clear();   // back in the first block: the browser chooses the words itself again
+        isWords = false;
+        return;
+      }
       if (over && (over !== anchor || isBlocks)) {
+        editor.across?.clear();
         isBlocks = true;
         head = anchor;
         event.preventDefault();
@@ -99,8 +162,12 @@ export function addBlockSelection(editor, options) {
   }
 
   // A press beside the blocks and a pull chooses the blocks the frame touches.
-  options.holder.addEventListener("pointerdown", start => {
-    if (start.target !== options.holder || start.pointerType !== "mouse" || start.button) {
+  function onMargin(start) {
+    const { holder } = options;
+    const isBeside = start.target === holder || start.target === root || (start.target instanceof Element && start.target.contains(holder));
+    const isScrollbar = start.clientX >= document.documentElement.clientWidth || (start.target instanceof HTMLElement
+      && start.offsetX >= start.target.clientWidth);
+    if (!isBeside || isScrollbar || start.pointerType !== "mouse" || start.button || document.querySelector("dialog[open]")) {
       return;
     }
     start.preventDefault();
@@ -122,26 +189,41 @@ export function addBlockSelection(editor, options) {
     };
     document.addEventListener("pointermove", move);
     document.addEventListener("pointerup", stop);
-  });
+  }
+  document.addEventListener("pointerdown", onMargin);
+  const close = () => document.removeEventListener("pointerdown", onMargin);
 
   // ---------------- work on the chosen blocks ----------------
-  function duplicate(list) {
-    editor.remember();
-    const text = editor.markdownOf(list.flatMap(editor.groupOf));
-    const added = rowsOf(text);
+  // New blocks behind the old ones, the same as they are. A copy of a locked block is open.
+  function copiesOf(list) {
+    const added = rowsOf(editor.markdownOf(list.flatMap(editor.groupOf)));
+    added.filter(row => row.attributes?.locked).forEach(row => {
+      const { locked, ...rest } = row.attributes;
+      Object.assign(row, { attributes: rest, isChanged: true });
+    });
     editor.insertAfter(list[list.length - 1], ...added);
     editor.arrange();
+    return added.filter((row, index) => !parentOf(added, index) && row.kind !== "close");
+  }
+
+  function duplicate(list) {
+    editor.remember();
+    const tops = copiesOf(list);
     editor.changed();
-    const tops = added.filter((row, index) => !parentOf(added, index) && row.kind !== "close");
     select(tops.slice(0, list.length));
   }
 
   function remove(list) {
+    if (!areOpen(list)) {
+      return;
+    }
     editor.remember();
     const near = editor.removeRows(list);
     editor.changed();
     selected = [];
-    if (options.canEdit() && near) {
+    if (onTouched) {
+      onTouched();   // no caret and no keyboard: the choosing goes on
+    } else if (options.canEdit() && near) {
       editor.focusEnd(near);
     }
   }
@@ -150,7 +232,7 @@ export function addBlockSelection(editor, options) {
     const siblings = editor.siblingsOf(list[0]);
     const target = siblings[siblings.indexOf(direction < 0 ? list[0] : list[list.length - 1]) + direction];
     const caret = selected.length ? null : editor.caret();
-    if (!target) {
+    if (!target || !areOpen(list)) {
       return;
     }
     editor.remember();
@@ -164,6 +246,9 @@ export function addBlockSelection(editor, options) {
   }
 
   function paint(list, colour) {
+    if (!areOpen(list)) {
+      return;
+    }
     editor.remember();
     list.forEach(row => {
       const { color, ...rest } = row.attributes || {};
@@ -173,9 +258,13 @@ export function addBlockSelection(editor, options) {
     editor.changed();
   }
 
-  const canPaint = row => ["paragraph", "heading", "item", "quote", "callout"].includes(row.kind) || editor.isToggle(row);
+  const canPaint = row => ["paragraph", "heading", "item", "quote", "callout"].includes(row.kind) || editor.isToggle(row)
+    || (row.kind === "open" && ["callout", "tabs"].includes(row.name)) || (row.kind === "widget" && row.name === "toc");
 
   function turnAll(list, fields) {
+    if (!areOpen(list)) {
+      return;
+    }
     editor.remember();
     const next = list.map(row => (TURN_FROM.includes(row.kind) || editor.isToggle(row) ? editor.turn(row, { ...fields }) : row));
     editor.changed();
@@ -205,21 +294,42 @@ export function addBlockSelection(editor, options) {
       select([row]);
     }
     const canTurn = list.some(entry => TURN_FROM.includes(entry.kind) || editor.isToggle(entry));
-    openMenu(anchor, [
+    const more = options.extras?.entries(row, list, anchor) || { list: [] };
+    const looking = [{ label: "Копия", icon: "copy", note: "Ctrl+D", role: "duplicate-block", run: () => duplicate(list) },
+      { label: "Обсудить", icon: "comment", role: "comment-block", run: () => options.comment(row) },
+      { label: "Ссылка на блок", icon: "link", role: "link-block", run: () => options.copyBlockLink(row) }];
+    openMenu(anchor, [...(more.only ? [...more.list, ...looking] : [
       canTurn ? { label: "Превратить в…", icon: "sync", role: "turn-into", run: () => turnMenu(anchor, list) } : null,
       list.some(canPaint) ? { label: "Цвет…", icon: "colour", role: "block-colour",
         run: () => colourMenu(anchor, colour => paint(list.filter(canPaint), colour), row.attributes?.color) } : null,
-      { label: "Копия", icon: "copy", note: "Ctrl+D", role: "duplicate-block", run: () => duplicate(list) },
+      looking[0],
       { label: "Добавить ниже", icon: "plus", role: "add-below", run: () => options.askBelow(list[list.length - 1]) },
       { label: "Выше", icon: "up", run: () => step(list, -1) },
       { label: "Ниже", icon: "down", run: () => step(list, 1) },
       { label: "На другую страницу…", icon: "move", role: "move-block", run: () => options.moveToPage(list) },
-      list.length === 1 ? { label: "Обсудить", icon: "comment", role: "comment-block", run: () => options.comment(row) } : null,
-      list.length === 1 ? { label: "Ссылка на блок", icon: "link", role: "link-block", run: () => options.copyBlockLink(row) } : null,
+      ...(list.length === 1 ? looking.slice(1) : []),
+      ...more.list,
       list.length === 1 ? { label: "Изменить как текст", icon: "code", role: "raw-block", run: () => options.editRaw(row) } : null,
-      { label: "Удалить", icon: "trash", danger: true, note: "Del", role: "delete-block", run: () => remove(list) },
+      { label: "Удалить", icon: "trash", danger: true, note: "Del", role: "delete-block", run: () => remove(list) }]),
+    list.length === 1 && options.extras ? { words: "Кто менял: смотрю…", role: "block-author" } : null,
     ], { label: "Блок" });
+    const note = document.querySelector(".menu [data-role=block-author]");
+    if (note) {
+      options.extras.whoChanged(row, note);
+    }
   }
+
+  // The right button of the mouse gives the same menu at the pointer. With Shift the browser shows its own (words for a misspelt one).
+  root.addEventListener("contextmenu", event => {
+    const row = editor.rowOf(event.target);
+    if (!row || event.shiftKey || event.pointerType === "touch" || !options.canEdit()
+      || event.target.closest(".table-box, .widget-edit, input, textarea, select, video, audio")) {
+      return;
+    }
+    event.preventDefault();
+    const point = { left: event.clientX, right: event.clientX, top: event.clientY, bottom: event.clientY, width: 0, height: 0 };
+    blockMenu(row, { getBoundingClientRect: () => point, focus: () => row.element.focus?.() });
+  });
 
   // ---------------- the handle beside a block ----------------
   const plus = iconButton("plus", "Добавить блок ниже (с Alt выше)", event => options.askBelow(hovered, event.altKey),
@@ -290,6 +400,9 @@ export function addBlockSelection(editor, options) {
     const box = row.element.getBoundingClientRect();
     if (NO_COLUMNS.includes(row.name)) {
       return row.name === "column" ? { row, place: "inside", box } : null;
+    }
+    if (row.kind === "open" && BOXES.includes(row.name)) {
+      return { row, place: "inside", box };
     }
     const hasColumns = matchMedia("(min-width: 768px)").matches && !["frontmatter"].includes(row.kind);
     if (hasColumns && event.clientX > box.left + box.width * SIDE_PART) {
@@ -388,7 +501,9 @@ export function addBlockSelection(editor, options) {
     start.preventDefault();
     let list = null;
     let found = null;
+    let isCopy = false;
     const move = event => {
+      isCopy = event.altKey;
       if (!list && Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) < DRAG_START_PX) {
         return;
       }
@@ -415,9 +530,13 @@ export function addBlockSelection(editor, options) {
       document.body.classList.remove("is-dragging");
       document.addEventListener("click", event => event.stopPropagation(), { capture: true, once: true });
       setTimeout(() => {
-        if (found) {
-          editor.remember();
-          moveTo(list, found.row, found.place);
+        if (!found || (!isCopy && !areOpen(list))) {
+          return;
+        }
+        editor.remember();
+        moveTo(isCopy ? copiesOf(list) : list, found.row, found.place);
+        if (isCopy) {
+          toast("Поставлена копия");
         }
       });
     };
@@ -430,9 +549,10 @@ export function addBlockSelection(editor, options) {
   editor.resizeColumn = (row, start) => {
     start.preventDefault();
     const elements = [...row.element.parentElement.children];
-    const index = elements.indexOf(row.element);
-    const pair = [row.element, elements[index + 1]];
-    if (!pair[1]) {
+    // The grip stands before its column: it moves the border with the column on the left.
+    const index = elements.indexOf(row.element) - 1;
+    const pair = [elements[index], row.element];
+    if (!pair[0]) {
       return;
     }
     const all = elements.map(editor.rowOf);
@@ -497,6 +617,9 @@ export function addBlockSelection(editor, options) {
       duplicate(selected);
     } else if (isCommand && event.code === "Slash") {
       blockMenu(selected[0], selected[0].element);
+    } else if (event.key === " " && !editor.isToggle(selected[0]) && selected[0].element.querySelector(
+      ".picture-frame img, .picture-grid img")) {
+      selected[0].element.querySelector(".picture-frame img, .picture-grid img").click();
     } else if (event.key === " " && editor.isToggle(selected[0])) {
       editor.view.toggle(selected[0]);
     } else {
@@ -529,9 +652,13 @@ export function addBlockSelection(editor, options) {
     } else if (event.key === "Escape") {
       head = row;
       select([row]);
-    } else if (isCommand && event.code === "KeyA" && isAllChosen(row)) {
-      head = topRows()[0];
-      select(topRows());
+    } else if (isCommand && event.code === "KeyA" && !event.shiftKey && !event.altKey) {
+      if (isAllChosen(row)) {
+        head = topRows()[0];
+        select(topRows());
+      } else {
+        editor.focusRow(row, 0, editor.lengthOfRow(row));
+      }
     } else if (isCommand && event.code === "KeyD") {
       duplicate([row]);
     } else if (isCommand && event.code === "Slash") {
@@ -555,5 +682,5 @@ export function addBlockSelection(editor, options) {
     return !!caret && (key === "ArrowUp" ? caret.start === 0 : caret.end >= editor.lengthOfRow(row));
   };
 
-  return { select, selected: () => selected, duplicate, remove, step, blockMenu, colourMenu, turnMenu, turnAll, moveTo, paint };
+  return { close, select, chooseByTouch, selected: () => selected, duplicate, remove, step, blockMenu, colourMenu, turnMenu, turnAll, moveTo, paint };
 }

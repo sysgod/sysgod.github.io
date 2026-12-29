@@ -1,5 +1,5 @@
 // The other services of the studio with the same login: titles and statuses of tracker records, boards. Without them the page still works.
-import { readToken } from "./api.js";
+import { placeAddress, readPlace, readToken } from "./api.js";
 
 const TIMEOUT_MS = 8000;
 const FRESH_MS = 60000;
@@ -25,14 +25,17 @@ export function loadServices(config) {
   return ready;
 }
 
-async function ask(name, operation, given) {
+// place: another studio than the open one, "" is the working studio.
+export const askTracker = (operation, given, place) => ask("tracker", operation, given, place);
+
+async function ask(name, operation, given, place = readPlace()) {
   await ready;
   if (!addresses[name]) {
     return null;
   }
-  const answer = await fetch(`${addresses[name]}/v1/${operation}`,
+  const answer = await fetch(`${addresses[name]}${placeAddress(place)}/v1/${operation}`,
     { method: "POST", signal: AbortSignal.timeout(TIMEOUT_MS), body: JSON.stringify(given),
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${readToken()}` } });
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${readToken(place)}` } });
   const payload = await answer.json().catch(() => ({}));
   if (!answer.ok) {
     throw new Error(payload.error || "Сервис не ответил");

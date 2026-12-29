@@ -3,6 +3,7 @@
 // Shared with the page.
 import { bare, inlineTokens, nestBlocks, outlineOf, parseBlocks, readAttributes, splitLines, titleOf, toggleTitle,
   widgetBody } from "./markdown.js";
+import { readPlain, spansOf } from "./plaintable.js";
 import { parseTable } from "./table.js";
 import { createReader, plainValue, rowTitle } from "./tabledata.js";
 
@@ -50,6 +51,26 @@ function inlineHtml(tokens, options) {
 const wordsHtml = (text, options) => inlineHtml(inlineTokens(text), options);
 const linesHtml = (text, options) => splitLines(text).map(line => wordsHtml(bare(line).trim().replace(/\\$/, ""), options)
   + (/( {2}|\\)\r?\n?$/.test(line) ? "<br>" : "")).join("\n");
+
+// A plain table keeps its joined cells, colours, widths and headings.
+function plainTableHtml(raw, options) {
+  const table = readPlain(raw);
+  const spans = spansOf(table);
+  const { head = "", widths } = table.settings;
+  const cellHtml = (text, row, column) => {
+    const span = spans.get(`${row}:${column}`);
+    if (!span) {
+      return "";
+    }
+    const name = (row === 0 && ["", "both"].includes(head)) || (column === 0 && ["column", "both"].includes(head)) ? "th" : "td";
+    const align = table.align[column] ? ` style="text-align:${table.align[column]}"` : "";
+    return `<${name}${span.rows > 1 ? ` rowspan="${span.rows}"` : ""}${span.columns > 1 ? ` colspan="${span.columns}"` : ""}${align}>${wordsHtml(
+      text.replace(/<br>/g, "\n").replace(/\\\|/g, "|").replace(/&nbsp;/g, " "), options)}</${name}>`;
+  };
+  const columns = widths ? `<colgroup>${String(widths).split(",").map(width => `<col width="${Number(width) || 0}">`).join("")}</colgroup>` : "";
+  return `<table>${columns}<tbody>${table.rows.map((cells, row) => `<tr>${cells.map((cell, column) => cellHtml(cell, row, column)).join("")}</tr>`)
+    .join("\n")}</tbody></table>`;
+}
 
 function tableHtml(raw, options) {
   const table = parseTable(raw);
@@ -112,8 +133,8 @@ function blockHtml(block, options) {
       const inner = block.indented ? lines.map(line => line.replace(/^( {4}|\t)/, "")) : lines.slice(1, block.closed ? -1 : undefined);
       return `<pre><code>${escape(inner.join("\n"))}</code></pre>`;
     }
-    case "table":
-    case "database": return tableHtml(block.raw, options);
+    case "table": return plainTableHtml(block.raw, options);
+    case "database": return options.table ? options.table(block.raw, words => wordsHtml(words, options)) : tableHtml(block.raw, options);
     case "divider": return "<hr>";
     case "open": return containerHtml(block, options);
     case "widget": return widgetHtml(block, options);
@@ -159,6 +180,12 @@ function blocksHtml(blocks, options) {
     index = items.length ? end : index + 1;
   }
   return parts.filter(Boolean).join("\n");
+}
+
+// Only the inside of the page, for a site of ours (site_view.mjs). options.table(raw, inline) draws the tables.
+export function bodyHtml(text, options = {}) {
+  const blocks = parseBlocks(text);
+  return blocksHtml(nestBlocks(blocks), { ...options, outline: outlineOf(text, blocks) });
 }
 
 // options: { link(target) -> address, image(target) -> address, related, now }

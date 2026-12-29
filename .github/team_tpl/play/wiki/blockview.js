@@ -5,9 +5,12 @@ import { codeNodes, LANGUAGE_LIST } from "./highlight.js";
 import { inlineTokens, parseBlocks, plainText, splitLines, bare } from "./markdown.js";
 import { PAGE_PROPS } from "./props.js";
 import { pictureOf, renderWords } from "./render.js";
-import { CALLOUT_ICONS, GRID_KINDS, isNumbered, TONES } from "./rows.js";
+import { CALLOUT_ICONS, GRID_KINDS, isNumbered, markText, TONES } from "./rows.js";
+import { createPlainTable } from "./plaintableview.js";
 import { createTable } from "./tableview.js";
-import { openPicture, renderWidget } from "./widgets.js";
+import { drawStrip } from "./tabs.js";
+import { drawPicture } from "./mediaview.js";
+import { renderWidget } from "./widgets.js";
 
 const PLACEHOLDERS = { heading: "Заголовок", item: "Пункт", quote: "Цитата", callout: "Текст выноски", open: "Название" };
 const PARAGRAPH_HINT = "Пишите или нажмите / для меню";
@@ -26,7 +29,7 @@ export const hasWords = row => ["paragraph", "heading", "item", "quote", "callou
   || (row.kind === "open" && row.name === "toggle") || (row.kind === "code");
 
 function wordsElement(tag, row, view, options = {}) {
-  const words = make(tag, { ...options, class: `words ${options.class || ""}`, spellcheck: "true" });
+  const words = make(tag, { ...options, class: `words ${options.class || ""}` });
   if (view.canEdit()) {
     words.contentEditable = "true";
     words.dataset.hint = row.kind === "paragraph" ? PARAGRAPH_HINT : PLACEHOLDERS[row.kind] || "";
@@ -57,7 +60,8 @@ function drawItem(row, view) {
     box.addEventListener("change", () => view.tick(row, box.checked));
     mark = make("label", { class: "tick", contenteditable: "false" }, box);
   } else {
-    mark = make("span", { class: isNumbered(row) ? "number" : "bullet", text: isNumbered(row) ? row.marker : "" });
+    mark = make("span", { class: isNumbered(row) ? "number" : "bullet", text: isNumbered(row) ? row.markShown
+      || markText(row.marker, row.attributes?.marks) : "" });
   }
   const item = make("div", { class: `item ${row.checked ? "is-done" : ""}` }, mark, text);
   item.style.marginInlineStart = `${Math.min(row.indent.replace(/\t/g, "    ").length, 24) * 0.75}em`;
@@ -66,21 +70,48 @@ function drawItem(row, view) {
 
 function drawCallout(row, view) {
   const tone = Object.hasOwn(TONES, row.tone) ? row.tone : "note";
-  const mark = make(view.canEdit() ? "button" : "span", { class: "callout-icon", type: view.canEdit() ? "button" : null, title: TONES[tone],
+  const own = row.attributes?.icon;
+  if (own === "none" && !view.canEdit()) {
+    return make("div", { class: `callout tone-${tone} no-icon` }, wordsElement("div", row, view));
+  }
+  const mark = make(view.canEdit() ? "button" : "span", { class: `callout-icon ${own === "none" ? "is-hidden" : ""}`, type: view.canEdit()
+    ? "button" : null, title: TONES[tone],
     "aria-label": `Выноска «${TONES[tone]}»`, onclick: view.canEdit() ? event => view.calloutMenu(row, event.currentTarget) : null,
-    text: row.icon || CALLOUT_ICONS[tone] });
-  return make("div", { class: `callout tone-${tone}` }, mark, wordsElement("div", row, view));
+    text: own ? "" : row.icon || CALLOUT_ICONS[tone] });
+  if (own && own !== "none") {
+    mark.append(pictureOf(own, "", view.context()));
+  }
+  return make("div", { class: `callout tone-${tone} ${own === "none" ? "no-icon" : ""}` }, mark, wordsElement("div", row, view));
 }
+
+// Behind the language stand words of our own: ```js wrap locked caption="Пример"
+export function codeSettings(info) {
+  const caption = info.match(/(?:^|\s)caption="([^"]*)"/)?.[1] || "";
+  const [language = "", ...words] = info.replace(/\s*caption="[^"]*"/, "").trim().split(/\s+/);
+  const isWord = /^(wrap|locked)$/.test(language);
+  const all = isWord ? [language, ...words] : words;
+  return { language: isWord ? "" : language, wrap: all.includes("wrap"), locked: all.includes("locked"),
+    rest: all.filter(word => !["wrap", "locked"].includes(word)), caption };
+}
+
+export const writeCodeSettings = ({ language, wrap, locked, rest = [], caption }) =>
+  [language || (wrap || locked || caption || rest.length ? "text" : ""),
+  ...rest, wrap ? "wrap" : "", locked ? "locked" : "", caption ? `caption="${caption.replace(/["`\n]/g, "'")}"` : ""].filter(Boolean).join(
+  " ");
+
+export const isLockedRow = row => (row.kind === "code" ? codeSettings(row.info).locked : !!row.attributes?.locked);
 
 function drawCode(row, view) {
   const [language = ""] = row.info.split(/\s/);
-  const isWrapped = /\bwrap\b/.test(row.info);
-  const setInfo = (name, wrap) => view.change(row, { info: `${name}${wrap ? " wrap" : ""}`.trim() }, { isRedrawn: true });
+  const settings = codeSettings(row.info);
+  const isWrapped = settings.wrap;
+  const setInfo = (name, wrap) => view.change(row, { info: writeCodeSettings({ ...settings, language: name, wrap }) }, { isRedrawn: true });
   const name = view.canEdit() && !row.isIndented ? make("button",
     { type: "button", class: "quiet-link", text: language || "язык", "aria-label": "Язык кода",
     onclick: event => openMenu(event.currentTarget, LANGUAGE_LIST.map(entry => ({ label: entry, isActive: entry === language,
-      run: () => setInfo(entry, isWrapped) })), { label: "Язык кода" }) }) : make("span", { text: language });
+      run: () => setInfo(entry, isWrapped) })), { label: "Язык кода", find: "Найти язык" }) }) : make("span", { text: language });
   const head = make("div", { class: "code-head" }, name, make("span", { class: "code-tools" },
+    view.canEdit() && !row.isIndented ? button("Подпись", () => view.codeCaption(row)) : null,
     view.canEdit() && !row.isIndented ? button(isWrapped ? "Не переносить" : "Переносить", () => setInfo(language, !isWrapped)) : null,
     button("Копировать", () => view.copy(row.value, "Код скопирован"))));
   const code = wordsElement("code", row, view);
@@ -88,55 +119,8 @@ function drawCode(row, view) {
     code.contentEditable = "plaintext-only";
     code.spellcheck = false;
   }
-  return make("div", { class: `code ${isWrapped ? "is-wrapped" : ""}` }, head, make("pre", {}, code));
-}
-
-function drawPicture(row, view, token) {
-  const { width, align, caption } = row.attributes;
-  const picture = pictureOf(token.target, token.alt, view.context());
-  const frame = make("div", { class: "picture-frame" }, picture);
-  if (width) {
-    frame.style.width = `${Math.min(100, Number(width))}%`;
-  }
-  picture.addEventListener("click", event => {
-    if (picture.nodeName === "IMG" || event.target.closest("img")) {
-      openPicture(token.target, token.alt, view.context());
-    }
-  });
-  if (view.canEdit()) {
-    const set = change => view.change(row, { attributes: { ...row.attributes, ...change } }, { isRedrawn: true });
-    frame.append(make("div", { class: "picture-tools" },
-      iconButton("text", "Подпись", () => view.captionDialog(row, token)),
-      iconButton("columns", "Место и ширина", event => openMenu(event.currentTarget, [
-        ...[["left", "Слева"], ["center", "По центру"], ["right", "Справа"]]
-        .map(([value, label]) => ({ label, isActive: (align || "left") === value,
-          run: () => set({ align: value === "left" ? "" : value }) })),
-        ...[25, 50, 75, 100].map(value => ({ label: `Ширина ${value} %`, isActive: Number(width || 100) === value,
-          run: () => set({ width: value === 100 ? "" : String(value) }) })),
-      ], { label: "Картинка" }))), makeGrip(frame, view, value => set({ width: value >= 98 ? "" : String(value) })));
-  }
-  return make("figure", { class: `picture at-${align || "left"}` }, frame, caption ? make("figcaption", { text: token.alt }) : null);
-}
-
-function makeGrip(frame, view, onDone) {
-  const grip = make("div", { class: "picture-grip", title: "Потяните, чтобы изменить ширину" });
-  grip.addEventListener("pointerdown", start => {
-    start.preventDefault();
-    start.stopPropagation();
-    grip.setPointerCapture(start.pointerId);
-    const whole = frame.parentElement.getBoundingClientRect().width;
-    const from = frame.getBoundingClientRect().width;
-    let share = Math.round(from / whole * 100);
-    grip.onpointermove = event => {
-      share = Math.round(Math.min(100, Math.max(10, (from + event.clientX - start.clientX) / whole * 100)));
-      frame.style.width = `${share}%`;
-    };
-    grip.onpointerup = () => {
-      grip.onpointermove = null;
-      onDone(share);
-    };
-  });
-  return grip;
+  return make("div", { class: `code ${isWrapped ? "is-wrapped" : ""}` }, head, make("pre", {}, code),
+    settings.caption ? make("div", { class: "code-caption", text: settings.caption }) : null);
 }
 
 function drawFrontMatter(row) {
@@ -155,6 +139,13 @@ function drawFrontMatter(row) {
     make("dl", {}, own.flatMap(([name, value]) => [make("dt", { text: name }), make("dd", { text: value || "—" })])));
 }
 
+function drawPlain(row, view) {
+  const grid = view.tableOptions(row);
+  return createPlainTable({ raw: row.raw, canEdit: view.canEdit(), context: view.context(), onChange: grid.onChange,
+    toBase: view.tableToBase
+    ? raw => view.tableToBase(row, raw) : null, undo: isRedo => view.undo?.(isRedo) });
+}
+
 function drawGrid(row, view) {
   const [block = { kind: row.kind, raw: row.raw }] = parseBlocks(row.raw.replace(/\r\n/g, "\n"));
   return createTable(block, view.tableOptions(row));
@@ -168,13 +159,17 @@ function drawContainer(row, view) {
     const words = wordsElement(row.level ? `h${row.level}` : "div", row, view);
     return make("div", { class: `toggle-head ${row.level ? `heading level-${row.level}` : ""}` }, arrow, words);
   }
+  if (row.name === "tabs") {
+    return drawStrip();
+  }
   if (row.name === "column") {
     return view.canEdit() ? make("div", { class: "column-grip", title: "Ширина колонки",
       onpointerdown: event => view.resizeColumn(row, event) }) : null;
   }
   if (row.name === "synced") {
     return make("div", { class: "synced-head" }, icon("sync"), make("span", { text: "Общий блок: правки видны везде, где он вставлен" }),
-      button("Скопировать", () => view.copySynced(row), { class: "quiet small" }));
+      button("Скопировать", () => view.copySynced(row), { class: "quiet small" }),
+      iconButton("more", "Где стоит общий блок", event => view.syncedMenu(row, event.currentTarget), { data: { role: "synced-menu" } }));
   }
   if (row.name === "callout") {
     const [mark = "💡"] = row.value.match(/^\p{Extended_Pictographic}\S*/u) || [];
@@ -183,7 +178,9 @@ function drawContainer(row, view) {
   return null;
 }
 
-function drawInside(row, view) {
+function drawInside(row, pageView) {
+  // A locked block is read only until somebody opens it in its menu.
+  const view = pageView.canEdit() && pageView.isLocked(row) ? { ...pageView, canEdit: () => false } : pageView;
   switch (row.kind) {
     case "heading": return make("div", { class: `heading level-${row.level}` }, wordsElement(`h${row.level}`, row, view),
       view.headingTools(row));
@@ -191,7 +188,7 @@ function drawInside(row, view) {
     case "quote": return wordsElement("blockquote", row, view);
     case "callout": return drawCallout(row, view);
     case "code": return drawCode(row, view);
-    case "table":
+    case "table": return drawPlain(row, view);
     case "database":
     case "linked": return drawGrid(row, view);
     case "divider": return make("hr");
@@ -216,7 +213,8 @@ function dress(row, view) {
   const isFolded = row.kind === "open" && row.name === "toggle" && !view.isOpen(row);
   const kind = row.kind === "open" ? `is-${row.name}` : `kind-${row.kind}`;
   const state = ["is-selected", "is-found"].filter(name => row.element.classList.contains(name)).join(" ");
-  row.element.className = `block ${kind} ${isFolded ? "is-folded" : ""} ${colourClass(colour)} ${state}`;
+  const look = `${row.attributes?.large ? "is-large" : ""} ${isLockedRow(row) ? "is-locked-block" : ""}`;
+  row.element.className = `block ${kind} ${look} ${isFolded ? "is-folded" : ""} ${colourClass(colour)} ${state}`;
   if (row.kind === "open" && row.name === "column") {
     row.element.style.flexGrow = String(Number(row.value) || 50);
   }

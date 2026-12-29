@@ -14,7 +14,15 @@ const SIGNS = { times: "×", cdot: "·", div: "÷", pm: "±", mp: "∓", ast: "�
   lnot: "¬", neg: "¬", forall: "∀", exists: "∃", to: "→", rightarrow: "→", leftarrow: "←", Rightarrow: "⇒", Leftarrow: "⇐",
   leftrightarrow: "↔",
   Leftrightarrow: "⇔", iff: "⇔", implies: "⇒", mapsto: "↦", uparrow: "↑", downarrow: "↓", mid: "∣", parallel: "∥", perp: "⊥", angle: "∠",
-  colon: ":", langle: "⟨", rangle: "⟩", lfloor: "⌊", rfloor: "⌋", lceil: "⌈", rceil: "⌉", lbrace: "{", rbrace: "}", vert: "|", Vert: "‖" };
+  colon: ":", top: "⊤", bot: "⊥", vdash: "⊢", models: "⊨", triangle: "△", square: "□", diamond: "⋄", wedge: "∧", vee: "∨", oslash: "⊘",
+  odot: "⊙",
+  ominus: "⊖", amalg: "⨿", prec: "≺", succ: "≻", preceq: "⪯", succeq: "⪰", asymp: "≍", doteq: "≐", longrightarrow: "⟶", longleftarrow: "⟵",
+  Longrightarrow: "⟹", Longleftarrow: "⟸", longmapsto: "⟼", hookrightarrow: "↪", hookleftarrow: "↩", rightleftharpoons: "⇌",
+  rightharpoonup: "⇀",
+  updownarrow: "↕", Uparrow: "⇑", Downarrow: "⇓", nearrow: "↗", searrow: "↘", swarrow: "↙", nwarrow: "↖", because: "∵", therefore: "∴",
+  nexists: "∄", subsetneq: "⊊", supsetneq: "⊋", lesssim: "≲", gtrsim: "≳", checkmark: "✓", degree: "°", prime: "′", dagger: "†", lt: "<",
+  gt: ">",
+  langle: "⟨", rangle: "⟩", lfloor: "⌊", rfloor: "⌋", lceil: "⌈", rceil: "⌉", lbrace: "{", rbrace: "}", vert: "|", Vert: "‖" };
 const BIG = { sum: "∑", prod: "∏", int: "∫", iint: "∬", iiint: "∭", oint: "∮", bigcup: "⋃", bigcap: "⋂", coprod: "∐" };
 const FUNCTIONS = ["sin", "cos", "tan", "cot", "sec", "csc", "arcsin", "arccos", "arctan", "sinh", "cosh", "tanh", "log", "ln", "lg", "exp",
   "min", "max",
@@ -30,7 +38,9 @@ const STYLE_START = { bold: 0x1D400, "bold-italic": 0x1D468, script: 0x1D4D0, fr
   monospace: 0x1D670 };
 const STYLE_HOLES = { "double-struck": { C: "ℂ", H: "ℍ", N: "ℕ", P: "ℙ", Q: "ℚ", R: "ℝ", Z: "ℤ" } };
 const SPACES = { ",": "0.17em", ":": "0.22em", ";": "0.28em", "!": "-0.17em", " ": "0.25em", quad: "1em", qquad: "2em" };
-const FENCES = { matrix: ["", ""], pmatrix: ["(", ")"], bmatrix: ["[", "]"], Bmatrix: ["{", "}"], vmatrix: ["|", "|"], cases: ["{", ""],
+const FENCES = { matrix: ["", ""], pmatrix: ["(", ")"], bmatrix: ["[", "]"], Bmatrix: ["{", "}"], vmatrix: ["|", "|"], Vmatrix: ["‖", "‖"],
+  smallmatrix: ["", ""], gather: ["", ""], gathered: ["", ""], split: ["", ""],
+  rcases: ["", "}"], cases: ["{", ""],
   aligned: ["", ""], align: ["", ""], array: ["", ""] };
 const DEPTH = 40;
 
@@ -47,6 +57,48 @@ const styled = (text, style) => [...text].map(letter => {
   const at = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz".indexOf(letter);
   return start && at >= 0 ? STYLE_HOLES[style]?.[letter] || String.fromCodePoint(start + at) : letter;
 }).join("");
+
+const COLOUR_WORDS = ["gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red"];
+
+// \\ce{2H2 + O2 -> 2H2O}: letters stand upright, numbers behind a letter go down, charges go up, arrows may have words over them.
+const CHEMISTRY = /(<=>|<->|->|<-)(?:\[([^\]]*)\])?|(?<=^|[\s(+])(\d+(?:[.,/]\d+)?)|([A-Z][a-z]?|[a-z]+)|([)\]])|([([])|\^\{?([^}\s]*)\}?|_\{?([^}\s]*)\}?|(\d+)|([+-])|(\s+)|([\s\S])/g;
+const CHEMISTRY_ARROWS = { "->": "⟶", "<-": "⟵", "<->": "⟷", "<=>": "⇌" };
+function chemistry(text) {
+  const nodes = [];
+  const attach = (upper, lower) => {
+    const last = nodes.pop() || node("mrow");
+    nodes.push(node(upper && lower ? "msubsup" : upper ? "msup" : "msub", {}, last,
+      ...[lower, upper].filter(Boolean).map(words => node("mtext", {}, words))));
+  };
+  let isAfterLetter = false;
+  for (const [, arrow, over, count, letters, close, open, upper, lower, number, sign, space, other] of text.matchAll(CHEMISTRY)) {
+    const wasAfterLetter = isAfterLetter;
+    isAfterLetter = !!(letters || close) || (wasAfterLetter && !!(number || lower));
+    if (arrow) {
+      const line = node("mo", { stretchy: "true", minsize: "1.8em" }, CHEMISTRY_ARROWS[arrow]);
+      nodes.push(over ? node("mover", {}, line, node("mtext", {}, ` ${over} `)) : line);
+    } else if (count) {
+      nodes.push(node("mn", {}, count), node("mspace", { width: "0.12em" }));
+    } else if (letters) {
+      nodes.push(node("mtext", {}, letters));
+    } else if (open || close) {
+      nodes.push(node("mo", { stretchy: "false" }, open || close));
+    } else if (upper !== undefined) {
+      attach(upper.replace("-", "−"), "");
+    } else if (lower !== undefined || number) {
+      (wasAfterLetter ? () => attach("", lower || number) : () => nodes.push(node("mn", {}, number || lower)))();
+    } else if (sign && wasAfterLetter) {
+      attach(sign === "-" ? "−" : "+", "");
+    } else if (sign) {
+      nodes.push(node("mo", {}, sign === "-" ? "−" : "+"));
+    } else if (space) {
+      isAfterLetter = false;
+    } else {
+      nodes.push(node("mo", {}, other === "*" ? "·" : other));
+    }
+  }
+  return nodes;
+}
 
 class Reader {
   constructor(text) {
@@ -137,6 +189,23 @@ class Reader {
     return node(name, {}, base || node("mrow"), ...[lower, upper].filter(Boolean));
   }
 
+  // [ … ] after a command, or null.
+  bracketed() {
+    if (this.peek() !== "[") {
+      return null;
+    }
+    this.at++;
+    return row(this.list(token => token === "]"));
+  }
+
+  lines() {
+    const lines = [];
+    do {
+      lines.push(this.list(token => token === "\\\\"));
+    } while (this.endToken === "\\\\" && this.at < this.tokens.length);
+    return lines;
+  }
+
   fenced() {
     const open = this.next();
     const inner = this.list(token => token === "\\right");
@@ -148,9 +217,8 @@ class Reader {
 
   environment() {
     const name = this.rawGroup().replace(/\*$/, "");
-    if (name === "array") {
-      this.rawGroup();
-    }
+    const columnKinds = name === "array" ? [...this.rawGroup()].map(letter => ({ l: "left", c: "center", r: "right" })[letter]).filter(
+      Boolean).join(" ") : "";
     const lines = [[]];
     for (let isOpen = true; isOpen && this.at < this.tokens.length;) {
       const cell = this.list(token => token === "&" || token === "\\\\" || token === "\\end");
@@ -163,10 +231,20 @@ class Reader {
       }
     }
     const [open, close] = FENCES[name] || ["", ""];
-    const isLeft = ["cases", "aligned", "align"].includes(name);
-    const grid = node("mtable", isLeft ? { columnalign: "left", displaystyle: "true" } : {},
+        // aligned: columns go in pairs, the sign of equality of one line stands under the one above it.
+    const isPaired = ["aligned", "align", "split"].includes(name);
+    const most = Math.max(...lines.map(cells => cells.length));
+    const columns = isPaired ? Array.from({ length: most }, (_, index) => (index % 2 ? "left" : "right")).join(" ") : columnKinds
+      || (["cases", "rcases"].includes(name) ? "left" : "center");
+    const grid = node(
+      "mtable", { columnalign: columns, ...(isPaired ? { displaystyle: "true", columnspacing: "0.2em", class: "math-paired" } : {}) },
       ...lines.filter(cells => cells.some(cell => cell.length))
-      .map(cells => node("mtr", {}, ...cells.map(cell => node("mtd", {}, ...cell)))));
+      .map(cells => node("mtr", {}, ...cells.map((cell, index) => {
+        const place = node("mtd", {}, ...cell);
+        place.style && (
+          place.style.textAlign = columns.split(" ")[Math.min(index, columns.split(" ").length - 1)]);   // Chrome does not read columnalign
+        return place;
+      }))));
     return node("mrow", {}, open ? node("mo", { stretchy: "true", fence: "true" }, open) : "", grid,
       close ? node("mo", { stretchy: "true", fence: "true" }, close) : "");
   }
@@ -209,6 +287,56 @@ class Reader {
         return node("mroot", {}, this.argument(), degree);
       }
       case "underline": return node("munder", {}, this.argument(), node("mo", { stretchy: "true" }, "_"));
+      case "overbrace": return node("mover", { "data-limits": "1" }, this.argument(), node("mo", { stretchy: "true" }, "⏞"));
+      case "overset":
+      case "stackrel": {
+        const above = this.argument();
+        return node("mover", {}, this.argument(), above);
+      }
+      case "underset": {
+        const below = this.argument();
+        return node("munder", { "data-limits": "1" }, this.argument(), below);
+      }
+      case "xrightarrow":
+      case "xleftarrow": {
+        const below = this.bracketed();
+        const above = this.argument();
+        const arrow = node("mo", { stretchy: "true" }, name === "xrightarrow" ? "⟶" : "⟵");
+        return below ? node("munderover", {}, arrow, below, above) : node("mover", {}, arrow, above);
+      }
+      case "substack": {
+        const inner = new Reader(this.rawGroup()).lines();
+        return node("mtable", {}, ...inner.map(cells => node("mtr", {}, node("mtd", {}, ...cells))));
+      }
+      case "ce": return row(chemistry(this.rawGroup()));
+      case "pmod": return node("mrow", {}, node("mspace", { width: "0.5em" }), node("mo", {}, "("), node("mtext", {}, "mod"),
+        node("mspace", { width: "0.35em" }), this.argument(), node("mo", {}, ")"));
+      case "bmod": return node("mo", {}, "mod");
+      case "not": return node("mo", {}, `${this.atom()?.textContent || ""}\u0338`);
+      case "boxed": {
+        const box = node("mrow", { class: "math-boxed" }, this.argument());
+        return box;
+      }
+      case "cancel": return node("mrow", { class: "math-cancel" }, this.argument());
+      case "color": {
+        this.rawGroup();
+        return null;
+      }
+      case "textcolor": {
+        const colour = this.rawGroup().trim();
+        return node("mrow", COLOUR_WORDS.includes(colour) ? { class: `ink-${colour}` } : {}, this.argument());
+      }
+      case "tag": return node("mtext", { class: "math-tag" }, `(${this.rawGroup()})`);
+      case "hline":
+      case "nonumber":
+      case "notag": return null;
+      case "big": case "Big": case "bigg": case "Bigg":
+      case "bigl": case "bigr": case "Bigl": case "Bigr": case "biggl": case "biggr": case "Biggl": case "Biggr": {
+        const sign = this.next() || "";
+        const size = { b: name.startsWith("bigg") ? "2.2em" : "1.2em", B: name.startsWith("Bigg") ? "2.8em" : "1.7em" }[name[0]];
+        return node("mo", { stretchy: "true", symmetric: "true", minsize: size, maxsize: size }, SIGNS[sign.slice(1)]
+          || sign.replace("\\", ""));
+      }
       case "underbrace": return node("munder", { "data-limits": "1" }, this.argument(), node("mo", { stretchy: "true" }, "⏟"));
       case "text":
       case "textbf":

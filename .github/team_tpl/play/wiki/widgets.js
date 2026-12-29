@@ -1,57 +1,17 @@
 // Blocks that show something else than their words: diagrams, formulas, sites, films, sound, files, buttons, cards of the tracker.
-import { fileAddress } from "./api.js";
-import { button, icon, make, openDialog } from "./dom.js";
-import { inlineTokens, resolveTarget, widgetBody } from "./markdown.js";
+import { drawAsk, drawRecord } from "./ai_blocks.js";
+import { drawDiagramBlock, drawFormula } from "./diagramview.js";
+import { button, icon, make } from "./dom.js";
+import { bodyOf, drawFile, drawFilm, drawGallery, emptyBox as empty, fileOf } from "./mediaview.js";
 import { drawMath } from "./math.js";
-import { drawDiagram } from "./mermaid.js";
-import { isWebAddress, itemAddress, pageAddress, pictureOf } from "./render.js";
+import { isWebAddress, itemAddress, pageAddress } from "./render.js";
+import { drawCustom } from "./customblock.js";
+import { drawMeeting } from "./meeting.js";
+import { drawBookmark, drawEmbed, frameAddress, SITE_NAMES } from "./siteview.js";
 
-// Only these sites may open inside a page, in a closed frame and only after a press. The same list stands in index.html (frame-src).
-const SITES = [
-  [/^https:\/\/(?:www\.|m\.)?youtube\.com\/watch\?(?:.*&)?v=([\w-]{6,})/, id => `https://www.youtube-nocookie.com/embed/${id}?autoplay=1`],
-  [/^https:\/\/youtu\.be\/([\w-]{6,})/, id => `https://www.youtube-nocookie.com/embed/${id}?autoplay=1`],
-  [/^https:\/\/(?:www\.)?youtube\.com\/shorts\/([\w-]{6,})/, id => `https://www.youtube-nocookie.com/embed/${id}?autoplay=1`],
-  [/^https:\/\/vimeo\.com\/(\d+)/, id => `https://player.vimeo.com/video/${id}`],
-  [/^(https:\/\/(?:www\.)?figma\.com\/(?:file|design|proto|board)\/.+)$/,
-    url => `https://www.figma.com/embed?embed_host=share&url=${encodeURIComponent(url)}`],
-  [/^(https:\/\/docs\.google\.com\/(?:document|spreadsheets|presentation|forms)\/d\/[\w/-]+?)(?:\/(?:edit|view|preview|viewform).*)?$/,
-    url => `${url}/preview`],
-  [/^(https:\/\/drive\.google\.com\/file\/d\/[\w-]+)/, url => `${url}/preview`],
-  [/^https:\/\/www\.loom\.com\/share\/(\w+)/, id => `https://www.loom.com/embed/${id}`],
-  [/^https:\/\/sketchfab\.com\/3d-models\/(?:[\w-]+-)?(\w{32})/, id => `https://sketchfab.com/models/${id}/embed`],
-  [/^https:\/\/open\.spotify\.com\/(track|album|playlist|episode)\/(\w+)/, (kind, id) => `https://open.spotify.com/embed/${kind}/${id}`],
-  [/^https:\/\/codepen\.io\/([\w-]+)\/pen\/(\w+)/, (who, id) => `https://codepen.io/${who}/embed/${id}?default-tab=result`],
-  [/^(https:\/\/www\.google\.com\/maps\/embed\?.+)$/, url => url],
-];
-export const SITE_NAMES = "YouTube, Vimeo, Figma, Google Документы, Google Диск, Loom, Sketchfab, Spotify, CodePen, Google Карты";
+export { bodyOf, openPicture } from "./mediaview.js";
+export { frameAddress, SITE_NAMES } from "./siteview.js";
 
-export function frameAddress(url) {
-  for (const [rule, write] of SITES) {
-    const match = url.match(rule);
-    if (match) {
-      return write(...match.slice(1));
-    }
-  }
-  return "";
-}
-
-export const bodyOf = row => widgetBody(`\`\`\`x\n${row.value}\n\`\`\``);
-const hostName = url => (URL.canParse(url) ? new URL(url).hostname.replace(/^www\./, "") : url);
-const empty = (iconName, text) => make("div", { class: "widget-empty" }, icon(iconName), make("span", { text }));
-const caption = text => (text ? make("figcaption", { text }) : null);
-
-function drawDiagramBlock(row) {
-  try {
-    const { svg, unknown } = drawDiagram(row.value);
-    return make("div", { class: "diagram-box" }, svg, unknown.length
-      ? make("p", { class: "problem", text: `Не понял строку: ${unknown[0]}` }) : null);
-  } catch (error) {
-    return make("div", { class: "diagram-box" }, make("pre", { text: row.value }), make("p", { class: "soft", text: error.message }));
-  }
-}
-
-const drawFormula = row => (row.value.trim() ? make("div", { class: "math-box" }, drawMath(row.value, true))
-  : empty("math", "Пустая формула"));
 
 function drawContents(row, host) {
   const entries = host.outline().filter(entry => entry.text);
@@ -77,82 +37,18 @@ function drawSubpages(row, host) {
     : make("p", { class: "soft", text: "Вложенных страниц пока нет" }));
 }
 
-// A site opens only after a press: until then nobody outside knows that the page was read.
-function drawEmbed(row) {
-  const { plain: [url = ""], pairs } = bodyOf(row);
-  const address = frameAddress(url);
-  const box = make("figure", { class: "embed" });
-  const height = Math.min(1200, Math.max(120, Number(pairs.height) || 380));
-  const open = () => {
-    const frame = make("iframe", { src: address, title: pairs.title || hostName(url), allowfullscreen: true, loading: "lazy",
-      sandbox: "allow-scripts allow-same-origin allow-popups allow-forms allow-presentation",
-      referrerpolicy: "strict-origin-when-cross-origin" });
-    frame.style.height = `${height}px`;
-    box.replaceChildren(...[frame, caption(pairs.caption)].filter(Boolean));
-  };
-  if (!url) {
-    return empty("frame", "Вставьте адрес сайта");
-  }
-  box.append(...[address ? make("button", { type: "button", class: "embed-cover", onclick: open }, icon("play"),
-    make("b", { text: pairs.title || hostName(url) }), make("small", { text: `Нажмите, чтобы открыть ${hostName(url)}` }))
-    : make("a", { class: "embed-cover", href: isWebAddress(url) ? url : null, target: "_blank", rel: "noopener noreferrer" }, icon("frame"),
-      make("b", { text: hostName(url) }), make("small", { text: "Этот сайт внутри страницы не открывается, только в новой вкладке" })),
-  caption(pairs.caption)].filter(Boolean));
-  return box;
-}
-
-function drawBookmark(row) {
-  const { plain: [url = ""], pairs } = bodyOf(row);
-  return isWebAddress(url) ? make("a", { class: "bookmark", href: url, target: "_blank", rel: "noopener noreferrer" },
-    make("b", { text: pairs.title || hostName(url) }), pairs.text ? make("span", { text: pairs.text }) : null,
-    make("small", { text: hostName(url) }))
-    : empty("bookmark", "Вставьте адрес сайта");
-}
-
-function fileOf(target, context) {
-  const resolved = resolveTarget(target.replace(/^!?\[[^\]]*\]\((.*)\)$/, "$1"), context.path);
-  return resolved && context.images?.[resolved.path.toLowerCase()];
-}
-
 function drawMedia(row, host) {
-  const { plain: [target = ""], pairs } = bodyOf(row);
+  const { plain: [target = ""] } = bodyOf(row);
   const isVideo = row.name === "video";
   if (isVideo && frameAddress(target)) {
-    return drawEmbed(row);
+    return drawEmbed(row, host);
   }
   const id = fileOf(target, host.context);
-  if (!id) {
-    return isWebAddress(target) ? drawBookmark(row) : empty(isVideo ? "video" : "audio",
-      target ? `Файла нет в вики: ${target}` : "Выберите файл");
+  if (id) {
+    return drawFilm(row, host, id);
   }
-  const player = make(isVideo ? "video" : "audio", { controls: true, preload: "metadata" });
-  fileAddress(id).then(address => {
-    player.src = address;
-  }).catch(() => player.replaceWith(empty("warning", "Файл не загрузился")));
-  return make("figure", { class: "media" }, player, caption(pairs.caption));
-}
-
-function drawFile(row, host) {
-  const { plain: [target = ""], pairs } = bodyOf(row);
-  const link = target.match(/^\[([^\]]*)\]\(<?(.*?)>?\)$/);
-  const name = pairs.title || link?.[1] || decodeURIComponent((link?.[2] || target).split("/").pop() || "");
-  const id = fileOf(target, host.context);
-  return id ? make("button", { type: "button", class: "file-row", onclick: () => host.saveFile(id, name) }, icon("file"),
-    make("b", { text: name }),
-    make("small", { text: "Скачать" })) : empty("file", target ? `Файла нет в вики: ${name}` : "Выберите файл");
-}
-
-export function openPicture(target, alt, context) {
-  const body = make("div", { class: "dialog-body picture-window" }, pictureOf(target, alt, context));
-  openDialog(alt || "Картинка", body, { wide: true });
-}
-
-function drawGallery(row, host) {
-  const pictures = bodyOf(row).lines.flatMap(line => inlineTokens(line.trim())).filter(token => token.kind === "image");
-  return pictures.length ? make("div", { class: "picture-grid" },
-    pictures.map(token => make("button", { type: "button", "aria-label": token.alt || "Картинка",
-    onclick: () => openPicture(token.target, token.alt, host.context) }, pictureOf(token.target, token.alt, host.context))))
-    : empty("image", "Картинок пока нет");
+  return isWebAddress(target) ? drawBookmark(row, host) : empty(isVideo ? "video" : "audio", target
+    ? `Файла нет в вики: ${target}` : "Выберите файл");
 }
 
 function drawButton(row, host) {
@@ -194,24 +90,20 @@ function drawSynced(row, host) {
   if (!reference) {
     return empty("sync", "Общий блок не выбран");
   }
-  const holder = make("div", { class: "synced-content" }, make("p", { class: "soft", text: "Загружаю общий блок…" }));
-  host.readSynced(reference[1], reference[2]).then(({ nodes, page }) => {
-    holder.replaceChildren(...nodes, make("a", { class: "synced-note", href: pageAddress(page.path),
-      text: `Общий блок со страницы «${page.title}»` }));
-  }).catch(error => holder.replaceChildren(empty("sync", error.message)));
-  return holder;
+  return host.drawSynced(row, reference[1], reference[2]);
 }
 
 const DRAWN = { mermaid: drawDiagramBlock, math: drawFormula, toc: drawContents, breadcrumb: drawCrumbs, subpages: drawSubpages,
   embed: drawEmbed,
   bookmark: drawBookmark, video: drawMedia, audio: drawMedia, file: drawFile, gallery: drawGallery, button: drawButton, item: drawItems,
-  board: drawBoard, synced: drawSynced };
+  board: drawBoard, synced: drawSynced, custom: drawCustom, meeting: drawMeeting, ask: drawAsk, record: drawRecord };
 // These change with the page around them and have no words of their own.
 export const LIVE_WIDGETS = ["toc", "breadcrumb", "subpages"];
 export const canEditWidget = row => !LIVE_WIDGETS.includes(row.name);
 export const renderWidget = (row, host) => DRAWN[row.name](row, host);
 
-const HINTS = { mermaid: "Язык Mermaid: flowchart, sequenceDiagram, pie", math: "Язык TeX: \\frac{a}{b}, \\sqrt{x}, x^2, \\sum_{i=1}^{n}",
+const HINTS = { ask: "Просьба Мурке. Ниже строки --- стоит её ответ", record: "sound: номер записи встречи", mermaid: "Язык Mermaid: flowchart, sequenceDiagram, pie, gantt, classDiagram, stateDiagram, erDiagram, mindmap, gitGraph",
+  math: "Язык TeX: \\frac{a}{b}, \\sqrt{x}, x^2, \\sum_{i=1}^{n}, \\begin{cases}…, химия \\ce{2H2 + O2 -> 2H2O}",
   embed: `Адрес страницы. Открываются: ${SITE_NAMES}. Строка height: 400 задаёт высоту.`, bookmark: "Адрес сайта, ниже title: и text:",
   button: "label: Название\ndo insert текст / do add Таблица: Колонка=значение / do open [[Страница.md]] / do ticket task: Заголовок",
   item: "Номера записей трекера: B-12, T-5", board: "Номер доски b_…, ниже title:", synced: "[[Страница.md#номер]]",

@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<!-- The closed window of a studio block (customblock.js, spec WK-05). It is opened with sandbox="allow-scripts" only: no login, no storage, no
+  forms, no other windows. This policy is the widest one; before the code of the block starts, a second one leaves only the sites that the
+  owner has opened for exactly this code. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src https: data: blob:;
+  media-src https: data: blob:; font-src data:; connect-src https:; base-uri 'none'; form-action 'none'">
+<title>Блок</title>
+<style>
+  :root { --text: #191919; --soft: #5c6470; --surface: #fff; --line: #e1e4e8; --accent: #1f6fc9; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 2px; background: transparent; color: var(--text); font: 16px/1.5 "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif; }
+</style>
+</head>
+<body>
+<script>
+(() => {
+  const waiting = [];
+  const send = (kind, more = {}) => parent.postMessage({ studio: kind, ...more }, "*");
+  let data = { tables: [], pages: [] };
+  let isStarted = false;
+  const say = value => {
+    try {
+      return typeof value === "string" ? value : JSON.stringify(value) ?? String(value);
+    } catch {
+      return String(value);
+    }
+  };
+  // Connections past the policy for addresses.
+  for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel", "WebTransport"]) {
+    Object.defineProperty(window, name, { value: undefined, configurable: false, writable: false });
+  }
+  addEventListener("error", event => send("problem", { text: event.message || "Ошибка", line: event.lineno || 0 }));
+  addEventListener("unhandledrejection", event => send("problem", { text: say(event.reason?.message || event.reason), line: 0 }));
+  document.addEventListener("securitypolicyviolation", event => send("problem", { text: `Сеть закрыта: ${String(event.blockedURI).slice(0, 200)}`, line: 0 }));
+  for (const name of ["log", "warn", "error"]) {
+    const own = console[name];
+    console[name] = (...values) => {
+      own.apply(console, values);
+      send("log", { kind: name, text: values.map(say).join(" ").slice(0, 2000) });
+    };
+  }
+  window.studio = Object.freeze({
+    get data() {
+      return data;
+    },
+    get me() {
+      return data.me || "";
+    },
+    // Called at once and after every change of what the block reads.
+    onData(work) {
+      waiting.push(work);
+      if (isStarted) {
+        work(data);
+      }
+    },
+    height: pixels => send("height", { pixels: Number(pixels) || 0 }),
+    open: path => send("open", { path: String(path) }),
+  });
+  function paint({ colours, isDark }) {
+    for (const [name, value] of Object.entries(colours)) {
+      document.documentElement.style.setProperty(`--${name}`, value);
+    }
+    document.documentElement.style.colorScheme = isDark ? "dark" : "light";
+    document.documentElement.dataset.theme = isDark ? "dark" : "light";
+  }
+  function lock(hosts) {
+    const sites = hosts.map(host => `https://${host}`).join(" ");
+    const policy = document.createElement("meta");
+    policy.httpEquiv = "Content-Security-Policy";
+    policy.content = `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob: ${sites}; media-src data: blob: ${sites}; `
+      + `font-src data:; connect-src ${sites || "'none'"}; base-uri 'none'; form-action 'none'`;
+    document.head.append(policy);
+  }
+  // Scripts that come with parsed text do not run: every one is made anew, in its order.
+  function start(code) {
+    const read = new DOMParser().parseFromString(code, "text/html");
+    const body = document.body;
+    body.replaceChildren();
+    document.head.append(...[...read.head.querySelectorAll("style")].map(node => document.adoptNode(node)));
+    const scripts = [...read.querySelectorAll("script")].map(node => {
+      const place = document.createComment("");
+      node.replaceWith(place);
+      return { place, node };
+    });
+    body.append(...[...read.head.childNodes, ...read.body.childNodes].map(node => document.adoptNode(node)));
+    for (const { place, node } of scripts) {
+      const script = document.createElement("script");
+      if (node.type) {
+        script.type = node.type;
+      }
+      script.textContent = node.textContent;
+      place.replaceWith(script);
+    }
+    const tell = () => send("size", { pixels: Math.ceil(document.body.getBoundingClientRect().height) });
+    new ResizeObserver(tell).observe(body);
+    tell();
+  }
+  addEventListener("message", event => {
+    if (event.source !== parent || !event.data?.studio) {
+      return;
+    }
+    const { studio, ...given } = event.data;
+    if (studio === "start" && !isStarted) {
+      isStarted = true;
+      data = given.data;
+      paint(given.theme);
+      lock(given.hosts);
+      start(given.code);
+      waiting.forEach(work => work(data));
+      send("started");
+    } else if (studio === "data") {
+      data = given.data;
+      waiting.forEach(work => work(data));
+    } else if (studio === "theme") {
+      paint(given.theme);
+    }
+  });
+  send("ready");
+})();
+</script>
+</body>
+</html>

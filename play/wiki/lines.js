@@ -6,7 +6,7 @@ const STEP_LIMIT = 1500;
 const split = text => text.match(/[^\n]*\n|[^\n]+$/g) || [];
 
 // Changed ranges of two lists [{ from, to, start, end }]: old[from..to) became new[start..end).
-function changedRanges(oldLines, newLines) {
+export function changedRanges(oldLines, newLines) {
   let head = 0;
   while (head < oldLines.length && head < newLines.length && oldLines[head] === newLines[head]) {
     head++;

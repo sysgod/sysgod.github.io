@@ -1,9 +1,14 @@
 // Tools for words: the bar over the chosen letters (on a phone above the keyboard) and the menus that open while typing: / @ [[ :
-import { button, icon, iconButton, make, openDialog, openMenu, placeNear } from "./dom.js";
+import { openWords } from "./ai_words.js";
+import { readDateWords } from "./datewords.js";
+import { button, icon, iconButton, make, openDialog, placeNear } from "./dom.js";
 import { findEmoji } from "./emoji.js";
+import { signWords } from "./signs.js";
+import { findOwnEmoji } from "./signview.js";
 import { cutRuns, marksAt, readCaret, textOfRuns } from "./inline.js";
-import { dateWords } from "./render.js";
 import { findKinds, kindOf } from "./rows.js";
+import { noteUsed, slashEntries } from "./slashcommands.js";
+import { clearMarks, keepColour, paintAgain, sayCount, turnMath } from "./wordtools.js";
 
 const MARKS = [["bold", "Жирный", "Ctrl+B", "strong"], ["italic", "Курсив", "Ctrl+I", "em"],
   ["underline", "Подчёркнутый", "Ctrl+U", "underline"],
@@ -11,50 +16,8 @@ const MARKS = [["bold", "Жирный", "Ctrl+B", "strong"], ["italic", "Кур�
 const MARK_KEYS = { KeyB: "strong", KeyI: "em", KeyU: "underline", KeyE: "code" };
 const PLACE_DELAY_MS = 60;
 const PAGE_LIMIT = 8;
-const DAY_MS = 86400000;
 const isPhone = () => matchMedia("(max-width: 900px)").matches;
 const keepFocus = event => event.preventDefault();
-
-const pad = number => String(number).padStart(2, "0");
-const dayText = date => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-
-// "завтра", "30.12", "через 3 дня", "пятница 14:00", "напомнить завтра" -> { text: "2026-12-30 14:00 ⏰0m", label }
-export function readDateWords(typed) {
-  const isReminder = /^напомн/.test(typed.toLowerCase());
-  const words = typed.toLowerCase().replace(/^напомн\S*\s*/, "").trim() || (isReminder ? "завтра" : "");
-  const time = words.match(/(?:^|\s)(\d{1,2}):(\d{2})$/);
-  const day = words.replace(/\s*\d{1,2}:\d{2}$/, "").trim();
-  const now = new Date();
-  now.setHours(0, 0, 0, 0);
-  const near = { "": time ? 0 : null, сегодня: 0, завтра: 1, послезавтра: 2, вчера: -1 };
-  const names = ["воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"];
-  const later = day.match(/^через (\d+) (д|н|м)/);
-  const written = day.match(/^(\d{1,2})[./](\d{1,2})(?:[./](\d{4}))?$/);
-  const full = day.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  const nameAt = day.length > 2 ? names.findIndex(name => name.startsWith(day)
-    || (day.length > 3 && name.slice(0, -1) === day.slice(0, -1))) : -1;
-  let shift = near[day] ?? Object.entries(near).find(([name]) => day.length > 2 && name.startsWith(day))?.[1] ?? null;
-  if (later) {
-    shift = Number(later[1]) * { д: 1, н: 7, м: 30 }[later[2]];
-  } else if (nameAt >= 0) {
-    shift = (nameAt - now.getDay() + 7) % 7 || 7;
-  }
-  let date = shift === null ? null : new Date(now.getTime() + shift * DAY_MS + DAY_MS / 8);
-  if (written) {
-    date = new Date(Number(written[3] || now.getFullYear()), written[2] - 1, written[1]);
-    if (!written[3] && date < now) {
-      date.setFullYear(date.getFullYear() + 1);
-    }
-  } else if (full) {
-    date = new Date(full[1], full[2] - 1, full[3]);
-  }
-  if (!date || Number.isNaN(date.getTime())) {
-    return null;
-  }
-  const clock = time ? ` ${pad(time[1])}:${time[2]}` : isReminder ? " 10:00" : "";
-  const text = `${dayText(date)}${clock}`;
-  return { text: `@${text}${isReminder ? " ⏰0m" : ""}`, label: `${isReminder ? "Напомнить " : ""}${dateWords(text)}` };
-}
 
 // options: { canEdit(), selection (blockselect), pick(row, start, end, entry), findPages(words), createPage(title), people(),
 // findItems(words),
@@ -78,13 +41,19 @@ export function addTextTools(editor, options) {
         editor.mark("colour", "");
         editor.mark("background", "");
       } else {
+        keepColour(colour);
         editor.mark(colour.endsWith("_bg") ? "background" : "colour", colour);
       }
     }, marks.background || marks.colour || "");
   }, { data: { role: "bar-colour" }, onpointerdown: keepFocus });
+  const count = make("small", { class: "bar-count", data: { role: "bar-count" } });
+  const askMath = (row, caret) => options.pick(row, caret, caret, findKinds("").find(entry => entry.id === "inlinemath"));
   const bar = make("div", { class: "text-bar", role: "toolbar", "aria-label": "Вид текста", hidden: true }, kindButton, markButtons,
     iconButton("link", "Ссылка (Ctrl+K)", () => linkDialog(), { data: { role: "bar-link" }, onpointerdown: keepFocus }), colourButton,
-    iconButton("comment", "Обсудить (Ctrl+Shift+M)", () => commentChosen(), { data: { role: "bar-comment" }, onpointerdown: keepFocus }));
+    iconButton("comment", "Обсудить (Ctrl+Shift+M)", () => commentChosen(), { data: { role: "bar-comment" }, onpointerdown: keepFocus }),
+    iconButton("murka", "Мурка с этими словами", event => openWords(event.currentTarget), { data: { role: "bar-assistant" }, onpointerdown: keepFocus }),
+    iconButton("math", "Формула (Ctrl+Shift+E)", () => turnMath(editor, askMath), { data: { role: "bar-math" }, onpointerdown: keepFocus }),
+    iconButton("clear", "Снять оформление", () => clearMarks(editor), { data: { role: "bar-clear" }, onpointerdown: keepFocus }), count);
 
   // The bar of a phone stands above its keyboard while a block is being typed in.
   const phoneBar = make("div", { class: "phone-bar", role: "toolbar", "aria-label": "Правка", hidden: true },
@@ -100,6 +69,7 @@ export function addTextTools(editor, options) {
     iconButton("down", "Ниже", () => withRow(row => options.selection.step([row], 1))),
     iconButton("undo", "Отменить", () => editor.undo()), iconButton("redo", "Вернуть", () => editor.redo()),
     iconButton("comment", "Обсудить", () => commentChosen()),
+    iconButton("murka", "Мурка", event => openWords(event.currentTarget), { data: { role: "phone-assistant" } }),
     iconButton("more", "Меню блока", event => withRow(row => options.selection.blockMenu(row, event.currentTarget)),
       { data: { role: "phone-block" } }));
   phoneBar.addEventListener("pointerdown", keepFocus);
@@ -132,6 +102,7 @@ export function addTextTools(editor, options) {
       entry.setAttribute("aria-pressed", String(!!marks[entry.dataset.mark])));
     if (!bar.hidden) {
       kindButton.firstChild.textContent = kindOf(part.row)?.label || "Текст";
+      count.textContent = sayCount(textOfRuns(cutRuns(editor.runsOf(part.row), part.start, part.end)));
       const range = getSelection().getRangeAt(0).getBoundingClientRect();
       const size = bar.getBoundingClientRect();
       bar.style.left = `${Math.min(Math.max(8, range.left), innerWidth - size.width - 8)}px`;
@@ -206,6 +177,7 @@ export function addTextTools(editor, options) {
 
   // ---------------- menus while typing ----------------
   let typing = null;
+  let dismissed = null;   // { row, start }: Esc closed the menu of this sign, it stays closed while the same words are typed on
 
   function closeTyping() {
     typing?.menu.remove();
@@ -248,7 +220,7 @@ export function addTextTools(editor, options) {
   // entries: [{ label, note, icon, sign, group, id, markdown | run(row, start, end) }]
   function showTyping(row, start, end, entries, label) {
     closeTyping();
-    if (!entries.length) {
+    if (!entries.length || (dismissed?.row === row && dismissed.start === start)) {
       return;
     }
     let chosen = 0;
@@ -265,7 +237,9 @@ export function addTextTools(editor, options) {
       ? make("h4", { text: entry.group }) : null,
       make("button", { type: "button", role: "option", data: { block: entry.id || "", index }, onpointerdown: keepFocus,
         onclick: () => pick(entry) },
-        entry.sign ? make("i", { class: "sign", text: entry.sign }) : entry.icon ? icon(entry.icon) : null,
+        entry.sign ? make("i", { class: "sign", text: entry.sign }) : entry.swatch !== undefined
+          ? make("i", { class: `swatch ${entry.swatch.endsWith("_bg") ? `back-${entry.swatch.slice(0, -3)}` : entry.swatch ? `ink-${entry.swatch}` : ""}`,
+            text: "А" }) : entry.icon ? icon(entry.icon) : null,
         make("span", { text: entry.label }),
         entry.note ? make("small", { text: entry.note }) : null)]).filter(Boolean);
     const menu = make("div", { class: "menu slash", role: "listbox", "aria-label": label }, parts);
@@ -288,6 +262,7 @@ export function addTextTools(editor, options) {
       } else if ((event.key === "Enter" || event.key === "Tab") && !event.shiftKey) {
         pick(entries[chosen]);
       } else if (event.key === "Escape") {
+        dismissed = { row, start };
         closeTyping();
       } else {
         return false;
@@ -298,53 +273,84 @@ export function addTextTools(editor, options) {
     mark();
   }
 
-  const pageEntry = page => ({ label: page.title, note: page.folder, icon: page.icon ? "" : "page", sign: page.icon, group: "Страницы",
+  const pageEntry = page => ({ label: page.title, note: page.folder, icon: signWords(page.icon) ? "" : "page", sign: signWords(page.icon), group: "Страницы",
     markdown: page.markdown,
     id: page.path });
 
   async function mentionEntries(typed) {
     const words = typed.trim().toLowerCase();
+    const everybody = [["все", "Все, кто читает страницу", "all everyone"], ["здесь", "Кто сейчас на странице", "here"]]
+      .filter(([name, , also]) => words && `${name} ${also}`.split(" ").some(word => word.startsWith(words)))
+      .map(([name, note]) => ({ label: `@${name}`, note, icon: "bell", group: "Люди", markdown: `@${name}` }));
+    const groups = (options.groups?.() || []).filter(group => group.name.toLowerCase().split(" ").some(part => part.startsWith(words)))
+      .map(group => ({ label: group.name, note: "группа", icon: "person", group: "Люди", markdown: `@[${group.name}]` }));
     const people = options.people().filter(name => name.toLowerCase().split(" ").some(part => part.startsWith(words))
       || name.toLowerCase().startsWith(words)).slice(0, 6)
       .map(name => ({ label: name, icon: "person", group: "Люди", markdown: /\s/.test(name) ? `@[${name}]` : `@${name}` }));
-    const dates = (words ? [words, ...(/^напомн/.test(words) ? [] : [`напомнить ${words}`])] : ["сегодня", "завтра", "напомнить завтра"])
-      .map(readDateWords)
-      .filter(Boolean).map(({ text, label }) => ({ label, icon: text.includes("⏰") ? "bell" : "calendar", group: "Дата", markdown: text }));
+    const dates = (words ? [words, ...(/^(напомн|remind)/.test(words) ? [] : [`напомнить ${words}`])] : ["сегодня", "завтра",
+      "напомнить завтра"])
+      .map(entry => readDateWords(entry))
+      .filter((found, place, all) => found && all.findIndex(entry => entry?.text === found.text) === place)
+      .map(({ text, label }) => ({ label, icon: text.includes("⏰") ? "bell" : "calendar", group: "Дата", markdown: text }));
     const [pages, items] = await Promise.all([options.findPages(words), words.length > 1 ? options.findItems(typed.trim()) : []]);
-    return [...people, ...dates, ...pages.slice(0, words ? PAGE_LIMIT : 4).map(pageEntry),
+    return [...people, ...groups, ...everybody, ...dates, ...pages.slice(0, words ? PAGE_LIMIT : 4).map(pageEntry),
       ...items.map(item => ({ label: item.title, note: item.code, icon: "check", group: "Трекер", markdown: item.code }))];
   }
 
-  async function pageEntries(typed) {
-    const pages = (await options.findPages(typed.trim())).slice(0, PAGE_LIMIT).map(pageEntry);
-    return [...pages, ...(typed.trim().length > 1 ? [{ label: `Создать «${typed.trim()}»`, icon: "plus", group: "Новая",
-      run: (row, start, end) => options.createPage(typed.trim(), markdown => editor.replaceRange(row, start, end, `${markdown} `)) }]
-        : [])];
+  // isNewFirst: "+" is typed to make a page, "[[" to find one.
+  async function pageEntries(typed, isNewFirst = false) {
+    const title = typed.trim();
+    const pages = (await options.findPages(title)).slice(0, PAGE_LIMIT).map(pageEntry);
+    const make = isElsewhere => (row, start, end) =>
+      options.createPage(title, markdown => editor.replaceRange(row, start, end, `${markdown} `), { isElsewhere });
+    const added = title.length > 1
+      ? [{ label: `Создать «${title}» внутри этой страницы`, icon: "plus", group: "Новая", id: "new-inside", run: make(false) },
+      { label: `Создать «${title}» в другом месте…`, icon: "folder", id: "new-elsewhere", run: make(true) }] : [];
+    return isNewFirst ? [...added, ...pages] : [...pages, ...added];
   }
 
   let request = 0;
   async function onTyped(row, before, caret) {
     const number = ++request;
+    if (dismissed && (dismissed.row !== row || caret <= dismissed.start)) {
+      dismissed = null;
+    }
     const slash = editor.isText(row) && before.match(/(?:^|\s)\/([\p{L}\d]*(?: [\p{L}\d]+){0,3})$/u);
     const pages = before.match(/\[\[([^\]\n]{0,60})$/);
     const mention = before.match(/(?:^|[\s(])@([^\n@]{0,40})$/u);
+    const plus = editor.isText(row) && before.match(/(?:^|\s)\+(\p{L}[^\n+]{0,50})$/u);
     const emoji = before.match(/(?:^|\s):([\p{L}]{2,20})$/u);
     if (slash) {
-      showTyping(row, caret - slash[1].length - 1, caret, findKinds(slash[1]).map((entry, index, all) => ({ ...entry,
-        group: groupOf(entry, all, index), run: (target, start, end) => options.pick(target, start, end, entry) })), "Добавить блок");
+      showTyping(row, caret - slash[1].length - 1, caret, slashEntries(
+        slash[1], row, options.commands).map((entry, index, all) => ({ ...entry,
+        group: entry.isUsed || entry.act ? entry.group : groupOf(entry.kind, all), run(target, start, end) {
+          if (entry.act) {
+            editor.replaceRange(target, start, end, "", { isOutside: false });
+            entry.act();
+            const left = options.selection.selected()[0] || (editor.allRows().includes(target) ? target : null);
+            if (/^(colour|turn)-/.test(entry.id) && left) {
+              options.selection.select([]);
+              editor.focusEnd(left);   // the typing goes on in the block that got its colour
+            }
+            return;
+          }
+          noteUsed(entry.id);
+          options.pick(target, start, end, entry.kind);
+        } })), "Добавить блок");
       return;
     }
     if (emoji) {
-      showTyping(row, caret - emoji[1].length - 1, caret, findEmoji(emoji[1]).slice(0, 12)
+      showTyping(row, caret - emoji[1].length - 1, caret, [...findOwnEmoji(emoji[1]), ...findEmoji(emoji[1])].slice(0, 12)
         .map(({ sign, words }) => ({ label: words[0], sign, markdown: sign })), "Эмодзи");
       return;
     }
-    if (pages || mention) {
-      const typed = (pages || mention)[1];
-      const entries = await (pages ? pageEntries(typed) : mentionEntries(typed));
+    if (pages || mention || plus) {
+      const typed = (pages || mention || plus)[1];
+      const entries = await (pages || !mention ? pageEntries(typed, !pages) : mentionEntries(typed));
       if (number === request && editor.activeRow() === row) {
         // Two words after @ that name nobody are plain text.
-        showTyping(row, caret - typed.length - (pages ? 2 : 1), caret, entries, pages ? "Ссылка на страницу" : "Человек, дата, страница");
+        showTyping(row, caret - typed.length - (pages ? 2 : 1), caret, entries, pages || !mention
+          ? "Ссылка на страницу" : "Человек, дата, страница");
       }
       return;
     }
@@ -373,6 +379,10 @@ export function addTextTools(editor, options) {
       return false;
     } else if (MARK_KEYS[event.code] && !event.shiftKey && !event.altKey) {
       editor.mark(MARK_KEYS[event.code]);
+    } else if (event.code === "KeyE" && event.shiftKey) {
+      turnMath(editor, askMath);
+    } else if (event.code === "KeyH" && event.shiftKey) {
+      paintAgain(editor);
     } else if (event.code === "KeyS" && event.shiftKey) {
       editor.mark("strike");
     } else if (event.code === "KeyK" && !event.shiftKey && chosenPart()) {
@@ -383,7 +393,9 @@ export function addTextTools(editor, options) {
       editor.redo();
     } else if (kind) {
       const entry = findKinds("").find(one => one.id === kind);
-      if (entry.turn) {
+      if (kind === "subpage" && row.value.trim()) {
+        options.commands.extras.toPage([row]);
+      } else if (entry.turn) {
         options.selection.turnAll([row], entry.turn);
       } else {
         options.pick(row, editor.caret().end, editor.caret().end, entry);

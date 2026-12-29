@@ -1,0 +1,17 @@
+/* The assistant inside the text of a page (SK-02). The panel at the side has its own file, assistant_panel.css. */
+.ask-block, .record-block { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; }
+.record-block:not(.is-ready) { display: flex; flex-wrap: wrap; align-items: center; }
+.record-block:not(.is-ready) > span { flex: 1; min-width: 180px; }
+.ask-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.ask-head > span, .ask-head > b, .ask-head > textarea { flex: 1; min-width: 160px; }
+.ask-head > span { color: var(--soft); }
+.ask-block textarea, .record-block textarea { width: 100%; resize: vertical; }
+.record-block h4 { margin: 4px 0; }
+.record-block ul { margin: 0; }
+.record-lines { max-height: 50vh; overflow: auto; }
+.toast.helper-page { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+@media (max-width: 900px) { .top .assistant-open { display: none; } }
+.web-query { display: grid; gap: 4px; margin-block-end: 8px; }
+.web-query input { width: 100%; }
+.ask-block:has(.is-embedded) { padding: 0; overflow: hidden; }
+.record-block li button { margin-inline-start: 8px; }

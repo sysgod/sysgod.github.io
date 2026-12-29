@@ -5,16 +5,18 @@ import { toast } from "./dom.js";
 import { pageHtml } from "./html.js";
 import { htmlToMarkdown } from "./html_reader.js";
 import { cutRuns, writeRuns } from "./inline.js";
+import { readPlain, toBase } from "./plaintable.js";
 import { newRow, rowsOf } from "./rows.js";
 
 const OWN_TYPE = "text/x-studio-wiki";
+const FROM_TYPE = "text/x-studio-wiki-page";   // the page a copy was taken from; what was cut has none
 const MEANS_SOMETHING = /<(h[1-6]|ul|ol|table|strong|b|em|i|a|img|blockquote|pre|code|hr|u|s|del)[\s>/]|font-weight:\s*(bold|[6-9]00)|font-style:\s*italic/i;
 const FROM_CODE_EDITOR = /vscode|monaco|jetbrains|font-family:[^;"]*(consolas|monospace|menlo)/i;
 const LOOKS_MARKDOWN = /^(#{1,6} |[-*+] |\d+[.)] |> |```|\|.+\|)|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\([^)\n]+\)/m;
 const ONE_ADDRESS = /^https?:\/\/\S+$/i;
-const FILE_LIMIT = 1500000;
 
-// options: { path, canEdit(), selection, upload(file) -> { markdown, isImage, target }, offerLink(row, start, end, address) }
+// options: { path, canEdit(), selection, uploadAll(files, onEach(saved)) -> { problems, notes }, offerLink(row, start, end, address),
+//   offerShared(added, { markdown, from }) }
 export function addPaste(editor, options) {
   const { root } = editor;
 
@@ -22,17 +24,17 @@ export function addPaste(editor, options) {
   function putMarkdown(row, caret, markdown) {
     const added = rowsOf(markdown);
     if (!added.length) {
-      return;
+      return [];
     }
     const isOneParagraph = added.length === 1 && added[0].kind === "paragraph" && !Object.keys(added[0].attributes).length;
     if (!row || !editor.isText(row)) {
       editor.addBelow(row || editor.shownRows().pop(), ...added);
       editor.focusEnd(added[added.length - 1]);
-      return;
+      return added;
     }
     if (isOneParagraph) {
       editor.replaceRange(row, caret.start, caret.end, markdown.trim());
-      return;
+      return [];
     }
     editor.remember();
     const runs = editor.runsOf(row);
@@ -50,6 +52,18 @@ export function addPaste(editor, options) {
     editor.arrange();
     editor.changed();
     editor.focusEnd(tail[0] || added.filter(entry => entry.kind !== "close").pop());
+    return added;
+  }
+
+  // What was pasted may be something else as well: a table with views, one text in two places.
+  function offerMore(added, data) {
+    const [first] = added;
+    if (first?.kind === "table" && added.length === 1) {
+      toast("Вставлена простая таблица", { label: "Сделать таблицей с видами", run: () => editor.allRows().includes(first)
+        && editor.view.tableToBase(first, toBase(readPlain(first.raw || editor.markdownOf([first])))) });
+    } else if (first) {
+      options.offerShared?.(added, { markdown: data.getData(OWN_TYPE), from: data.getData(FROM_TYPE) });
+    }
   }
 
   function tableFrom(text) {
@@ -80,25 +94,30 @@ export function addPaste(editor, options) {
   }
 
   async function putFiles(row, files) {
-    for (const file of files) {
-      if (file.size > FILE_LIMIT && !file.type.startsWith("image/")) {
-        toast(`Файл «${file.name}» больше 1,5 МБ. Положите его на диск студии и вставьте ссылку.`);
-        continue;
+    const isGallery = row?.kind === "widget" && row.name === "gallery";
+    let place = row;
+    let all = [];
+    toast(files.length > 1 ? `Загружаю файлы: ${files.length}…` : "Загружаю файл…");
+    const { problems, notes } = await options.uploadAll(files, saved => {
+      if (isGallery && saved.isImage && editor.allRows().includes(row)) {
+        editor.view.change(row, { value: [row.value.trimEnd(), saved.markdown].filter(Boolean).join("\n") }, { isRedrawn: true });
+        return;
       }
-      toast("Загружаю файл…");
-      try {
-        const saved = await options.upload(file);
-        const target = row && editor.allRows().includes(row) ? row : editor.shownRows().pop();
-        const added = editor.addMarkdown(target, saved.block);
-        if (editor.isText(target) && !target.value.trim()) {
-          editor.removeRows([target]);
-        }
-        editor.onSelect(added);
-        toast("Файл добавлен");
-      } catch (error) {
-        toast(error.message);
+      const target = place && editor.allRows().includes(place) ? place : editor.shownRows().pop();
+      const added = editor.addMarkdown(target, saved.block);
+      if (editor.isText(target) && !target.value.trim()) {
+        editor.removeRows([target]);
       }
+      // The next file stands under this one: they keep the order in which they were taken.
+      place = added[added.length - 1] || place;
+      all = [...all, ...added];
+      editor.onSelect(added);
+    });
+    if (all.length > 1) {
+      editor.onSelect(all);
     }
+    const count = files.length - problems.length;
+    toast([...problems, ...notes, count ? (count === 1 ? "Файл добавлен" : `Файлов добавлено: ${count}`) : ""].filter(Boolean).join(". "));
   }
 
   root.addEventListener("paste", event => {
@@ -107,6 +126,14 @@ export function addPaste(editor, options) {
       return;
     }
     const data = event.clipboardData;
+    if (editor.across?.isOn()) {
+      const place = editor.across.remove();
+      event.preventDefault();
+      if (place) {
+        putMarkdown(place.row, place, isPlain ? plainMarkdown(data.getData("text/plain")) : markdownFrom(data));
+      }
+      return;
+    }
     const files = [...data.files];
     if (files.length && !data.getData("text/html").includes("<table")) {
       event.preventDefault();
@@ -128,6 +155,7 @@ export function addPaste(editor, options) {
         editor.addBelow(chosen[chosen.length - 1], ...added);
         editor.removeRows(chosen);
         editor.focusEnd(added.filter(entry => entry.kind !== "close").pop());
+        offerMore(added, data);
       }
       return;
     }
@@ -136,6 +164,10 @@ export function addPaste(editor, options) {
       return;
     }
     const plain = data.getData("text/plain").trim();
+    if (isPlain) {
+      putMarkdown(row, caret, plainMarkdown(plain));
+      return;
+    }
     if (ONE_ADDRESS.test(plain)) {
       if (caret.end > caret.start) {
         editor.mark("link", plain);
@@ -145,16 +177,28 @@ export function addPaste(editor, options) {
       }
       return;
     }
-    putMarkdown(row, caret, markdownFrom(data));
+    offerMore(putMarkdown(row, caret, markdownFrom(data)), data);
   });
 
   // ---------------- copying ----------------
   function fill(event, markdown) {
     event.preventDefault();
+    if (event.type === "copy") {
+      event.clipboardData.setData(FROM_TYPE, options.path);
+    }
     event.clipboardData.setData("text/plain", markdown);
     event.clipboardData.setData(OWN_TYPE, markdown);
     event.clipboardData.setData("text/html", pageHtml(markdown, options.path));
   }
+
+  // Ctrl+Shift+V: the letters as they are, nothing in them is read as Markdown.
+  let isPlain = false;
+  const onPlainKey = event => {
+    isPlain = event.code === "KeyV" && event.shiftKey && (event.ctrlKey || event.metaKey);
+  };
+  document.addEventListener("keydown", onPlainKey, true);
+  const plainMarkdown = text => text.replace(/\r\n/g, "\n").trim().split(/\n+/).map(entry => entry.replace(/([\\*_`[\]<>~$|])/g, "\\$1")
+    .replace(/^(\s*)(#{1,6}\s|[-+]\s|\d+[.)]\s|:::)/, "$1\\$2").replace(/^(\s*)\\(\d+)([.)])/, "$1$2\\$3")).join("\n\n");
 
   function onCopy(event) {
     if (event.target.closest?.("dialog, input, textarea, .table-box")) {
@@ -162,6 +206,13 @@ export function addPaste(editor, options) {
     }
     const chosen = options.selection.selected();
     const isCut = event.type === "cut" && options.canEdit();
+    if (editor.across?.isOn()) {
+      fill(event, editor.across.markdown());
+      if (isCut) {
+        editor.across.remove();
+      }
+      return;
+    }
     if (chosen.length) {
       fill(event, editor.markdownOf(chosen.flatMap(editor.groupOf)).trimEnd());
       toast(isCut ? "Вырезано" : "Скопировано");
@@ -192,13 +243,15 @@ export function addPaste(editor, options) {
     }
   });
   root.addEventListener("drop", event => {
-    if (hasFiles(event) && options.canEdit()) {
+    // A table takes files into its own cells and cards (tablefiles.js).
+    if (hasFiles(event) && options.canEdit() && !event.defaultPrevented) {
       event.preventDefault();
       putFiles(editor.rowOf(event.target), [...event.dataTransfer.files]);
     }
   });
 
   return { putMarkdown, putFiles, close() {
+    document.removeEventListener("keydown", onPlainKey, true);
     document.removeEventListener("copy", onCopy);
     document.removeEventListener("cut", onCopy);
   } };

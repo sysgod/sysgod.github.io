@@ -1,7 +1,8 @@
 // The document as a flat list of rows, one row for one block. Only a row that was really changed is written anew, all other bytes stay as
 // they were. A container (a folding block, columns) is an "open" row, its content and a "close" row.
-import { bare, parseBlocks, readAttributes, splitLines, toggleTitle, writeAttributes } from "./markdown.js";
+import { bare, parseBlocks, readAttributes, readInfo, splitLines, toggleTitle, writeAttributes } from "./markdown.js";
 import { newTable } from "./table.js";
+import { makeTable, START_KINDS } from "./tablesets.js";
 
 export const TEXT_KINDS = ["paragraph", "heading", "item", "quote", "callout"];
 export const GRID_KINDS = ["table", "database", "linked"];
@@ -42,10 +43,13 @@ export function readFields(block) {
     case "item": return { ...splitAttributes(body.slice(Math.min(block.prefix.length, body.length))), indent: block.prefix.match(/^\s*/)[0],
       marker: block.marker, gap: block.prefix.match(/^\s*\S+(\s*)/)[1] || " ", checked: block.checked };
     case "quote": return splitAttributes(quoteText(body));
-    case "callout": return { tone: block.tone, icon: block.icon || "", attributes: block.color ? { color: block.color } : {},
+    case "callout": return { tone: block.tone, icon: block.icon || "", attributes: { ...block.attributes },
       value: quoteText(body).split("\n").slice(1).join("\n") };
-    case "code":
-    case "widget": return { name: block.name, ...readCode(block, body) };
+    case "code": return { name: block.name, ...readCode(block, body) };
+    case "widget": {
+      const code = readCode(block, body);
+      return { name: block.name, ...code, attributes: readInfo(code.info).attributes };
+    }
     case "open": {
       const { value, attributes } = splitAttributes(block.name === "toggle" ? toggleTitle(block).text : block.title);
       return { name: block.name, level: block.name === "toggle" ? toggleTitle(block).level : 0, value, attributes };
@@ -65,7 +69,10 @@ function writeCode(row) {
   const longest = Math.max(0, ...[...row.value.matchAll(/^\s*(`{3,}|~{3,})/gm)].map(match => match[1].length));
   const mark = row.fence.trim();
   const fence = longest >= mark.length ? row.fence.replace(mark, mark[0].repeat(longest + 1)) : row.fence;
-  return `${fence}${row.info || row.name || ""}\n${row.value ? `${row.value}\n` : ""}${fence}`;
+  const settings = Object.entries(row.attributes || {}).filter(([, value]) =>
+    value).map(([name, value]) => (value === true ? name : `${name}=${value}`));
+  const info = row.kind === "widget" ? [row.name, ...settings].join(" ") : row.info || row.name || "";
+  return `${fence}${info}\n${row.value ? `${row.value}\n` : ""}${fence}`;
 }
 
 // A line break at the very end shows nothing and would leave a lonely "\\" in the file. Later lines of a list item stand under its words.
@@ -131,7 +138,7 @@ function needsGap(before, row) {
 
 // Rows that stood side by side in the file are joined as they were. New neighbours get an empty line between them, list items do not.
 // [{ row, raw }]; a piece without a row is an added empty line.
-function joinPieces(rows) {
+export function joinPieces(rows) {
   const pieces = [];
   let before = null;
   for (const row of rows) {
@@ -270,6 +277,77 @@ export function renumber(rows) {
   return changed;
 }
 
+// ---------------- letters and Roman numbers ----------------
+// In the file a number is always a digit; "marks" at the first item says how the list is shown (<!-- marks=letters -->).
+export const MARK_STYLES = { "": "1, 2, 3", letters: "a, b, c", roman: "i, ii, iii" };
+const ROMAN = [[1000, "m"], [900, "cm"], [500, "d"], [400, "cd"], [100, "c"], [90, "xc"], [50, "l"], [40, "xl"], [10, "x"], [9, "ix"],
+  [5, "v"],
+  [4, "iv"], [1, "i"]];
+
+export function markText(marker, style = "") {
+  let left = Number.parseInt(marker, 10);
+  if (!style || !(left > 0) || left > 3999) {
+    return marker;
+  }
+  let text = "";
+  if (style === "letters") {
+    for (; left > 0; left = Math.floor((left - 1) / 26)) {
+      text = String.fromCharCode(97 + (left - 1) % 26) + text;
+    }
+  } else {
+    for (const [size, sign] of ROMAN) {
+      text += sign.repeat(Math.floor(left / size));
+      left %= size;
+    }
+  }
+  return `${text}${marker.replace(/^\d+/, "")}`;
+}
+
+// Every number takes the look of the first item of its list. Returns the rows that look different now.
+export function styleNumbers(rows) {
+  const styles = new Map();
+  const changed = [];
+  for (const row of rows) {
+    if (row.kind === "blank") {
+      continue;
+    }
+    const depth = indentOf(row);
+    if (!isNumbered(row)) {
+      if (row.kind !== "item" && !(row.kind === "paragraph" && depth)) {
+        styles.clear();
+      } else if (row.kind === "item") {
+        styles.delete(depth);
+      }
+      continue;
+    }
+    [...styles.keys()].filter(key => key > depth).forEach(key => styles.delete(key));
+    const style = row.attributes?.marks || styles.get(depth) || "";
+    styles.set(depth, style);
+    const text = markText(row.marker, style);
+    if (row.markShown !== text) {
+      row.markShown = text;
+      changed.push(row);
+    }
+  }
+  return changed;
+}
+
+// The first item of the list a row stands in.
+export function listStart(rows, row) {
+  let first = row;
+  for (let at = rows.indexOf(row) - 1; at >= 0; at--) {
+    const entry = rows[at];
+    if (entry.kind === "blank" || (indentOf(entry) > indentOf(row) && ["item", "paragraph"].includes(entry.kind))) {
+      continue;
+    }
+    if (!isNumbered(entry) || indentOf(entry) < indentOf(row)) {
+      break;
+    }
+    first = entry;
+  }
+  return first;
+}
+
 // ---------------- kinds a person chooses from ----------------
 const item = (marker, checked) => ({ kind: "item", indent: "", marker, gap: " ", checked });
 const widget = (name, value) => ({ make: () => [newRow({ kind: "widget", name, fence: "```", info: name }, value)] });
@@ -285,8 +363,9 @@ export const BLOCK_KINDS = [
   { id: "h1", icon: "h1", label: "Заголовок 1", words: "heading h1", turn: { kind: "heading", level: 1 } },
   { id: "h2", icon: "h2", label: "Заголовок 2", words: "heading h2", turn: { kind: "heading", level: 2 } },
   { id: "h3", icon: "h3", label: "Заголовок 3", words: "heading h3", turn: { kind: "heading", level: 3 } },
-  { id: "list", icon: "list", label: "Список", words: "list bullet", turn: item("-", null) },
-  { id: "number", icon: "number", label: "Нумерованный список", words: "список number", turn: item("1.", null) },
+  { id: "h4", icon: "h4", label: "Заголовок 4", words: "heading h4", turn: { kind: "heading", level: 4 } },
+  { id: "list", icon: "list", label: "Список", words: "list bullet bulleted", turn: item("-", null) },
+  { id: "number", icon: "number", label: "Нумерованный список", words: "номера список numbered number ordered", turn: item("1.", null) },
   { id: "check", icon: "check", label: "Чекбокс", words: "задача галочка todo checkbox", turn: item("-", false) },
   { id: "toggle", icon: "chevron", label: "Сворачиваемый блок", words: "свернуть toggle спойлер",
     turn: { kind: "open", name: "toggle", level: 0 } },
@@ -299,21 +378,35 @@ export const BLOCK_KINDS = [
   { id: "page", icon: "link", label: "Ссылка на страницу", words: "link page", ask: "page" },
   { id: "base", group: "Таблицы", icon: "table", label: "Таблица с видами", words: "база доска календарь галерея database board",
     ...table(newTable("Таблица")) },
+  ...Object.entries(START_KINDS).filter(([kind]) => kind !== "table").map(([kind, { label, icon, words }]) =>
+    ({ id: `base-${kind}`, icon, label, words: `${words} база таблица`, make: () => rowsOf(makeTable({ name: label, kind })) })),
+  { id: "baseset", icon: "star", label: "Готовый набор таблицы",
+  words: "задачи проекты встречи контакты расходы шаблон базы tasks projects", ask: "baseset" },
   { id: "grid", icon: "table", label: "Простая таблица", words: "table", ...table("| Колонка 1 | Колонка 2 |\n|---|---|\n| | |\n") },
   { id: "linked", icon: "link", label: "Таблица с другой страницы", words: "связанная linked database", ask: "linked" },
   { id: "image", group: "Файлы и сайты", icon: "image", label: "Картинка", words: "изображение image picture", ask: "image" },
+  ...(globalThis.matchMedia?.("(pointer: coarse)").matches ? [{ id: "photo", icon: "image", label: "Снять фото", words: "камера фото photo camera", ask: "photo" }] : []),
   { id: "gallery", icon: "image", label: "Несколько картинок", words: "галерея gallery", ask: "gallery" },
   { id: "video", icon: "video", label: "Видео", words: "video", ask: "video" },
   { id: "audio", icon: "audio", label: "Звук", words: "аудио audio музыка", ask: "audio" },
   { id: "file", icon: "file", label: "Файл", words: "file pdf", ask: "file" },
   { id: "bookmark", icon: "bookmark", label: "Закладка на сайт", words: "bookmark web ссылка", ask: "bookmark" },
+  { id: "custom", icon: "code", label: "Свой блок", words: "html код custom виджет widget", ask: "custom" },
+  { id: "library", icon: "folder", label: "Готовый блок студии", words: "библиотека library custom", ask: "library" },
   { id: "embed", icon: "frame", label: "Окно сайта", words: "embed youtube figma maps", ask: "embed" },
   { id: "code", group: "Ещё", icon: "code", label: "Код", words: "code", turn: { kind: "code", fence: "```", info: "" } },
   { id: "mermaid", icon: "flow", label: "Схема", words: "диаграмма mermaid flowchart",
     ...widget("mermaid", "flowchart LR\n  A[Начало] --> B[Конец]") },
   { id: "math", icon: "math", label: "Формула", words: "math equation tex", ...widget("math", "x = \\frac{a + b}{2}") },
-  { id: "columns2", icon: "columns", label: "Две колонки", words: "columns", ...columns(2) },
-  { id: "columns3", icon: "columns", label: "Три колонки", words: "columns", ...columns(3) },
+  ...["Две", "Три", "Четыре", "Пять"].map((count, index) => ({ id: `columns${index + 2}`, icon: "columns",
+    label: `${count} ${index < 3 ? "колонки" : "колонок"}`, words: `колонки ${index + 2} columns`, ...columns(index + 2) })),
+  { id: "tabs", icon: "folder", label: "Вкладки", words: "разделы tabs tab", make: () => container("tabs",
+    ...["Вкладка 1", "Вкладка 2"].flatMap(name => [newRow({ kind: "open", name: "tab", level: 0 }, name), paragraph(),
+    newRow({ kind: "close" })])) },
+  { id: "helper", icon: "murka", label: "Попросить Мурку", words: "мурка помощник ии написать ai ask", ask: "helper" },
+  { id: "ask", icon: "murka", label: "Блок с просьбой: ответ Мурки", words: "мурка помощник ии ai prompt обновить", ...widget("ask", "") },
+  { id: "record", icon: "audio", label: "Встреча словами и с итогами", words: "запись расшифровка созвон итоги meeting ai", ...widget("record", "") },
+  { id: "meeting", icon: "audio", label: "Встреча: заметка с записью", words: "запись созвон meeting record", ask: "meeting" },
   { id: "toc", icon: "menu", label: "Содержание", words: "оглавление toc table of contents", ...widget("toc", "") },
   { id: "breadcrumb", icon: "folder", label: "Путь к странице", words: "крошки breadcrumb", ...widget("breadcrumb", "") },
   { id: "subpages", icon: "page", label: "Список вложенных страниц", words: "subpages", ...widget("subpages", "") },
@@ -321,19 +414,22 @@ export const BLOCK_KINDS = [
   { id: "button", icon: "button", label: "Кнопка", words: "button", ask: "button" },
   { id: "item", icon: "check", label: "Запись трекера", words: "трекер баг задача tracker item bug", ask: "item" },
   { id: "board", icon: "board", label: "Доска", words: "board miro", ask: "board" },
-  { id: "person", group: "В строке", icon: "person", label: "Человек", words: "упомянуть mention person", ask: "person" },
-  { id: "date", icon: "calendar", label: "Дата или напоминание", words: "напомнить date remind", ask: "date" },
+  { id: "person", group: "В строке", icon: "person", label: "Человек", words: "упомянуть упоминание mention person", ask: "person" },
+  { id: "date", icon: "calendar", label: "Дата или напоминание", words: "напомнить напоминание date remind reminder", ask: "date" },
   { id: "emoji", icon: "smile", label: "Эмодзи", words: "смайл emoji", ask: "emoji" },
   { id: "inlinemath", icon: "math", label: "Формула в строке", words: "math equation", ask: "inlinemath" },
 ];
 
 export function findKinds(typed) {
   const words = typed.toLowerCase();
-  const found = BLOCK_KINDS.filter(entry => `${entry.label} ${entry.words}`.toLowerCase().split(" ").some(word => word.startsWith(words))
-    || entry.label.toLowerCase().includes(words));
+  const isFit = entry => {
+    const known = `${entry.label} ${entry.words}`.toLowerCase().split(" ");
+    return entry.label.toLowerCase().includes(words) || words.split(" ").every(part => known.some(word => word.startsWith(part)));
+  };
+  const found = BLOCK_KINDS.filter(isFit);
   // What is called so stands before what only has something to do with it.
-  const isNamed = entry => entry.label.toLowerCase().startsWith(words);
-  return words ? [...found.filter(isNamed), ...found.filter(entry => !isNamed(entry))] : found;
+  const rankOf = ({ label }) => (label.toLowerCase() === words ? 0 : label.toLowerCase().startsWith(words) ? 1 : 2);
+  return words ? [...found].sort((first, second) => rankOf(first) - rankOf(second)) : found;
 }
 
 export function kindOf(row) {
@@ -346,7 +442,9 @@ export function kindOf(row) {
 export const SHORTCUTS = [
   [/^(#{1,6}) $/, match => ({ kind: "heading", level: match[1].length })],
   [/^(?:[-*] )?\[([ xх]?)\] $/i, match => item("-", /[xх]/i.test(match[1]))],
-  [/^[-*] $/, () => item("-", null)],
+  [/^[-*+] $/, () => item("-", null)],
+  [/^[aа][.)] $/i, match => ({ ...item(`1${match[0][1]}`, null), attributes: { marks: "letters" } })],
+  [/^i[.)] $/i, match => ({ ...item(`1${match[0][1]}`, null), attributes: { marks: "roman" } })],
   [/^(\d+[.)]) $/, match => item(match[1], null)],
   [/^>{1,2} $/, () => ({ kind: "open", name: "toggle", level: 0 })],
   [/^["«|] $/, () => ({ kind: "quote" })],

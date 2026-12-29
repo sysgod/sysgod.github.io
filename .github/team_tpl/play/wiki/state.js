@@ -1,5 +1,5 @@
 // What the whole page knows, and the small helpers every screen uses.
-import { call, recall, remember } from "./api.js";
+import { call, recall, remember, shelfWays } from "./api.js";
 import { make, openDialog, timeText, toast } from "./dom.js";
 
 export const readList = name => {
@@ -12,7 +12,7 @@ export const readList = name => {
 
 export const state = { config: {}, me: null, folders: [], rootPages: [], treeVersion: "", folderPages: new Map(),
   expanded: new Set(readList("wiki_expanded")),
-  favourites: [], status: null, page: null, people: [], offlineSince: 0, routeNumber: 0, unread: 0, folder: "", screen: null };
+  favourites: [], side: { favourites: [], pins: [], recent: [], shared: [], private: [], spaces: [], sets: [] }, status: null, page: null, people: [], groups: [], offlineSince: 0, routeNumber: 0, unread: 0, folder: "", screen: null };
 export const parts = {};
 // Work that another module does: app.js fills it, so the modules do not import each other in a circle.
 export const actions = {};
@@ -20,6 +20,7 @@ export const actions = {};
 export const folderOf = path => path.split("/").slice(0, -1).join("/");
 export const fileOf = path => path.split("/").pop();
 // The pages inside "X.md" lie in the folder "X".
+export const addressOf = hash => `${location.href.split("#")[0]}${hash}`;
 export const nestOf = path => path.replace(/\.md$/i, "");
 export const folderTitle = path => state.folders.find(folder => folder.path === path)?.name || path || "Корень студии";
 export const isPhone = () => matchMedia("(max-width: 900px)").matches;
@@ -71,7 +72,7 @@ export async function load(operation, given = {}, cacheName = "") {
     }
     return answer;
   } catch (error) {
-    const kept = error.isOffline && cacheName ? recall(cacheName) : null;
+    const kept = error.isOffline && cacheName ? await shelfWays.read(cacheName) || recall(cacheName) : null;
     if (!kept) {
       throw error;
     }

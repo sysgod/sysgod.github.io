@@ -1,7 +1,14 @@
 // Small helpers to build the page. Text always goes through textContent: nothing from a document can become a tag.
+import { MURKA_FACE } from "./murka.mjs";
+import { ownDate } from "./ownclock.js";
 
 const ICONS = {
   menu: "M4 6h16M4 12h16M4 18h16",
+  back: "M20 12H5M11 6l-6 6 6 6",
+  forward: "M4 12h15M13 6l6 6-6 6",
+  archive: "M4 5h16v4H4zM6 9v10h12V9M10 13h4",
+  pin: "M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6",
+  people: "M9 5a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM3 19c0-4 12-4 12 0M16 6a3 3 0 0 1 0 5M18 14c2 1 3 3 3 5",
   search: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4",
   plus: "M12 5v14M5 12h14",
   close: "M6 6l12 12M18 6L6 18",
@@ -27,10 +34,12 @@ const ICONS = {
   text: "M5 6h14M12 6v13M9 19h6",
   h1: "M4 6v12M12 6v12M4 12h8M16 10l3-2v10",
   h2: "M3 6v12M11 6v12M3 12h8M15 10a2.500 2.500 0 1 1 4 2l-4 6h5",
+  h4: "M3 6v12M11 6v12M3 12h8M19 18V8l-5 7h7",
   h3: "M3 6v12M11 6v12M3 12h8M15 8h5l-3 4a3 3 0 1 1-2 5",
   list: "M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01",
   number: "M10 6h10M10 12h10M10 18h10M4 5l1.500-1v5M4 14h2.500L4 18h3",
   quote: "M6 5v14M10 8h9M10 12h9M10 16h6",
+  murka: MURKA_FACE,
   bulb: "M9 18h6M10 21h4M8 14a6 6 0 1 1 8 0c-1 1-1 2-1 4H9c0-2 0-3-1-4z",
   minus: "M4 12h16",
   video: "M4 6h11v12H4zM15 11l5-3v8l-5-3",
@@ -49,6 +58,7 @@ const ICONS = {
   calendar: "M4 6h16v14H4zM4 10h16M8 3v5M16 3v5",
   smile: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM9 10h.01M15 10h.01M8.500 14c1.500 2.500 5.500 2.500 7 0",
   bell: "M6 17V11a6 6 0 0 1 12 0v6l1.500 1.500h-15zM10 21h4",
+  outside: "M14 4h6v6M20 4l-9 9M18 14v6H4V6h6",
   share: "M12 15V4M8 8l4-4 4 4M5 12v8h14v-8",
   lock: "M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3",
   globe: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM4 12h16M12 4c3 3 3 13 0 16M12 4c-3 3-3 13 0 16",
@@ -57,12 +67,14 @@ const ICONS = {
   underline: "M7 5v6a5 5 0 0 0 10 0V5M6 20h12",
   strike: "M5 12h14M16 7c-1-2-7-3-8 0-.5 2 1 3 4 5M8 16c1 3 8 3 8 0",
   colour: "M6 16l6-12 6 12M8.500 12h7M5 20h14",
+  clear: "M5 6h11M10.500 6v5M9 19l.7-4M4 4l16 16",
   download: "M12 4v11M8 11l4 4 4-4M5 20h14",
   eye: "M3 12c4-7 14-7 18 0-4 7-14 7-18 0zM12 9.500a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5z",
   filter: "M4 6h16l-6 7v6l-4-2v-4z",
   sort: "M7 5v14M4 16l3 3 3-3M17 19V5M14 8l3-3 3 3",
   settings: "M4 7h10M18 7h2M4 17h2M10 17h10M14 4.500v5M8 14.500v5",
   sidebar: "M4 5h16v14H4zM10 5v14",
+  help: "M9 9.500a3 3 0 1 1 4.200 2.700c-.8.4-1.200 1-1.200 1.800M12 17.500h.01M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z",
   home: "M4 11l8-7 8 7v9h-5v-6H9v6H4z",
   play: "M8 5l11 7-11 7z",
   flag: "M6 21V4h11l-2 4 2 4H6",
@@ -123,7 +135,7 @@ export function timeText(time) {
   if (!time) {
     return "";
   }
-  const date = new Date(time);
+  const date = ownDate(time);
   const isThisYear = date.getFullYear() === new Date().getFullYear();
   const day = date.toLocaleDateString("ru-RU", { day: "numeric", month: "short", ...(isThisYear ? {} : { year: "numeric" }) });
   return `${day}, ${date.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}`;
@@ -147,7 +159,12 @@ export function openDialog(title, body, { wide = false, onclose } = {}) {
   const close = () => dialog.close();
   dialog.append(make("header", { class: "dialog-head" }, make("h2", { text: title }), iconButton("close", "Закрыть", close)), body);
   dialog.addEventListener("close", () => {
+    // What a window says while it closes must outlive the window.
+    const note = dialog.querySelector(":scope > .toast");
     dialog.remove();
+    if (note) {
+      (document.querySelector("dialog[open]") || document.body).append(note);
+    }
     onclose?.();
   });
   dialog.addEventListener("pointerdown", event => {
@@ -174,8 +191,9 @@ export function confirmDialog(title, text, actionLabel, { danger = false } = {})
   });
 }
 
-// A menu under a button (or at a point). entries: [{ label, icon, run, note, isActive }]. Returns a close function.
-export function openMenu(anchor, entries, { label = "Меню", className = "" } = {}) {
+// A menu under a button (or at a point). entries: [{ label, icon, run, note, isActive }], { words } is a line that only says something.
+// find: words of the field that narrows a long menu. Returns a close function.
+export function openMenu(anchor, entries, { label = "Меню", className = "", find = "" } = {}) {
   document.querySelector(".menu")?.remove();
   const menu = make("div", { class: `menu ${className}`, role: "menu", "aria-label": label });
   const close = () => {
@@ -189,9 +207,13 @@ export function openMenu(anchor, entries, { label = "Меню", className = "" }
     }
   };
   const onKey = event => {
-    const items = [...menu.querySelectorAll("button")];
+    const items = [...menu.querySelectorAll("button:not([hidden])")];
     const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
-    if (event.key === "Escape") {
+    if (event.key === "Enter" && document.activeElement === field) {
+      event.preventDefault();
+      event.stopPropagation();
+      items[0]?.click();
+    } else if (event.key === "Escape") {
       event.stopPropagation();
       event.preventDefault();
       close();
@@ -201,7 +223,20 @@ export function openMenu(anchor, entries, { label = "Меню", className = "" }
       items[(items.indexOf(document.activeElement) + step + items.length) % items.length].focus();
     }
   };
+  const field = find ? make("input", { type: "search", placeholder: find, "aria-label": find, oninput: () => {
+    const typed = field.value.trim().toLowerCase();
+    menu.querySelectorAll("button").forEach(item => {
+      item.hidden = !item.textContent.toLowerCase().includes(typed);
+    });
+  } }) : null;
+  if (field) {
+    menu.append(field);
+  }
   for (const entry of entries.filter(Boolean)) {
+    if (entry.words !== undefined) {
+      menu.append(make("p", { class: "menu-words", text: entry.words, data: entry.role ? { role: entry.role } : {} }));
+      continue;
+    }
     menu.append(make("button", { type: "button", role: "menuitem", class: entry.danger ? "is-danger" : "",
       data: entry.role ? { role: entry.role } : {}, onclick: () => {
       close();
@@ -215,7 +250,7 @@ export function openMenu(anchor, entries, { label = "Меню", className = "" }
   placeNear(menu, anchor);
   document.addEventListener("pointerdown", closeOutside, true);
   document.addEventListener("keydown", onKey, true);
-  menu.querySelector("button")?.focus();
+  menu.querySelector("input, button")?.focus();
   return close;
 }
 

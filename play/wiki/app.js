@@ -1,19 +1,44 @@
 // The wiki page: login, frame, routes. The service is Tools/Wiki (specs WK-01, WK-02); every screen lives in its own module.
-import { call, forgetAll, loadAddress, readToken } from "./api.js";
+import { call, dropForeign, forgetAll, isVisitor, loadAddress, readToken } from "./api.js";
+import { formDialog, line } from "./asks.js";
+import { openAssistantRoute, startAssistant } from "./ai_wiki.js";
+import { openDigest, openInbox, startInbox } from "./inbox.js";
+import { openBooking } from "./calendar_book.js";
+import { startReminders } from "./calendar_remind.js";
 import { openNewPage } from "./dialogs.js";
-import { button, make, toast } from "./dom.js";
+import { button, make, timeText, toast } from "./dom.js";
+import { startPhoneBar } from "./phonebar.js";
+import { noteOwner, openDevice, startDevice } from "./offline_shelf.js";
+import { reportDialog, takeLaunchedLinks, watchErrors } from "./help.js";
 import { openPageScreen } from "./page.js";
+import { openFormPage } from "./formpage.js";
 import { openPublic } from "./publicpage.js";
+import { takeShared } from "./clipshare.js";
 import { pageAddress } from "./render.js";
-import { openConflicts, openFolder, openHome, openInbox, openTemplates, openTrash } from "./screens.js";
+import { openConflicts, openFolder } from "./screens.js";
+import { openGallery } from "./gallery.js";
+import { openHome, startAddress } from "./homepage.js";
+import { openFiles, openTrash, openTrashed } from "./shelf.js";
+import { openLibrary } from "./library.js";
+import "./sideactions.js";
 import { loadServices } from "./services.js";
 import { addShortcuts } from "./shortcuts.js";
+import { noteJourney, startOwnLook } from "./ownlook.js";
+import { loadSettings } from "./settings.js";
+import { loadOwnEmoji } from "./signview.js";
+import { startCards } from "./people.js";
+import { noteTab, startTabs } from "./opentabs.js";
+import { startTheme } from "./theme.js";
+import { openByLink, takeVisitor } from "./visitor.js";
 import { addTreeDrag, closeSide, drawCrumbs, drawShell, loadFavourites, loadSide, loadUnread, noteLook, revealInTree,
   startSearch } from "./side.js";
-import { actions, copyText, folderOf, go, load, parts, problemText, setOffline, state } from "./state.js";
+import { actions, copyText, folderOf, go, load, parts, problemText, readList, setOffline, state } from "./state.js";
 
 const CHECK_EVERY_MS = 60000;
+// A guest without a login picks a time here (calendar_book.js).
+const GUEST_ROUTES = ["book", "booking", "form", "letters-off"];
 const app = document.getElementById("app");
+watchErrors();
 
 // ---------------- screens without the wiki ----------------
 function showGate(title, text, ...children) {
@@ -45,6 +70,9 @@ function readRoute() {
   if (page) {
     return { name: "page", path: decodeURIComponent(page[1]), anchor: decodeURIComponent(page[2] || "") };
   }
+  if (/^(connect|clip)\?/.test(hash)) {
+    return { name: hash.split("?")[0], value: "" };   // the values stay in the address: programs.js and clippage.js read them there
+  }
   const [name, value = ""] = hash.split(/\/(.*)/s);
   return { name: name || "home", value: decodeURIComponent(value) };
 }
@@ -68,6 +96,22 @@ async function openRoute(isReload = true) {
     await openPublic(id, page).catch(error => showGate(error.isOffline ? "Нет связи" : "Страница закрыта", problemText(error)));
     return;
   }
+  if (route.name === "form") {
+    leaveScreen();
+    await openFormPage(route.value, { showLogin: words => showGate("Нужно войти", words, loginLink()) })
+      .catch(error => showGate(error.isOffline ? "Нет связи" : "Форма не открылась", problemText(error)));
+    return;
+  }
+  if (route.name === "letters-off") {
+    leaveScreen();
+    (await import("./letterfield.js")).openLettersOff(route.value, showGate);
+    return;
+  }
+  if (GUEST_ROUTES.includes(route.name)) {
+    leaveScreen();
+    await openBooking(route.name, route.value);
+    return;
+  }
   const isSamePage = route.name === "page" && state.page?.path === route.path && !!state.screen;
   if (isSamePage && !isReload) {
     if (route.anchor) {
@@ -89,11 +133,48 @@ async function openRoute(isReload = true) {
   }
   state.folder = route.name === "folder" ? route.value : "";
   const work = { page: () => openPage(route, isCurrent, scroll), folder: () => openFolder(route.value, isCurrent),
-    trash: () => openTrash(isCurrent),
-    inbox: () => openInbox(isCurrent), templates: () => openTemplates(isCurrent), conflicts: () => openConflicts(isCurrent) }[route.name]
+    trash: () => (route.value ? openTrashed(route.value, isCurrent) : openTrash(isCurrent)), files: () => openFiles(isCurrent),
+    library: () => openLibrary(route.value, isCurrent),
+    row: async () => {
+      const found = await call("row_by_number", { number: route.value });
+      if (isCurrent()) {
+        location.replace(pageAddress(found.path, `row:${found.table}/${found.title}`));
+      }
+    },
+    calendar: async () => (await import("./calendar.js")).openCalendar(route.value, isCurrent),
+    inbox: () => openInbox(route.value, isCurrent), digest: () => openDigest(isCurrent),
+    spaces: async () => (await import("./spacewindow.js")).openSpaces(route.value, isCurrent),
+    settings: async () => {
+      await openHome(isCurrent);
+      actions.openSettings(route.value);
+    },
+    assistant: async () => {
+      await openHome(isCurrent);
+      await openAssistantRoute(route.value);
+    },
+    admin: async () => (await import("./admin.js")).openAdmin(route.value, isCurrent),
+    programs: async () => (await import("./programs.js")).openPrograms(route.value, isCurrent),
+    connect: async () => (await import("./programs.js")).openConnect(isCurrent),
+    last: () => {
+      const [page] = readList("wiki_visited");
+      location.replace(page ? pageAddress(page.path) : "#/");
+    },
+    clip: async () => (await import("./clippage.js")).openClip(isCurrent),
+    copy: async () => (await import("./sitesettings.js")).openCopy(route.value, isCurrent),
+    people: async () => (await import("./people.js")).openPeople(route.value, isCurrent),
+    person: async () => (await import("./people.js")).openPerson(route.value, isCurrent),
+    space: async () => (await import("./spacewindow.js")).openSpace(route.value, isCurrent),
+    join: async () => (await import("./spacewindow.js")).joinByLink(route.value, isCurrent), templates: () => openGallery(route.value, isCurrent),
+    find: () => {
+      startSearch({ words: route.value });
+      return openHome(isCurrent);
+    }, conflicts: () => openConflicts(isCurrent) }[route.name]
       || (() => openHome(isCurrent));
   try {
     await work();
+    if (isCurrent()) {
+      noteTab();
+    }
   } catch (error) {
     if (isCurrent() && !handleAccess(error)) {
       showProblem(error, route);
@@ -101,9 +182,27 @@ async function openRoute(isReload = true) {
   }
 }
 
+// A page that does not open says which of the reasons it is and what to do about it.
 function showProblem(error, route) {
+  const { reason, by, at, to, title, ask = [] } = error.details || {};
   const isMissing = error.status === 404;
   const isClosed = error.status === 403;
+  if (reason && route.name === "page") {
+    const who = by ? ` ${by},` : "";
+    const [head, words, ...tools] = { moved: ["Страницу перенесли", `Её перенёс(ла)${who} ${timeText(at)}. Теперь она здесь: ${to}`,
+      make("a", { class: "primary", href: to ? pageAddress(to, route.anchor) : "#/", text: `Открыть «${title}»` })],
+      trash: ["Страница в корзине", `Её убрал(а)${who} ${timeText(at)}. Там она цела со всей историей`,
+        button("Вернуть страницу", () => bringBack(route.path), { class: "primary", icon: "undo", data: { role: "bring-back" } }),
+        make("a", { class: "quiet", href: "#/trash", text: "Корзина" })],
+      closed: ["Эта страница закрыта", ask.length ? `Доступ к ней даёт: ${ask.join(", ")}` : "Доступ к ней даёт владелец студии",
+        button("Попросить доступ", event => askAccess(route.path, event.currentTarget), { class: "primary", icon: "lock", data: { role: "ask-access" } }),
+        button("Скопировать просьбу", () => copyText(`Откройте мне, пожалуйста, страницу: ${location.href}`, "Просьба скопирована, отправьте её в чат"),
+          { class: "quiet", icon: "copy" })] }[reason];
+    drawCrumbs("", head);
+    parts.view.replaceChildren(make("div", { class: "empty-state", data: { reason } }, make("h1", { text: head }), make("p", { text: words }),
+      make("div", { class: "actions" }, tools, button("Найти другую", () => startSearch(), { class: "quiet" }))));
+    return;
+  }
   drawCrumbs("", isMissing ? "Страницы нет" : isClosed ? "Закрыто" : "Не открылось");
   parts.view.replaceChildren(make("div", { class: "empty-state" },
     make("h1", { text: isMissing ? "Такой страницы нет" : isClosed ? "Эта страница закрыта" : error.isOffline ? "Нет связи"
@@ -111,7 +210,29 @@ function showProblem(error, route) {
     make("p", { text: isMissing ? `Её могли перенести или убрать в корзину: ${route.path || ""}` : problemText(error) }),
     make("div", { class: "actions" }, isMissing || isClosed ? button("Найти", () => startSearch(), { class: "primary" })
       : button("Повторить", () => openRoute(), { class: "primary" }),
-      isMissing ? make("a", { class: "quiet", href: "#/trash", text: "Корзина" }) : null)));
+      isMissing ? make("a", { class: "quiet", href: "#/trash", text: "Корзина" })
+        : button("Сообщить о поломке", () => reportDialog({ problem: problemText(error) }), { class: "quiet", data: { role: "report" } }))));
+}
+
+// The keepers get it into their inbox and answer there with one press.
+function askAccess(path, place) {
+  const words = make("input", { "aria-label": "Зачем", placeholder: "Для чего, по желанию", maxlength: 300 });
+  formDialog("Попросить доступ", [line("Зачем", words)], "Попросить", async () => {
+    const { again } = await call("access_ask", { path, text: words.value.trim() });
+    toast(again ? "Просьба уже лежит у хозяина, слова обновлены" : "Просьба отправлена. Ответ придёт во «Входящие»");
+    place.replaceChildren("Просьба отправлена");
+    place.disabled = true;
+  });
+}
+
+async function bringBack(path) {
+  try {
+    await call("restore", { path });
+    loadSide();
+    openRoute();
+  } catch (error) {
+    toast(problemText(error));
+  }
 }
 
 let editNext = "";
@@ -142,9 +263,9 @@ async function openPage(route, isCurrent, scroll) {
   revealInTree(page.path);
 }
 
-function newPage(folder = state.page ? folderOf(state.page.path) : state.folder || "StudioDocs", template = "") {
+function newPage(folder = state.page ? folderOf(state.page.path) : state.folder || "StudioDocs", template = "", language = "ru") {
   closeSide();
-  openNewPage({ folder, template, folders: state.folders, onDone: page => {
+  openNewPage({ folder, template, language, folders: state.folders, onDone: page => {
     editNext = page.path;
     loadSide().catch(() => {});
     go(pageAddress(page.path));
@@ -157,6 +278,7 @@ async function backOnline() {
     return;
   }
   setOffline(0);
+  dispatchEvent(new Event("wiki-online"));
   await loadSide();
 }
 
@@ -180,16 +302,18 @@ async function checkFresh() {
   }
 }
 
-Object.assign(actions, { noteLook, openRoute: () => openRoute(), loadSide: () => loadSide().catch(() => {}),
+Object.assign(actions, { openDevice, noteLook, openRoute: () => openRoute(), loadSide: () => loadSide().catch(() => {}),
   loadFavourites: () => loadFavourites().catch(() => {}), drawCrumbs, newPage,
-  startSearch, backOnline, checkFresh, copyLink: () => copyText(location.href, "Ссылка скопирована") });
+  startSearch, backOnline, checkFresh, loadPeople, copyLink: () => copyText(location.href, "Ссылка скопирована") });
 
-async function loadPeople() {
-  const answer = await load("people", {}, "people").catch(() => ({ people: [] }));
+async function loadPeople(fresh = false) {
+  const answer = await load("people", fresh ? { fresh } : {}, "people").catch(() => ({ people: [] }));
   state.people = answer.people || [];
+  state.groups = answer.groups || [];
 }
 
 async function start() {
+  takeShared();
   const address = await loadAddress();
   state.config = await fetch("config.json").then(answer => answer.json()).catch(() => ({}));
   if (!address) {
@@ -197,15 +321,21 @@ async function start() {
       make("a", { class: "quiet", href: state.config.tracker || "../tracker/", text: "Открыть трекер" }));
     return;
   }
-  if (readRoute().name === "public") {
+  if (["public", ...GUEST_ROUTES].includes(readRoute().name)) {
     await openRoute();
     return;
   }
-  if (!readToken()) {
+  const link = takeVisitor(readRoute());
+  if (link) {
+    await openByLink(link, { showGate, start });
+    return;
+  }
+  if (!readToken() && !isVisitor()) {
     handleAccess({ status: 401 });
     return;
   }
   try {
+    dropForeign();
     drawShell();
     loadServices(state.config);
     // Everything the first screen needs is asked at once, the page itself too: over the sea each question in a row costs 0.2 s.
@@ -214,7 +344,7 @@ async function start() {
       early = { path: route.path, answer: load("open", { path: route.path }, `page:${route.path}`) };
       early.answer.catch(() => {});
     }
-    [state.me] = await Promise.all([load("me", {}, "me"), loadSide(), loadPeople()]);
+    [state.me] = await Promise.all([load("me", {}, "me"), loadSide(), loadPeople(), loadSettings().then(actions.applyWidth).then(noteJourney).catch(() => {}), loadOwnEmoji().catch(() => {})]);
     if (state.me.role === "tester") {
       state.me = null;
       handleAccess({ status: 403 });
@@ -230,11 +360,23 @@ async function start() {
     }
     return;
   }
+  noteOwner(state.me);
+  startDevice();
+  startPhoneBar();
+  startAssistant();
   loadUnread();
+  startInbox();
+  startReminders();
+  // Only the bare address of the wiki leads to the screen a person has chosen; "#/" is the first screen itself.
+  const kept = startTabs();
+  const chosen = location.hash ? "" : kept || startAddress();
+  if (chosen) {
+    history.replaceState(null, "", chosen);
+  }
   await openRoute();
 }
 
-addEventListener("hashchange", () => (state.me || readRoute().name === "public") && openRoute(false));
+addEventListener("hashchange", () => (state.me || ["public", ...GUEST_ROUTES].includes(readRoute().name)) && openRoute(false));
 addEventListener("visibilitychange", checkFresh);
 addEventListener("online", checkFresh);
 addEventListener("unhandledrejection", event => {
@@ -245,4 +387,8 @@ addEventListener("unhandledrejection", event => {
 });
 setInterval(checkFresh, CHECK_EVERY_MS);
 addShortcuts();
+takeLaunchedLinks();
+startTheme();
+startOwnLook();
+startCards();
 start();

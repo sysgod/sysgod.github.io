@@ -1,16 +1,16 @@
 // Blocks that need an answer first: which page, which file, which address, which date. pick() is what the "/" menu calls.
+import { newSyncedId, syncedMenu } from "./synced.js";
 import { call } from "./api.js";
 import { button, make, openDialog, openMenu, toast } from "./dom.js";
-import { findEmoji } from "./emoji.js";
 import { parseBlocks } from "./markdown.js";
 import { newRow, rowsOf } from "./rows.js";
 import { findItems, listBoards, statusWords } from "./services.js";
-import { copyText, isPhone, nestOf, pageMark, problemText, relativePath } from "./state.js";
+import { copyText, nestOf, pageMark, problemText, relativePath } from "./state.js";
 import { parseTable } from "./table.js";
-import { frameAddress, SITE_NAMES } from "./widgets.js";
+import { pickSign } from "./signpick.js";
+import { SITE_NAMES } from "./widgets.js";
 
-const FILE_KINDS = { image: "image/*", gallery: "image/*", video: "video/mp4,video/webm", audio: "audio/*", file: "" };
-const REMINDERS = { "": "Без напоминания", "0m": "В это время", "15m": "За 15 минут", "1h": "За час", "1d": "За день" };
+const FILE_KINDS = { image: "image/*", gallery: "image/*", video: "video/*", audio: "audio/*", file: "" };
 export const line = (label, input, note = "") => make("label", { class: "form-line" }, make("span", { text: label }), input,
   note ? make("small", { class: "soft", text: note }) : null);
 
@@ -35,8 +35,9 @@ export function formDialog(title, fields, submitLabel, onSave, options = {}) {
   return opened;
 }
 
-export function chooseFiles(accept, isMany, onPick) {
-  const input = make("input", { type: "file", accept: accept || null, multiple: isMany, hidden: true, data: { role: "file" } });
+// isCamera: a phone opens its camera at once, a computer has none and asks for a file.
+export function chooseFiles(accept, isMany, onPick, isCamera = false) {
+  const input = make("input", { type: "file", accept: accept || null, multiple: isMany, capture: isCamera ? "environment" : null, hidden: true, data: { role: "file" } });
   input.addEventListener("change", () => {
     input.remove();
     if (input.files.length) {
@@ -48,27 +49,11 @@ export function chooseFiles(accept, isMany, onPick) {
 }
 
 export function emojiMenu(anchor, onPick, { canClear = false } = {}) {
-  document.querySelector(".emoji-box")?.remove();
-  const list = make("div", { class: "emoji-list" });
-  const field = make("input", { type: "search", placeholder: "Найти: ракета, баг, идея", "aria-label": "Найти эмодзи" });
-  const show = () => list.replaceChildren(...findEmoji(field.value.trim())
-    .map(({ sign, words }) => make("button", { type: "button", text: sign, title: words[0],
-    onclick: () => {
-      opened.close();
-      onPick(sign);
-    } })));
-  field.addEventListener("input", show);
-  show();
-  const opened = openDialog("Эмодзи", make("div", { class: "dialog-body emoji-box" }, field, list, canClear ? button("Убрать", () => {
-    opened.close();
-    onPick("");
-  }, { class: "quiet" }) : null));
-  if (!isPhone()) {
-    field.focus();
-  }
+  pickSign(onPick, { canClear, onlyEmoji: true });
 }
 
-// options: { path, pickPage(), upload(file), uploadMany(files), tables() names of this page, createSubpage(title), relink() }
+// options: { path, pickPage(), uploadMany(files), fromWeb(url), putSite(row, look, url), tables() names of this page, createSubpage(title),
+// relink() }
 export function createAsks(editor, options) {
   function put(row, added) {
     editor.remember();
@@ -103,16 +88,11 @@ export function createAsks(editor, options) {
     editor.replaceRange(row, caret, caret, `${markdown} `);
   };
 
-  function askAddress(row, { title, name, note, extra = [] }) {
+  function askAddress(row, { title, name, note }) {
     const address = make("input", { type: "url", placeholder: "https://…", "aria-label": "Адрес", required: true });
     formDialog(title, [line("Адрес", address, note)], "Вставить", async () => {
       const url = address.value.trim();
-      if (name === "bookmark") {
-        const found = await call("link_preview", { url }).catch(() => ({ title: "", text: "" }));
-        putWidget(row, name, [url, found.title ? `title: ${found.title}` : "", found.text ? `text: ${found.text}` : ""]);
-      } else {
-        putWidget(row, name, [url, ...extra]);
-      }
+      await options.putSite(row, name, url);
     });
   }
 
@@ -121,32 +101,47 @@ export function createAsks(editor, options) {
       toast("Загружаю…");
       try {
         const saved = await options.uploadMany(files);
-        if (name === "image") {
+        if (!saved.length) {
+          return;
+        }
+        if (name === "image" || name === "photo") {
           put(row, saved.map(entry => newRow({ kind: "paragraph" }, entry.markdown)));
         } else if (name === "gallery") {
           putWidget(row, "gallery", saved.map(entry => entry.markdown));
         } else {
-          put(row, saved.map(entry => widgetRow(name, name === "file" ? entry.markdown : entry.target)));
+          put(row, saved.flatMap(entry => rowsOf(entry.block)));
         }
-        toast("Готово");
       } catch (error) {
         toast(error.message);
       }
     };
-    if (name === "image" || name === "gallery") {
-      chooseFiles(FILE_KINDS[name], name === "gallery", load);
+    if (name === "gallery" || name === "photo") {
+      chooseFiles("image/*", name === "gallery", load, name === "photo");
       return;
     }
+    const isImage = name === "image";
     const address = make("input", { "aria-label": "Адрес или путь",
-      placeholder: name === "video" ? "https://youtube.com/… или videos/имя.mp4" : "files/имя.pdf" });
-    const opened = formDialog({ video: "Видео", audio: "Звук", file: "Файл" }[name], [button("Выбрать файл до 1,5 МБ", () => {
+      placeholder: isImage ? "https://site.com/kartinka.png" : name === "video"
+      ? "https://youtube.com/… или videos/имя.mp4" : "files/имя.pdf" });
+    const opened = formDialog({ image: "Картинка", video: "Видео", audio: "Звук", file: "Файл" }[name],
+      [button("Выбрать с устройства", () => {
       opened.close();
-      chooseFiles(FILE_KINDS[name], false, load);
-    }, { class: "quiet", icon: "file" }), line("Или адрес", address, "Большие файлы лежат на диске студии: путь от папки этой страницы")],
-      "Вставить", () => {
+      chooseFiles(FILE_KINDS[name], true, load);
+    }, { class: "quiet", icon: isImage ? "image" : "file", data: { role: "from-device" } }), line("Или адрес", address,
+      isImage ? "Картинка скачается и ляжет рядом со страницей" : "Адрес в сети или путь от папки этой страницы")], "Вставить",
+      async () => {
       const value = address.value.trim();
       if (!value) {
         return false;
+      }
+      if (isImage && /^https?:/i.test(value)) {
+        const saved = await options.fromWeb(value);
+        put(row, [newRow({ kind: "paragraph" }, saved.markdown)]);
+        return true;
+      }
+      if (isImage) {
+        put(row, [newRow({ kind: "paragraph" }, `![](${/[\s()]/.test(value) ? `<${value}>` : value})`)]);
+        return true;
       }
       putWidget(row, name, [name === "file" ? `[${value.split("/").pop()}](${value})` : value]);
       return true;
@@ -226,61 +221,21 @@ export function createAsks(editor, options) {
   }
 
   function askSynced(row) {
-    const id = [...crypto.getRandomValues(new Uint8Array(4))].map(byte => byte.toString(16).padStart(2, "0")).join("");
+    const id = newSyncedId();
     put(row, [newRow({ kind: "open", name: "synced", level: 0 }, id), newRow({ kind: "paragraph" }), newRow({ kind: "close" })]);
     toast("Пишите в общий блок. «Скопировать» даст его копию для другой страницы");
   }
 
   async function askButton(row) {
-    const label = make("input", { "aria-label": "Название", value: "Новая кнопка" });
-    const kind = make("select", { "aria-label": "Что делает" }, [["insert", "Вставить текст под кнопкой"],
-      ["add", "Добавить строку в таблицу"],
-      ["open", "Открыть страницу"], ["ticket", "Завести запись в трекере"]].map(([value, text]) => make("option", { value, text })));
-    const text = make("textarea", { rows: 4, "aria-label": "Текст" });
-    const table = make("select", { "aria-label": "Таблица" });
-    const values = make("input", { "aria-label": "Значения", placeholder: "Статус=Новый, Дата=today" });
-    const ticket = make("input", { "aria-label": "Заголовок записи", placeholder: "Заголовок записи" });
-    const type = make("select", { "aria-label": "Вид записи" }, [["task", "Задача"], ["bug", "Баг"], ["change", "Правка"], ["idea", "Идея"]]
-      .map(([value, words]) => make("option", { value, text: words })));
-    let page = null;
-    const pageButton = button("Выбрать страницу", async () => {
-      page = await options.pickPage("Какую страницу открыть?");
-      pageButton.querySelector("span").textContent = page ? page.title : "Выбрать страницу";
-    }, { class: "quiet", icon: "page" });
-    const fields = { insert: [line("Текст", text, "Можно Markdown: - [ ] задача")], add: [line("Таблица", table), line("Значения", values)],
-      open: [pageButton],
-      ticket: [line("Вид", type), line("Заголовок", ticket)] };
-    const place = make("div", { class: "form-lines" });
-    const refresh = () => place.replaceChildren(...fields[kind.value]);
-    kind.addEventListener("change", refresh);
-    refresh();
-    const tables = await tablesOf(options.path);
-    table.replaceChildren(...tables.map(entry => make("option", { value: entry.name, text: entry.name || "Таблица" })));
-    formDialog("Кнопка", [line("Название", label), line("Что делает", kind), place], "Готово", () => {
-      const action = { insert: `do insert ${text.value.trim().replace(/\n/g, "\\n")}`, add: `do add ${table.value}: ${values.value.trim()}`,
-        open: page ? `do open [[${relativePath(options.path, page.path)}]]` : "",
-        ticket: `do ticket ${type.value}: ${ticket.value.trim()}` }[kind.value];
-      if (!action) {
-        toast("Выберите страницу");
-        return false;
-      }
-      putWidget(row, "button", [`label: ${label.value.trim() || "Кнопка"}`, action]);
-      return true;
-    });
+    const { buttonDialog } = await import("./pagebuttons.js");
+    const known = await tablesOf(options.path);
+    buttonDialog({ path: options.path, tables: () => known, tablesOf, pickPage: options.pickPage,
+      onSave: lines => putWidget(row, "button", lines) });
   }
 
-  function askDate(row, caret) {
-    const now = new Date();
-    const day = make("input", { type: "date", "aria-label": "День",
-      value: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}` });
-    const time = make("input", { type: "time", "aria-label": "Время" });
-    const remind = make("select", { "aria-label": "Напомнить" },
-      Object.entries(REMINDERS).map(([value, text]) => make("option", { value, text })));
-    formDialog("Дата", [line("День", day), line("Время", time), line("Напомнить", remind, "Напоминание придёт во входящие вики")],
-      "Вставить", () => {
-      const clock = time.value || (remind.value && "10:00");
-      putWords(row, caret, `@${day.value}${clock ? ` ${clock}` : ""}${remind.value ? ` ⏰${remind.value}` : ""}`);
-    });
+  async function askDate(row, caret) {
+    const { dateWindow } = await import("./datewindow.js");
+    dateWindow("", markdown => putWords(row, caret, markdown));
   }
 
   function askMath(row, caret) {
@@ -307,7 +262,12 @@ export function createAsks(editor, options) {
       });
     },
     linked: askLinked,
+    async baseset(row) {
+      const { newBaseDialog } = await import("./newbase.js");
+      newBaseDialog({ onDone: text => put(row, rowsOf(text)) });
+    },
     image: row => askFile(row, "image"),
+    photo: row => askFile(row, "photo"),
     gallery: row => askFile(row, "gallery"),
     video: row => askFile(row, "video"),
     audio: row => askFile(row, "audio"),
@@ -325,6 +285,10 @@ export function createAsks(editor, options) {
       editor.replaceRange(row, caret, caret, sign);
     }),
     inlinemath: askMath,
+    custom: row => options.askCustom(added => put(row, added)),
+    library: row => options.askLibrary(added => put(row, added)),
+    helper: row => options.askHelp(row),
+    meeting: row => options.meetingRows().then(added => put(row, added)),
   };
 
   // start..end: the typed "/слово", it goes away.
@@ -345,40 +309,9 @@ export function createAsks(editor, options) {
     }
   }
 
-  // A web address was pasted alone: the page offers what else it can be.
-  function offerLink(row, start, end, address) {
-    if (frameAddress(address)) {
-      toast("Адрес вставлен ссылкой", { label: "Показать здесь", run: () => {
-        editor.replaceRange(row, start, end, "");
-        putWidget(row, "embed", [address]);
-      } });
-    } else {
-      toast("Адрес вставлен ссылкой", { label: "Сделать закладкой", run: async () => {
-        const found = await call("link_preview", { url: address }).catch(() => ({ title: "", text: "" }));
-        editor.replaceRange(row, start, end, "");
-        putWidget(row, "bookmark", [address, found.title ? `title: ${found.title}` : "", found.text ? `text: ${found.text}` : ""]);
-      } });
-    }
-  }
-
-  editor.calloutMenu = (row, anchor) => openMenu(anchor, [
-    { label: "Выбрать значок…", icon: "smile", run: () => emojiMenu(anchor,
-      sign => editor.view.change(row, { icon: sign }, { isRedrawn: true }), { canClear: true }) },
-    ...Object.entries({ note: "Заметка", tip: "Совет", important: "Важно", warning: "Осторожно", caution: "Опасно" })
-    .map(([tone, label]) => ({ label,
-      isActive: row.tone === tone, run: () => editor.view.change(row, { tone, icon: "" }, { isRedrawn: true }) })),
-  ], { label: "Выноска" });
   editor.copySynced = row => copyText(`\`\`\`synced\n[[${options.path}#${row.value}]]\n\`\`\`\n`,
     "Общий блок скопирован. Вставьте его на другой странице");
-  editor.captionDialog = (row, token) => {
-    const words = make("input", { "aria-label": "Подпись", value: token.alt });
-    formDialog("Подпись картинки", [line("Подпись", words)], "Готово", () => {
-      const caption = words.value.trim().replace(/[[\]]/g, "");
-      editor.view.change(row, { value: row.value.replace(/^!\[[^\]]*\]/, () => `![${caption}]`),
-        attributes: { ...row.attributes, caption: !!caption } },
-        { isRedrawn: true });
-    });
-  };
-
-  return { pick, offerLink, put };
+  editor.syncedMenu = (row, anchor) => syncedMenu(anchor, { path: options.path, id: row.value.trim(), isSource: true, here: options.path,
+    canEdit: true, openPage: options.openPage, settle: options.settle, onLoose: options.onLoose });
+  return { pick, put, photo: askers.photo };
 }

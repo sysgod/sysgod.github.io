@@ -1,12 +1,15 @@
-// The page's side of a live room (server: Tools/ServiceKit/rooms.mjs). The same file lies in tracker, boards and wiki: rooms_gate.mjs compares.
+// The page's side of a live room (server: Tools/ServiceKit/rooms.mjs).
+// Shared file: change it in Tools/ServiceKit/page, then page_files.mjs copy.
 //   const room = openRoom({ api, token, room: "board:12", onMessage(message, fromId), onPeople(people), onState("open" | "closed") });
-//   room.send({ x, y });  room.close();
+//   room.send({ x, y });  room.me();  room.close();        me() = the number of this connection, "" before the room said it
 // Without the room the page works as before, by polling: every failure here ends in onState("closed") and another try later.
 const PROTOCOL = "studio-live";
 const PING_MS = 25000;
 const FIRST_RETRY_MS = 1000;
 const LONGEST_RETRY_MS = 30000;
 const NOT_THERE_MS = 300000;
+const RENEW_PART = 0.8;
+const RENEW_AGAIN_MS = 3000;
 
 export function openRoom({ api, token, room, onMessage = () => {}, onPeople = () => {}, onState = () => {} }) {
   let socket = null;
@@ -14,6 +17,7 @@ export function openRoom({ api, token, room, onMessage = () => {}, onPeople = ()
   let retryMs = FIRST_RETRY_MS;
   let retryTimer = 0;
   let pingTimer = 0;
+  let renewTimer = 0;
   let mine = "";
 
   const later = delay => {
@@ -54,14 +58,50 @@ export function openRoom({ api, token, room, onMessage = () => {}, onPeople = ()
     };
     opened.onmessage = event => receive(event.data);
     opened.onclose = () => {
-      clearInterval(pingTimer);
       if (socket === opened) {
+        clearInterval(pingTimer);
         socket = null;
         onPeople([]);
         onState("closed");
         growRetry();
       }
     };
+  }
+
+  // The visit is short: a fresh ticket makes it longer, the connection (and a call in it) goes on. No ticket = no right any more.
+  function renewLater(renewMs) {
+    clearTimeout(renewTimer);
+    renewTimer = setTimeout(renew, renewMs * RENEW_PART);
+  }
+
+  async function renew() {
+    const current = socket;
+    if (closed || !current) {
+      return;
+    }
+    try {
+      const ticket = await askTicket();
+      if (socket !== current) {
+        return;
+      }
+      if (ticket) {
+        current.send(JSON.stringify({ renew: ticket }));
+      } else {
+        leaveUntil(NOT_THERE_MS);
+      }
+    } catch {
+      renewTimer = setTimeout(renew, RENEW_AGAIN_MS);
+    }
+  }
+
+  function leaveUntil(delay) {
+    const last = socket;
+    socket = null;
+    clearInterval(pingTimer);
+    last.close();
+    onPeople([]);
+    onState("closed");
+    later(delay);
   }
 
   function growRetry() {
@@ -76,6 +116,9 @@ export function openRoom({ api, token, room, onMessage = () => {}, onPeople = ()
     const data = JSON.parse(text);
     if (data.you) {
       mine = data.you;
+      if (data.renewMs !== undefined) {
+        renewLater(data.renewMs);
+      }
     } else if (data.people) {
       onPeople(data.people.filter(person => person.connection !== mine));
     } else {
@@ -93,6 +136,7 @@ export function openRoom({ api, token, room, onMessage = () => {}, onPeople = ()
   later(0);
 
   return {
+    me: () => mine,
     send(message) {
       if (socket?.readyState === WebSocket.OPEN) {
         socket.send(JSON.stringify(message));
@@ -104,6 +148,7 @@ export function openRoom({ api, token, room, onMessage = () => {}, onPeople = ()
       closed = true;
       clearTimeout(retryTimer);
       clearInterval(pingTimer);
+      clearTimeout(renewTimer);
       removeEventListener("online", wake);
       const last = socket;
       socket = null;

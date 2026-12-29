@@ -1,42 +1,54 @@
 // A table of a document: its views, tools and rows (spec WK-02 «База данных»). It changes the Markdown of its block and hands it back
 // through onChange; without the right to edit the views, filters and sorting still work, but only on this screen.
-// The parts: tablecells (values), tablebody (table, list, board, gallery, feed), tabletime, tablechart, tablecolumns, tableviews, tablerow,
-// tablerules. All of them work with the grid made here.
+// The parts: tablecells (values), tablebody (table), tablecards, tablefeed, tabletime, charts, dashboard, tablemap, tablecolumns,
+// tableviews,
+// viewsettings, viewtabs, tablerow, tablerules. All of them work with the grid made here.
 import { formDialog, line } from "./asks.js";
-import { button, confirmDialog, icon, iconButton, make, openMenu, toast } from "./dom.js";
+import { button, confirmDialog, make, openMenu, toast } from "./dom.js";
+import { limitGrid, limitLine } from "./tablelimits.js";
 import { mergeTexts } from "./lines.js";
 import { resolveTarget } from "./markdown.js";
 import { problemText, state } from "./state.js";
-import { addRow, addRows, CHOICE_TYPES, deleteRows, moveRow, parseTable, readValue, setRow, setRows, setView, titleTarget, titleText,
-  VIEW_KINDS } from "./table.js";
-import { createReader, fillValues, parseActions, parseValues, readTemplates, rowTitle, studioNow, viewColumns, viewRows, writeWhere,
-  parseWhere } from "./tabledata.js";
-import { drawBoard, drawFeed, drawGallery, drawList, drawTable } from "./tablebody.js";
-import { drawCalendar, drawTimeline } from "./tabletime.js";
-import { drawChart, drawForm } from "./tablechart.js";
-import { columnDialog } from "./tablecolumns.js";
+import { addRow, addRows, CHOICE_TYPES, deleteRows, moveRow, orderViews, parseTable, readValue, setExtra, setRow, setRows, setView,
+  titleTarget,
+  titleText, writeView } from "./table.js";
+import { fillValues, readTemplates } from "./actions.js";
+import { createReader, defaultValues, groupRows, readRelation, rowTitle, studioNow, viewColumns, viewRows } from "./tabledata.js";
+import { drawTable } from "./tablebody.js";
+import { drawBoard, drawGallery, drawList } from "./tablecards.js";
+import { drawFeed } from "./tablefeed.js";
+import { drawCalendar } from "./tablecalendar.js";
+import { drawTimeline } from "./tabletime.js";
+import { drawChart } from "./tablechart.js";
+import { drawForm } from "./tableform.js";
+import { drawDashboard } from "./dashboard.js";
+import { drawMap } from "./tablemap.js";
+import { createRange } from "./tablerange.js";
+import { noteViews } from "./side.js";
+import { drawConditions, drawTabs } from "./viewtabs.js";
+import { groupNamesOf } from "./viewsettings.js";
+import { keepMemory, memoryOf } from "./viewmemory.js";
+import { columnBasket, columnDialog } from "./tablecolumns.js";
 import { drawBulkBar, openRowDialog, rowMenu } from "./tablerow.js";
-import { exportCsv, extrasDialog, importCsv, linksDialog } from "./tablerules.js";
-import { emptyView, filterDialog, newView, settingsMenu, SIGN_NAMES, sortDialog, viewDialog } from "./tableviews.js";
+import { layoutDialog } from "./tablelayout.js";
+import { copyValues, withChildren } from "./worklinks.js";
+import { pageAddress } from "./render.js";
+import { exportCsv, importCsv } from "./tablecsv.js";
+import { rulesDialog } from "./tablerules.js";
+import { defaultTemplate, templatesDialog, useTemplate } from "./tabletemplates.js";
+import { sprintLine, workDialog } from "./tablework.js";
+import { mayGoOn } from "./pagebuttons.js";
+import { emptyView, filterDialog, newView, settingsMenu, sortDialog } from "./tableviews.js";
 
 const ROWS_SHOWN = 200;
-const VIEW_ICONS = { table: "table", board: "columns", list: "list", gallery: "image", calendar: "calendar", timeline: "sort",
-  chart: "chart", feed: "comment",
-  form: "form" };
 const BODIES = { table: drawTable, board: drawBoard, list: drawList, gallery: drawGallery, calendar: drawCalendar, timeline: drawTimeline,
-  chart: drawChart,
-  feed: drawFeed, form: drawForm };
-// What the reader chose stays when the block is drawn anew: the view, the month, closed groups, the search.
-const memories = new Map();
+  chart: drawChart, feed: drawFeed, form: drawForm, dashboard: drawDashboard, map: drawMap };
+// Conditions stay with the reader until they are given to everybody ("Сохранить для всех").
+const OWN_WORDS = ["filters", "where", "sorts"];
+// Views that show nothing of a list: no "Добавить строку" under them, no words about an empty table.
+const WITHOUT_ROWS = ["board", "chart", "form", "dashboard"];
 // The newest drawing of every table: a window opened before a change of somebody else goes on with the fresh rows.
 const newest = new Map();
-
-const memoryOf = key => {
-  if (!memories.has(key)) {
-    memories.set(key, { view: "", search: "", isSearching: false, closed: new Set(), closedTrees: new Set(), places: new Map() });
-  }
-  return memories.get(key);
-};
 
 // The block of a linked table: ```linked [[X.md#Имя]] and the views of this page; the rows live on the other page.
 function readLinked(raw) {
@@ -57,16 +69,18 @@ const mainWords = raw => raw.replace(/\r\n/g, "\n");
 export function createTable(block, options) {
   const linked = options.isLinked ? readLinked(block.raw) : null;
   let own = mainWords(block.raw);          // the text of this block
-  let source = linked ? null : own;        // the text of the table with the rows
+  let source = linked ? options.given || null : own;        // the text of the table with the rows
   const box = make("section", { class: "table-box" });
   const placeKey = `${options.path}#${options.key}`;
   const memory = memoryOf(placeKey);
   const loaded = new Map();
   const waiting = new Set();
+  const remember = () => keepMemory(placeKey);
   let error = "";
   let loading = null;
 
-  const grid = { box, options, canEdit: options.canEdit, selected: new Set(), shown: ROWS_SHOWN, table: null, view: null, rows: [],
+  const grid = { box, options, canEdit: options.canEdit, selected: new Set(), shown: ROWS_SHOWN, extra: 0, remember, table: null,
+    view: null, rows: [],
     read: null,
     place: { now: 0, me: state.me?.name || "" } };
   if (linked) {
@@ -155,19 +169,86 @@ export function createTable(block, options) {
         return false;
       }
     },
-    changeView: change => grid.changeViews(raw => setView(raw, grid.view.name, { ...grid.view, ...change })),
-    replaceView(name, view) {
-      memory.view = view ? view.name : "";
-      return grid.changeViews(raw => setView(raw, name, view));
-    },
-    copyView() {
-      const names = grid.table.views.map(view => view.name);
-      let name = `${grid.view.name} 2`;
-      for (let number = 3; names.includes(name); number++) {
-        name = `${grid.view.name} ${number}`;
+    // Filters and the order of rows change for this reader only; everything else changes the view for all.
+    changeView(change) {
+      const isOwn = Object.keys(change).every(word => OWN_WORDS.includes(word));
+      if (isOwn) {
+        const mine = Object.fromEntries(OWN_WORDS.map(word => [word, change[word] ?? grid.view[word]]));
+        const isSame = OWN_WORDS.every(word => JSON.stringify(mine[word] || "") === JSON.stringify(grid.shared[word] || ""));
+        if (isSame) {
+          delete memory.mine[grid.view.name];
+        } else {
+          memory.mine[grid.view.name] = mine;
+        }
+        remember();
+        grid.draw();
+        return true;
       }
-      grid.replaceView(name, { ...grid.view, name });
+      if (grid.isLocked) {
+        toast("Виды и колонки этой таблицы закреплены. Снять: настройки таблицы, «Вся таблица»");
+        return false;
+      }
+      return grid.changeViews(raw => setView(raw, grid.view.name, { ...grid.shared, ...change }));
     },
+    hasMine: () => !!memory.mine[grid.view.name],
+    shareMine() {
+      const mine = memory.mine[grid.view.name];
+      delete memory.mine[grid.view.name];
+      remember();
+      return grid.changeViews(raw => setView(raw, grid.view.name, { ...grid.shared, ...mine }));
+    },
+    dropMine() {
+      delete memory.mine[grid.view.name];
+      remember();
+      grid.draw();
+    },
+    // questions: lines "question Вид / Колонка: ..." of a form, null leaves them as they are. isQuiet: the reader stays on the open view.
+    replaceView(name, view, questions = null, { isQuiet = false } = {}) {
+      if (!isQuiet && (view || memory.view === name)) {
+        memory.view = view ? view.name : "";
+      }
+      return grid.changeViews(raw => {
+        const next = setView(raw, name, view);
+        return !questions ? next : Object.entries(questions).reduce((text, [column, words]) => setExtra(text, "question",
+          `${view.name} / ${column}`,
+          words ? { kind: "question", name: `${view.name} / ${column}`, text: words } : null), next);
+      });
+    },
+    removeView(name) {
+      const { views } = grid.table;
+      const old = views.find(view => view.name === name);
+      if (old && grid.replaceView(name, null)) {
+        toast(`Вид «${name}» удалён`, { label: "Вернуть", run: () => {
+          grid.replaceView(name, old);
+          grid.orderViews(views.map(view => view.name));
+        } });
+      }
+    },
+    // "Доска" when no view has this name, else "Доска 2", "Доска 3".
+    freeViewName(wanted) {
+      const names = grid.table.views.map(entry => entry.name.toLowerCase());
+      const clean = wanted.replace(/[;:|\r\n]/g, " ").trim() || "Вид";
+      let name = clean;
+      for (let number = 2; names.includes(name.toLowerCase()); number++) {
+        name = `${clean} ${number}`;
+      }
+      return name;
+    },
+    orderViews: names => grid.changeViews(raw => orderViews(raw, names)),
+    copyView(view = grid.shared) {
+      const names = grid.table.views.map(entry => entry.name);
+      const name = grid.freeViewName(view.name);
+      // The link of a form belongs to one form: its copy starts without one, with the same questions.
+      const lines = grid.table.extras.filter(extra => extra.kind === "question" && extra.name.startsWith(`${view.name} / `));
+      const questions = view.kind === "form" ? Object.fromEntries(lines.map(extra => [extra.name.slice(view.name.length + 3), extra.text]))
+        : null;
+      if (grid.replaceView(name, { ...view, name, link: "" }, questions)) {
+        grid.orderViews(names.flatMap(entry => (entry === view.name ? [entry, name] : [entry])));
+      }
+    },
+    addressOfView: view => `${location.href.split("#")[0]}${pageAddress(options.path, `view:${grid.table.name}/${view.name}`)}`,
+    groupNames: () => (grid.view.group ? groupNamesOf(groupRows(grid.table, grid.table.rows, grid.view.group, grid.read, grid.view.by))
+      : []),
     addView(kind) {
       const view = newView(grid, kind);
       if (view) {
@@ -236,8 +317,58 @@ export function createTable(block, options) {
       }
       return values;
     },
-    addQuietly: values => grid.attempt(raw => addRow(raw, { ...grid.valuesOfView(), ...values })),
+    addQuietly: values => grid.attempt(raw => addRow(raw, { ...defaultValues(grid.table, grid.place), ...grid.valuesOfView(), ...values })),
+    // A row of the related table opens in the window of its own table: on this page or on another one.
+    openRelated(column, name) {
+      const goal = readRelation(column.detail);
+      const target = grid.read.targetOf(column).table;
+      const wanted = entry => rowTitle(entry).toLowerCase() === name.toLowerCase();
+      if (target === grid.table) {
+        grid.openRow(grid.table.rows.find(wanted));
+        return;
+      }
+      const path = goal.path ? resolveTarget(goal.path, grid.options.path)?.path : grid.options.path;
+      let isOpened = false;
+      createTable({ kind: "linked", raw: `\`\`\`linked [[${path}#${target.name}]]\nview Таблица: table\n\`\`\`\n` }, { ...options,
+        isLinked: true, onChange: () => {},
+        key: `related ${path}#${target.name}`, onDraw(other) {
+          const row = other.table.rows.find(wanted);
+          if (row && !isOpened) {
+            isOpened = true;
+            other.openRow(row);
+          }
+        } });
+    },
+    // New rows of the related table, made while choosing. False when they were refused; the reason is shown.
+    async addRelated(column, names) {
+      const goal = readRelation(column.detail);
+      const target = grid.read.targetOf(column).table;
+      const add = raw => names.reduce((text, name) => addRow(text, { ...defaultValues(target, grid.place),
+        [target.columns[0].name]: name }), raw);
+      if (target === grid.table) {
+        return grid.attempt(add);
+      }
+      try {
+        const path = goal.path ? resolveTarget(goal.path, grid.options.path)?.path : grid.options.path;
+        await options.changeOther(path, target.name, add);
+        if (loaded.has(path.toLowerCase())) {
+          loaded.delete(path.toLowerCase());
+          waiting.add(path);
+          await loadWaiting();
+        }
+        return true;
+      } catch (problem) {
+        toast(problemText(problem));
+        return false;
+      }
+    },
+    isLinkedTable: !!linked,
     newRow(values = {}) {
+      const template = defaultTemplate(grid);
+      if (template) {
+        useTemplate(grid, template, values);
+        return;
+      }
       if (grid.addQuietly(values)) {
         const { rows } = grid.fresh();
         grid.openRow(rows[rows.length - 1]);
@@ -249,27 +380,33 @@ export function createTable(block, options) {
     },
     insertRow(row, isBelow) {
       grid.attempt(raw => {
-        const added = addRow(raw, grid.valuesOfView());
+        const added = addRow(raw, { ...defaultValues(grid.table, grid.place), ...grid.valuesOfView() });
         const { rows } = parseTable(added);
         const goal = row.row + (isBelow ? 1 : 0);
         return goal >= rows.length ? added : moveRow(added, rows.length, goal);
       });
     },
     copyRows(rows) {
-      grid.attempt(raw => addRows(raw, rows.map(row => Object.fromEntries(grid.table.columns.filter(column =>
-        !["formula", "rollup", "button", "created", "edited", "creator", "editor", "id"].includes(column.type))
-        .map(column => [column.name, column === grid.table.columns[0] ? `${rowTitle(row)} (копия)`
-          : row.cells[grid.table.columns.indexOf(column)]])))));
+      grid.attempt(raw => addRows(raw, copyValues(grid.table, rows)));
       grid.selected.clear();
       grid.draw();
     },
-    async removeRows(rows) {
-      if (await confirmDialog(rows.length > 1 ? `Удалить строк: ${rows.length}?` : "Удалить строку?",
-        "Прошлая версия страницы останется в истории.", "Удалить", { danger: true })) {
-        grid.attempt(raw => deleteRows(raw, rows));
+    async removeRows(numbers) {
+      const { rows } = grid.fresh();
+      const chosen = rows.filter(row => numbers.includes(row.row));
+      const all = withChildren(grid.fresh(), chosen);
+      const more = all.length - chosen.length;
+      const isAgreed = await confirmDialog(chosen.length > 1 ? `Удалить строк: ${chosen.length}?` : "Удалить строку?",
+        `${more ? `Вместе с подзадачами: ${more}. ` : ""}${
+          chosen.some(row => titleTarget(row.cells[0])) ? "Страница строки останется в дереве. " : ""
+        }Прошлая версия таблицы останется в истории.`,
+        "Удалить", { danger: true });
+      if (isAgreed) {
+        grid.attempt(raw => deleteRows(raw, all.map(row => row.row)));
         grid.selected.clear();
         grid.draw();
       }
+      return isAgreed;
     },
     placeRow(row, before) {
       if (grid.view.sorts.length) {
@@ -285,7 +422,42 @@ export function createTable(block, options) {
         return before && before !== row.row && !grid.view.sorts.length ? moveRow(text, row.row, before) : text;
       });
     },
-    openRow: row => openRowDialog(grid, row),
+    // The place of a row in an address: its number when it has one, else its name.
+    addressOf(row) {
+      const id = grid.table.columns.findIndex(column => column.type === "id");
+      const base = location.href.split("#")[0];
+      return id >= 0 && row.cells[id] ? `${base}#/row/${encodeURIComponent(row.cells[id])}`
+        : `${base}${pageAddress(grid.options.path, `row:${grid.table.name}/${rowTitle(row)}`)}`;
+    },
+    openRow(row) {
+      if (grid.view?.open === "full" && titleTarget(row.cells[0])) {
+        grid.openRowPage(row).catch(problem => toast(problemText(problem)));
+      } else {
+        openRowDialog(grid, row);
+      }
+    },
+    layoutDialog: () => layoutDialog(grid),
+    chooseView(name) {
+      memory.view = name;
+      memory.left = undefined;
+      grid.extra = 0;
+      grid.selected.clear();
+      grid.draw();
+    },
+    // A view of another table inside the page of a row.
+    drawOther(part) {
+      const path = part.path ? resolveTarget(part.path, grid.options.path)?.path || part.path : grid.options.path;
+      const place = make("div", {}, make("p", { class: "soft", text: "Открываю таблицу…" }));
+      options.tablesOf(path).then(tables => {
+        const found = tables.find(entry => entry.name.toLowerCase() === part.table.toLowerCase()) || tables[0];
+        const view = found?.views.find(entry => entry.name.toLowerCase() === part.view.toLowerCase());
+        const words = view ? found.lines[view.at].trim() : "view Таблица: table";
+        place.replaceChildren(createTable({ kind: "linked",
+          raw: `\`\`\`linked [[${path}#${found?.name || part.table}]]\n${words}\n\`\`\`\n` },
+          { ...options, isLinked: true, onChange: () => {}, onDraw: null, key: `part ${path}#${part.table} ${part.view}` }));
+      }).catch(problem => place.replaceChildren(make("p", { class: "problem", text: problemText(problem) })));
+      return place;
+    },
     async openRowPage(row) {
       const target = titleTarget(row.cells[0]);
       if (target) {
@@ -303,17 +475,32 @@ export function createTable(block, options) {
     },
     async pressButton(row, column) {
       try {
-        const place = { ...grid.place, now: studioNow(Date.now()) };
-        const fill = text => fillValues(text, grid.table, row, grid.read, place);
-        for (const action of parseActions(column.detail)) {
-          if (action.kind === "set") {
-            grid.saveCells(row, Object.fromEntries(Object.entries(parseValues(action.text)).map(([name, value]) => [name, fill(value)])));
-          } else {
-            await options.runAction({ kind: action.kind, target: fill(action.target), text: fill(action.text) });
+        if (!column.detail.trim()) {
+          throw new Error("У кнопки нет действий. Задайте их в настройке колонки");
+        }
+        if (await mayGoOn(column.detail)) {
+          const now = grid.findRow(row);
+          const answer = await options.change("row_press", { path: grid.options.path, name: grid.table.name, row: now?.row || row.row,
+            column: column.name });
+          await options.showSteps(answer);
+          if (linked) {
+            await loadLinked();
           }
         }
       } catch (problem) {
         toast(problemText(problem));
+      }
+    },
+    // A line of the description goes through the service: it checks the words and says what is wrong. old: [kind, name] of the line it
+    // replaces.
+    async checkedLine(line, old) {
+      const place = { path: grid.options.path, name: grid.table.name };
+      await options.change("table_define", { ...place, line });
+      if (old) {
+        await options.change("table_undefine", { ...place, kind: old[0], of: old[1] });
+      }
+      if (linked) {
+        await loadLinked();
       }
     },
 
@@ -328,14 +515,16 @@ export function createTable(block, options) {
       if (column.type === "relation") {
         return (grid.read.targetOf(column).table?.rows || []).map(rowTitle).filter(Boolean);
       }
-      return [...new Set([...state.people.map(person => person.name), ...grid.usedValues(column)])];
+      return [...new Set([...state.people.map(person => person.name), ...(column.type === "person" ? state.groups.map(group => group.name)
+        : []), ...grid.usedValues(column)])];
     },
     resolve: path => resolveTarget(path, grid.options.path)?.path || path,
     ownTables: () => (linked ? [grid.table] : options.ownTables?.() || [grid.table]),
     tablesOf: path => options.tablesOf(resolveTarget(path, grid.options.path)?.path || path),
     readPage: path => options.readPage(path),
     changeOther: (path, name, change) => options.changeOther(path, name, change),
-    related: goal => related(goal),
+    related: (goal, from) => related(goal, from),
+    mailOf: name => state.people.find(person => person.name === name)?.email || "",
     // Tables of other pages come when something asks for them: a cell without a value has not asked yet.
     whenLoaded() {
       grid.table.columns.filter(column => column.type === "relation").forEach(column => grid.read.targetOf(column));
@@ -359,6 +548,7 @@ export function createTable(block, options) {
       if (!memory.closed.delete(name)) {
         memory.closed.add(name);
       }
+      remember();
       grid.draw();
     },
     isTreeClosed: row => memory.closedTrees.has(rowTitle(row)),
@@ -366,15 +556,17 @@ export function createTable(block, options) {
       if (!memory.closedTrees.delete(rowTitle(row))) {
         memory.closedTrees.add(rowTitle(row));
       }
+      remember();
       grid.draw();
     },
-    columnDialog: column => columnDialog(grid, column),
+    columnDialog: (column, before) => columnDialog(grid, column, before),
+    columnBasket: () => columnBasket(grid),
     filterDialog: name => filterDialog(grid, name),
-    extrasDialog: kind => extrasDialog(grid, kind),
-    linksDialog: () => linksDialog(grid),
+    extrasDialog: kind => (kind === "rule" ? rulesDialog(grid) : templatesDialog(grid)),
+    linksDialog: () => workDialog(grid),
     rowMenu: (anchor, row) => rowMenu(grid, anchor, row),
     importCsv: () => importCsv(grid),
-    exportCsv: () => exportCsv(grid),
+    exportCsv: isWhole => exportCsv(grid, isWhole),
     renameTable() {
       const name = make("input", { value: grid.table.name, "aria-label": "Название", required: true });
       formDialog("Название таблицы", [line("Название", name)], "Сохранить", () => grid.attempt(raw =>
@@ -383,8 +575,8 @@ export function createTable(block, options) {
   });
 
   // ---------------- tables of other pages for relations ----------------
-  function related(goal) {
-    const path = goal.path ? resolveTarget(goal.path, grid.options.path)?.path : grid.options.path;
+  function related(goal, from = grid.options.path) {
+    const path = goal.path ? resolveTarget(goal.path, from)?.path || goal.path : from;
     const key = String(path).toLowerCase();
     const isHere = !linked && key === options.path.toLowerCase();
     const tables = isHere ? options.ownTables?.() : loaded.get(key);
@@ -397,6 +589,10 @@ export function createTable(block, options) {
       waiting.add(path);
       return null;
     }
+    if (tables.problem) {
+      return tables;
+    }
+    tables.forEach(table => Object.assign(table, { path }));
     return (goal.name ? tables.find(table => table.name.toLowerCase() === goal.name.toLowerCase()) : tables[0]) || null;
   }
 
@@ -407,7 +603,8 @@ export function createTable(block, options) {
       return;
     }
     await Promise.all(paths.map(async path => {
-      loaded.set(path.toLowerCase(), await options.tablesOf(path).catch(() => []));
+      loaded.set(path.toLowerCase(), await options.tablesOf(path).catch(problem =>
+        ({ problem: `Не открылась страница «${path.split("/").pop()}»: ${problemText(problem)}` })));
     }));
     grid.draw();
   }
@@ -428,59 +625,34 @@ export function createTable(block, options) {
   }
 
   // ---------------- drawing ----------------
-  function drawTabs() {
+  const toggleSearch = () => {
+    memory.isSearching = !memory.isSearching;
+    memory.search = "";
+    grid.draw();
+    box.querySelector(".table-search")?.focus();
+  };
+
+  // A view that takes its rows from another table: "from [[Планы.md#Встречи]]". The tabs stay, the inside is that table.
+  function drawFrom(view) {
+    const words = writeView({ ...view, from: "" });
+    return createTable({ kind: "linked", raw: `\`\`\`linked ${view.from}\n${words}\n\`\`\`\n` }, { ...options, path: grid.options.path,
+      isLinked: true,
+      isInside: true, key: `${options.key} from ${view.name}`, onDraw: null, onChange(next) {
+        const [changed] = parseTable(next).views;
+        grid.changeViews(raw => setView(raw, view.name, { ...changed, from: view.from }));
+      } });
+  }
+
+  function drawHead(views) {
     const { table, view } = grid;
-    const views = table.views.length ? table.views : [emptyView("table")];
-    const tabs = make("div", { class: "view-tabs", role: "tablist" }, views.map(entry => {
-      const isChosen = entry.name === view.name;
-      return make("button", { type: "button", role: "tab", "aria-selected": String(isChosen), class: isChosen ? "is-active" : "",
-        onclick: () => {
-        if (isChosen && options.canEdit) {
-          viewDialog(grid);
-          return;
-        }
-        memory.view = entry.name;
-        memory.day = undefined;
-        memory.left = undefined;
-        grid.selected.clear();
-        grid.draw();
-      } }, icon(VIEW_ICONS[entry.kind]), make("span", { text: entry.name }));
-    }));
-    if (options.canEdit) {
-      tabs.append(iconButton("plus", "Добавить вид", event => openMenu(event.currentTarget,
-        Object.entries(VIEW_KINDS).map(([kind, label]) => ({ label, icon: VIEW_ICONS[kind], run: () => grid.addView(kind) })),
-        { label: "Новый вид" })));
+    if (options.isInside) {
+      return make("header", { class: "table-head is-inside" }, drawConditions(grid, { sortDialog, settingsMenu, toggleSearch }));
     }
-    return tabs;
-  }
-
-  function whereWords(text) {
-    try {
-      return writeWhere(parseWhere(text)).replace(/"/g, "").replace(/ and /g, " и ").replace(/ or /g, " или ");
-    } catch (problem) {
-      return `Условие не читается: ${problem.message}`;
-    }
-  }
-
-  function drawConditions() {
-    const { view } = grid;
-    const drop = (word, entry) => () => grid.changeView({ [word]: view[word].filter(other => other !== entry) });
-    return make("div", { class: "conditions" },
-      view.sorts.map(sort => button(`${sort.column}: ${sort.descending ? "по убыванию" : "по возрастанию"}`, drop("sorts", sort),
-        { class: "condition", icon: "close", title: "Убрать порядок" })),
-      view.filters.map(filter => button(`${filter.column} ${SIGN_NAMES[filter.sign]} ${filter.value || "пусто"}`, drop("filters", filter),
-        { class: "condition", icon: "close", title: "Убрать фильтр" })),
-      view.where ? button(whereWords(view.where), () => grid.changeView({ where: "" }),
-        { class: "condition", icon: "close", title: "Убрать фильтр" }) : null,
-      button("Фильтр", () => filterDialog(grid), { class: "quiet small", icon: "filter" }),
-      iconButton("sort", "Порядок строк", () => sortDialog(grid), { class: "small" }),
-      iconButton("search", "Найти в таблице", () => {
-        memory.isSearching = !memory.isSearching;
-        memory.search = "";
-        grid.draw();
-        box.querySelector(".table-search")?.focus();
-      }, { class: "small" }),
-      iconButton("settings", "Настройки таблицы", event => settingsMenu(grid, event.currentTarget), { class: "small" }));
+    return make("header", { class: "table-head" }, table.name ? make("strong", { class: "table-name", text: table.name }) : null,
+      drawTabs(grid, views), view.from
+        ? make("div", { class: "conditions" }, grid.canEdit ? make("button", { type: "button", class: "quiet small", text: "Таблица",
+          onclick: event => settingsMenu(grid, event.currentTarget) }) : null)
+        : drawConditions(grid, { sortDialog, settingsMenu, toggleSearch }));
   }
 
   function drawSearch() {
@@ -506,28 +678,7 @@ export function createTable(block, options) {
     }
     return make("div", { class: "add-line" }, add, button("По шаблону",
       event => openMenu(event.currentTarget, templates.map(template => ({ label: template.name, icon: "page",
-      run: () => useTemplate(template) })), { label: "Шаблоны строк" }), { class: "quiet small" }));
-  }
-
-  async function useTemplate(template) {
-    const values = Object.fromEntries(Object.entries(template.values).map(([name, value]) =>
-      [name, fillValues(value, grid.table, { cells: grid.table.columns.map(() => "") }, grid.read, grid.place)]));
-    const title = values[grid.table.columns[0].name] || template.name;
-    if (!grid.addQuietly({ [grid.table.columns[0].name]: title, ...values })) {
-      return;
-    }
-    const { rows } = grid.fresh();
-    if (!template.page) {
-      grid.openRow(rows[rows.length - 1]);
-      return;
-    }
-    try {
-      const answer = await options.change("row_page", { path: grid.options.path, name: grid.table.name, row: rows.length,
-        template: template.name });
-      options.openPage(answer.path);
-    } catch (problem) {
-      toast(problemText(problem));
-    }
+      run: () => useTemplate(grid, template) })), { label: "Шаблоны строк" }), { class: "quiet small" }));
   }
 
   const matches = row => {
@@ -541,6 +692,7 @@ export function createTable(block, options) {
       return;
     }
     const table = compose();
+    table.path = grid.options.path;
     grid.table = table;
     if (table.headerAt < 0) {
       box.replaceChildren(make("pre", { text: own }));
@@ -548,38 +700,48 @@ export function createTable(block, options) {
     }
     const views = table.views.length ? table.views : [emptyView("table")];
     grid.memory = memory;
-    grid.view = views.find(entry => entry.name === memory.view) || views[0];
-    grid.place = { now: studioNow(Date.now()), me: state.me?.name || "" };
-    grid.read = createReader(table, { related, now: grid.place.now });
+    grid.shared = views.find(entry => entry.name === memory.view) || views[0];
+    grid.view = { ...grid.shared, ...memory.mine[grid.shared.name] };
+    grid.isLocked = table.extras.some(extra => extra.kind === "lock");
+    grid.canShape = grid.canEdit && !grid.isLocked;
+    limitGrid(grid);
+    grid.shown = Number(grid.view.load || ROWS_SHOWN) + grid.extra;
+    grid.place = { now: studioNow(Date.now()), me: state.me?.name || "",
+      groups: state.groups.filter(group => group.isMine).map(group => group.name) };
+    grid.read = createReader(table, { related, now: grid.place.now, mailOf: grid.mailOf });
     grid.rows = viewRows(table, table.isPlain ? null : grid.view, grid.read, grid.place).filter(matches);
     const { kind } = grid.view;
+    if (!options.isWidget && !options.isInside && !grid.isLinkedTable && !table.isPlain) {
+      noteViews(options.path, table.name, table.views);
+    }
     const scroller = box.querySelector(".table-scroll, .board");
     const scrollLeft = scroller?.scrollLeft || 0;
-    const tabsLeft = box.querySelector(".view-tabs")?.scrollLeft || 0;
-    const isLong = grid.rows.length > grid.shown && ["table", "list", "board", "gallery"].includes(kind);
-    const hasAdd = grid.canEdit && !["board", "chart", "form"].includes(kind);
+    const isOutside = !!grid.view.from && !table.isPlain;
+    const groups = grid.view.group && ["table", "list", "board", "timeline"].includes(kind)
+      ? groupRows(table, grid.rows, grid.view.group, grid.read, grid.view.by) : [{ rows: grid.rows }];
+    const longest = Math.max(0, ...groups.map(group => group.rows.length));
+    const isLong = !isOutside && longest > grid.shown && ["table", "list", "board", "gallery", "feed", "timeline"].includes(kind);
+    const hasAdd = grid.canEdit && !isOutside && !WITHOUT_ROWS.includes(kind);
     box.replaceChildren(...[
-      table.isPlain ? null : make("header", { class: "table-head" },
-        table.name ? make("strong", { class: "table-name", text: table.name }) : null, drawTabs(), drawConditions()),
+      table.isPlain || options.isBare ? null : drawHead(views),
+      limitLine(grid),
       memory.isSearching && !table.isPlain ? drawSearch() : null,
+      table.isPlain ? null : sprintLine(grid),
       grid.selected.size ? drawBulkBar(grid) : null,
-      (table.isPlain ? drawTable : BODIES[kind])(grid),
-      !grid.rows.length && !table.isPlain && !["form", "chart"].includes(kind) ? make("p", { class: "empty",
+      isOutside ? drawFrom(grid.view) : (table.isPlain ? drawTable : BODIES[kind])(grid),
+      !grid.rows.length && !table.isPlain && !isOutside && !WITHOUT_ROWS.includes(kind) ? make("p", { class: "empty",
         text: table.rows.length ? "Под фильтр ничего не подходит" : "Строк пока нет" }) : null,
-      isLong ? button(`Показать ещё (${grid.rows.length - grid.shown})`, () => {
-        grid.shown += ROWS_SHOWN;
+      isLong ? button(`Показать ещё (${longest - grid.shown})`, () => {
+        grid.extra += Number(grid.view.load || ROWS_SHOWN);
         grid.draw();
-      }, { class: "quiet small" }) : null,
+      }, { class: "quiet small show-more" }) : null,
       hasAdd ? addButton() : null,
     ].filter(Boolean));
     const next = box.querySelector(".table-scroll, .board");
     if (next) {
       next.scrollLeft = scrollLeft;
     }
-    const tabs = box.querySelector(".view-tabs");
-    if (tabs) {
-      tabs.scrollLeft = tabsLeft;
-    }
+    grid.range?.drawAgain();
     if (waiting.size) {
       loading = loadWaiting();
     }
@@ -593,10 +755,11 @@ export function createTable(block, options) {
   };
 
   newest.set(placeKey, grid);
-  if (linked) {
+  if (linked && !options.given) {
     grid.canEdit = false;
     loadLinked();
   }
+  grid.range = grid.canEdit || linked ? createRange(grid) : null;
   grid.draw();
   box.grid = grid;
   return box;

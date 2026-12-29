@@ -18,7 +18,8 @@ const LETTER = /[\p{L}\p{N}_]/u;
 // Lines of a paragraph run together, two spaces or a backslash at the end keep the break. [{ text }, { lineBreak: its Markdown }]
 export function linePieces(value) {
   const pieces = [];
-  const lines = splitLines(value);
+  // A break at the very end has an empty line after it: without that line the break reads as a lonely "\\" and the next word loses it.
+  const lines = [...splitLines(value), ...(/(?: {2}|\\)\r?\n$/.test(value) ? [""] : [])];
   let joined = "";
   let isAfterGap = false;
   const flush = () => {
@@ -63,7 +64,7 @@ function tokenRuns(tokens, marks) {
       case "strike":
       case "underline": return tokenRuns(token.children, { ...marks, [token.kind]: true });
       case "colour": return tokenRuns(token.children, { ...marks, [token.color.endsWith("_bg") ? "background" : "colour"]: token.color });
-      case "link": return token.raw === token.target ? [{ text: token.target, marks }]
+      case "link": return token.isMention ? [{ whole: token.raw, marks }] : token.raw === token.target ? [{ text: token.target, marks }]
         : tokenRuns(token.children, { ...marks, link: token.target });
       case "break": return [{ lineBreak: token.raw, marks }];
       default: return [{ whole: token.raw, marks }];
@@ -239,12 +240,16 @@ export function restoreSource(original, before, after) {
     return after;
   }
   const most = Math.min(old.length, next.length);
+  // A second space typed between two words is a change too, though the words are the same.
+  const gapBefore = (text, words, index) => (index > 0 && index < words.length ? text.slice(words[index - 1].end, words[index].start) : "");
+  const isSameGap = (oldIndex, nextIndex) => gapBefore(before, old, oldIndex) === gapBefore(after, next, nextIndex);
   let head = 0;
-  while (head < most && old[head].word === next[head].word) {
+  while (head < most && old[head].word === next[head].word && isSameGap(head, head)) {
     head++;
   }
   let tail = 0;
-  while (tail < most - head && old[old.length - 1 - tail].word === next[next.length - 1 - tail].word) {
+  while (tail < most - head && old[old.length - 1 - tail].word === next[next.length - 1 - tail].word
+    && (!tail || isSameGap(old.length - tail, next.length - tail))) {
     tail++;
   }
   const start = head ? original.slice(0, source[head - 1].end) : "";

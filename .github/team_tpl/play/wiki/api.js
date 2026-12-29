@@ -18,7 +18,21 @@ export class ApiError extends Error {
   }
 }
 
-export const readToken = () => localStorage.getItem(TOKEN_KEY) || "";
+// Several studios, each with a base of its own (spec WK-06): "" is the working one, another one has its own key and its own address.
+const PLACE_KEY = "wiki_place";
+export const readPlace = () => localStorage.getItem(PLACE_KEY) || "";
+export const usePlace = place => (place ? localStorage.setItem(PLACE_KEY, place) : localStorage.removeItem(PLACE_KEY));
+const keyOf = place => (place ? `${TOKEN_KEY}:${place}` : TOKEN_KEY);
+export const readToken = (place = readPlace()) => localStorage.getItem(keyOf(place)) || "";
+export const useToken = (token, place = readPlace()) => (token ? localStorage.setItem(keyOf(place), token) : localStorage.removeItem(keyOf(place)));
+export const placeAddress = (place = readPlace()) => (place ? `/s/${place}` : "");
+// Whoever has come by a link without a login: "link:<number>:<name>" instead of a key (weblinks.mjs).
+let visitor = "";
+export const useVisitor = value => {
+  visitor = value;
+};
+export const isVisitor = () => !!visitor;
+const loginKey = () => visitor || readToken();
 
 // ?api= works only on this PC: on the public site it would let a foreign link collect the login key.
 export async function loadAddress() {
@@ -36,20 +50,40 @@ export async function loadAddress() {
   return address;
 }
 
-async function send(path, options) {
+async function send(path, options, place = readPlace()) {
   try {
-    return await fetch(`${address}${path}`, { ...options, signal: AbortSignal.timeout(TIMEOUT_MS) });
+    return await fetch(`${address}${placeAddress(place)}${path}`, { ...options, signal: AbortSignal.timeout(TIMEOUT_MS) });
   } catch {
     throw new ApiError("Нет связи с вики", 0);
   }
 }
 
+// Work without a network: offline_shelf.js puts its functions here.
+export const shelfWays = { keep: () => {}, read: async () => null, lost: () => {}, before: async () => {}, instead: async () => null };
 export async function call(operation, given = {}, requestKey = "") {
-  const headers = { "Content-Type": "application/json", Authorization: `Bearer ${readToken()}` };
+  const key = requestKey || (operation === "create" ? newRequestKey() : "");
+  await shelfWays.before(operation, given);
+  try {
+    return await ask(operation, given, key, readPlace(), loginKey());
+  } catch (error) {
+    const instead = error.isOffline ? await shelfWays.instead(operation, given, key) : null;
+    if (instead) {
+      return instead;
+    }
+    if ([403, 404, 410].includes(error.status)) {
+      shelfWays.lost(operation, given);
+    }
+    throw error;
+  }
+}
+// The same in another studio of this person, with the login of that studio.
+export const callIn = (place, operation, given = {}) => ask(operation, given, "", place, readToken(place));
+async function ask(operation, given, requestKey, place, key) {
+  const headers = { "Content-Type": "application/json", Authorization: `Bearer ${key}` };
   if (requestKey) {
     headers["X-Request-Key"] = requestKey;
   }
-  const answer = await send(`/v1/${operation}`, { method: "POST", headers, body: JSON.stringify(given) });
+  const answer = await send(`/v1/${operation}`, { method: "POST", headers, body: JSON.stringify(given) }, place);
   const received = await answer.json().catch(() => null);
   if (!received && answer.ok) {
     throw new ApiError("Ответ вики пришёл не целиком", 0);
@@ -74,16 +108,48 @@ export const serviceAddress = () => address;
 // A file goes through a request with the key in the header, never through an address with the key in it.
 export async function fileAddress(id) {
   if (!fileAddresses.has(id)) {
-    const answer = publicId ? await send(`/v1/public/${publicId}/${id}`, {})
-      : await send(`/v1/file/${id}`, { headers: { Authorization: `Bearer ${readToken()}` } });
-    if (!answer.ok) {
-      throw new ApiError("Файл не загрузился", answer.status);
-    }
-    fileAddresses.set(id, URL.createObjectURL(await answer.blob()));
+    fileAddresses.set(id, URL.createObjectURL(await fetchFile(id)));
   }
   return fileAddresses.get(id);
 }
+export async function fetchFile(id) {
+  let answer;
+  try {
+    answer = publicId ? await send(`/v1/public/${publicId}/${id}`, {})
+      : await send(`/v1/file/${id}`, { headers: { Authorization: `Bearer ${loginKey()}` } });
+  } catch (error) {
+    const kept = await shelfWays.read(`file:${id}`);
+    if (kept) {
+      return kept.data;
+    }
+    throw error;
+  }
+  if (!answer.ok) {
+    throw new ApiError("Файл не загрузился", answer.status);
+  }
+  const file = await answer.blob();
+  if (!publicId) {
+    shelfWays.keep(`file:${id}`, file);
+  }
+  return file;
+}
+// The bytes themselves, for an export: fetch() may not read a blob address here.
+export async function fileBytes(id) {
+  const answer = await send(`/v1/file/${id}`, { headers: { Authorization: `Bearer ${loginKey()}` } });
+  if (!answer.ok) {
+    throw new ApiError("Файл не загрузился", answer.status);
+  }
+  return new Uint8Array(await answer.arrayBuffer());
+}
 export const imageAddress = fileAddress;
+export const isPublicView = () => !!publicId;
+
+// An address that a player, a frame and a new tab can open by themselves: it is given for an hour to somebody who may read the file.
+export async function fileLink(id) {
+  const found = await call("file_link", { id });
+  return { ...found, address: `${address || location.origin}${found.address}` };
+}
+export const playAddress = async id => (publicId ? fileAddress(id) : (await fileLink(id)).address);
 
 // ---------------- last seen data ----------------
 function dropOldest() {
@@ -94,6 +160,9 @@ function dropOldest() {
 }
 
 export function remember(name, data) {
+  if (name.startsWith("page:")) {
+    shelfWays.keep(name, data);
+  }
   const value = JSON.stringify({ time: Date.now(), data });
   if (value.length > 600000) {
     return;
@@ -119,6 +188,22 @@ export function recall(name) {
   } catch {
     return null;
   }
+}
+
+// What this device keeps belongs to the person it was read by: after another login nothing of it is shown.
+const OWNER = "wiki_cache_login";
+const OWN_LISTS = ["wiki_visited", "wiki_expanded", "wiki_places", "wiki_side_tab", "wiki_side_folded", "wiki_tabs"];
+// Only a mark of the key is kept, never the key: it must not stay behind after a sign-out.
+const shortMark = words => String([...words].reduce((sum, letter) => Math.imul(sum ^ letter.codePointAt(0), 16777619) >>> 0, 2166136261));
+export const loginMark = () => shortMark(`${readPlace()}:${loginKey()}`);
+export function dropForeign() {
+  const now = loginMark();
+  const before = localStorage.getItem(OWNER);
+  if (before !== null && before !== now) {
+    forgetAll();
+    OWN_LISTS.forEach(name => localStorage.removeItem(name));
+  }
+  localStorage.setItem(OWNER, now);
 }
 
 export function forgetAll() {

@@ -1,14 +1,16 @@
-// Diagrams from text: flowchart / graph, sequenceDiagram and pie, the part of the Mermaid language that is really used. The drawing is our
+// Diagrams from text: flowchart / graph, sequenceDiagram and pie, the other kinds stand in mermaid_more.js. The drawing is our
 // own; a kind or a line that is not known here is named, and the text stays readable.
+import { drawBranches, drawClasses, drawEntities, drawMindMap, drawStates, drawTerms } from "./mermaid_more.js";
+
 const SVG = "http://www.w3.org/2000/svg";
-const LINE_HEIGHT = 19;
+export const LINE_HEIGHT = 19;
 const LONGEST_LINE = 26;
 const NODE_LIMIT = 200;
 const RANK_GAP = 56;
 const SIDE_GAP = 28;
-const COLOURS = ["blue", "green", "yellow", "pink", "purple", "gray", "orange", "red", "brown"];
+export const COLOURS = ["blue", "green", "yellow", "pink", "purple", "gray", "orange", "red", "brown"];
 
-function shape(name, attributes = {}, ...children) {
+export function shape(name, attributes = {}, ...children) {
   const element = document.createElementNS(SVG, name);
   Object.entries(attributes).forEach(([key, value]) => element.setAttribute(key,
     typeof value === "number" ? Math.round(value * 10) / 10 : value));
@@ -17,13 +19,13 @@ function shape(name, attributes = {}, ...children) {
 }
 
 let ruler = null;
-function widthOf(text) {
+export function widthOf(text) {
   ruler ||= document.createElement("canvas").getContext("2d");
   ruler.font = "14px \"Segoe UI\", system-ui, sans-serif";
   return ruler.measureText(text).width;
 }
 
-function wrapWords(text) {
+export function wrapWords(text) {
   return text.replace(/<br\s*\/?>/gi, "\n").split("\n").flatMap(part => {
     const lines = [""];
     for (const word of part.trim().split(/\s+/)) {
@@ -38,7 +40,7 @@ function wrapWords(text) {
   });
 }
 
-function words(lines, x, y, attributes = {}) {
+export function words(lines, x, y, attributes = {}) {
   const first = y - (lines.length - 1) * LINE_HEIGHT / 2;
   return shape("text", { x, y: first, "text-anchor": "middle", "dominant-baseline": "central", ...attributes },
     ...lines.map((line, index) => shape("tspan", { x, y: first + index * LINE_HEIGHT }, line)));
@@ -52,7 +54,7 @@ const SHAPES = [["([", "])", "pill"], ["[[", "]]", "box"], ["[(", ")]", "store"]
   ["[/", "/]", "box"],
   ["[", "]", "box"], ["(", ")", "round"], ["{", "}", "rhombus"], [">", "]", "box"]];
 const EDGE = /^\s*(<)?(--|==|-\.)(?:\s*([^-=.|>][^|>]*?)\s*(?:--|==|\.-|-\.))?(-*|=*|\.*-?)([>xo])?(?:\s*\|([^|]*)\|)?\s*/;
-const clean = text => text.trim().replace(/^"([\s\S]*)"$/, "$1").replace(/#quot;/g, "\"");
+export const clean = text => text.trim().replace(/^"([\s\S]*)"$/, "$1").replace(/#quot;/g, "\"");
 
 function readNode(text, chart) {
   const name = text.match(/^\s*([\p{L}\p{N}_][\p{L}\p{N}_.-]*?)(?=\s|$|[[({>&;]|--|==|-\.|:::)/u);
@@ -290,7 +292,7 @@ function drawEdge(edge, chart, isWide) {
   return parts;
 }
 
-function drawFlow(lines) {
+export function drawFlow(lines) {
   const chart = readFlow(lines);
   if (chart.nodes.size > NODE_LIMIT) {
     throw new Error(`На схеме больше ${NODE_LIMIT} узлов`);
@@ -448,16 +450,19 @@ function drawPie(lines) {
     bottom: Math.max(214, 60 + slices.length * 24), unknown: [] };
 }
 
+const KINDS = [[/^(flowchart|graph)\b/, drawFlow], [/^sequenceDiagram/, drawSequence], [/^pie\b/, drawPie], [/^gantt\b/, drawTerms],
+  [/^classDiagram/, drawClasses], [/^stateDiagram/, drawStates], [/^erDiagram/, drawEntities], [/^mindmap\b/, drawMindMap], [/^gitGraph/, drawBranches]];
+
 // Returns { svg, unknown: [lines that were not understood] }, throws with words for a person when nothing can be drawn.
 export function drawDiagram(text) {
-  const lines = text.split("\n").map(line => line.replace(/%%.*$/, "").trim().replace(/;$/, "")).filter(Boolean);
-  const [head = ""] = lines;
-  const draw = /^(flowchart|graph)\b/.test(head) ? drawFlow : /^sequenceDiagram/.test(head) ? drawSequence : /^pie\b/.test(head) ? drawPie
-    : null;
+  const rawLines = text.split("\n").map(line => line.replace(/%%.*$/, "").trimEnd().replace(/;$/, "")).filter(line => line.trim());
+  const lines = rawLines.map(line => line.trim());
+  const draw = KINDS.find(([rule]) => rule.test(lines[0] || ""))?.[1];
   if (!draw) {
-    throw new Error("Умею рисовать flowchart, sequenceDiagram и pie. Этот вид схемы показан текстом.");
+    throw new Error("Умею рисовать flowchart, sequenceDiagram, pie, gantt, classDiagram, stateDiagram, erDiagram, mindmap и gitGraph. "
+      + "Этот вид схемы показан текстом.");
   }
-  const { parts, left, top, right, bottom, unknown } = draw(lines);
+  const { parts, left, top, right, bottom, unknown } = draw(lines, rawLines);
   if (!parts.length || !Number.isFinite(left)) {
     throw new Error("На схеме пока ничего нет. Пример: A[Начало] --> B[Конец]");
   }

@@ -1,10 +1,14 @@
 // Copied from Tools/Wiki/core by `node Tools/Wiki/cloud/admin.mjs shared`. Change it there.
 // Properties of a page: lines of the front matter at the top of the file (spec WK-02 «Страница»). Shared with the page.
 //   icon: 🎮   cover: images/x.png or a colour   font: serif | mono   small_text, full_width, locked: true
+//   no_spellcheck, no_outline: true   backlinks: open | off   discussions: short | off   cover_y: 30 (which part of the cover is seen, %)
 //   page_owner: Алёна   verified_until: 2027-01-31   verified_by: Вадим
-export const PAGE_PROPS = ["icon", "cover", "font", "small_text", "full_width", "locked", "page_owner", "verified_until", "verified_by"];
+export const PAGE_PROPS = ["icon", "cover", "font", "small_text", "full_width", "locked", "page_owner", "verified_until", "verified_by",
+  "no_spellcheck", "no_outline", "backlinks", "discussions", "cover_y", "wiki"];
 export const FONTS = { "": "Обычный", serif: "С засечками", mono: "Как в коде" };
-const FLAGS = ["small_text", "full_width", "locked"];
+const FLAGS = ["small_text", "full_width", "locked", "no_spellcheck", "no_outline", "wiki"];
+export const DISCUSSIONS = { "": "Раскрыты", short: "Коротко", off: "Выключены" };
+export const BACKLINKS = { "": "По нажатию", open: "Раскрыты", off: "Спрятаны" };
 const FRONT = /^(\uFEFF?---[ \t]*\r?\n)([\s\S]*?)(\r?\n)?(---[ \t]*(?:\r?\n|$))/;
 
 function frontOf(text) {

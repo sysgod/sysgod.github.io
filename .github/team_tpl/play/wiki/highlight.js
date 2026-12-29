@@ -16,21 +16,28 @@ const LANGUAGES = {
   shell: { keys: words("if then else elif fi for in do done while case esac function return export local echo cd exit set sudo"),
     comment: "#" },
   yaml: { keys: words("true false null yes no"), comment: "#" },
+  ruby: { keys: words("alias and begin break case class def do else elsif end ensure false for if in module next nil not or redo rescue retry "
+    + "return self super then true undef unless until when while yield"), comment: "#" },
+  lua: { keys: words("and break do else elseif end false for function goto if in local nil not or repeat return then true until while"), comment: "--" },
+  rust: { keys: words("as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref "
+    + "return self Self static struct super trait true type unsafe use where while bool char f32 f64 i32 i64 str u8 u32 u64 usize"), comment: "//" },
+  go: { keys: words("break case chan const continue default defer else fallthrough false for func go goto if import interface map nil package "
+    + "range return select struct switch true type var bool byte error float64 int int64 rune string uint"), comment: "//" },
   css: { keys: words("important media supports keyframes from to"), comment: "/*" },
   html: { keys: words(""), comment: "<!--", isMarkup: true },
 };
-const NAMES = { py: "python", bash: "shell", sh: "shell", powershell: "shell", ps1: "shell", cmd: "shell", yml: "yaml", toml: "yaml",
+const NAMES = { py: "python", gdscript: "python", rb: "ruby", rs: "rust", golang: "go", bash: "shell", sh: "shell", powershell: "shell", ps1: "shell", cmd: "shell", yml: "yaml", toml: "yaml",
   ini: "yaml",
   xml: "html", svg: "html", scss: "css" };
 const PLAIN = ["", "text", "txt", "plain", "md", "markdown", "log"];
 export const LANGUAGE_LIST = ["text", "js", "ts", "csharp", "python", "json", "html", "css", "sql", "shell", "yaml", "cpp", "java",
-  "kotlin", "glsl",
+  "kotlin", "glsl", "hlsl", "go", "rust", "php", "ruby", "swift", "dart", "lua", "gdscript", "powershell", "xml", "toml", "ini", "scss",
   "markdown"];
 const LONGEST = 40000;
 
 function ruleOf(name) {
   const language = LANGUAGES[NAMES[name] || name];
-  const comments = { "#": "#[^\\n]*", "--": "--[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/", "/*": "\\/\\*[\\s\\S]*?\\*\\/",
+  const comments = { "//": "\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/", "#": "#[^\\n]*", "--": "--[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/", "/*": "\\/\\*[\\s\\S]*?\\*\\/",
     "<!--": "<!--[\\s\\S]*?-->" };
   const comment = language ? comments[language.comment] : "\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/";
   const strings = "\"(?:[^\"\\\\\\n]|\\\\.)*\"|'(?:[^'\\\\\\n]|\\\\.)*'|`(?:[^`\\\\]|\\\\.)*`";

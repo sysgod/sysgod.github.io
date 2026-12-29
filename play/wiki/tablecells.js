@@ -1,16 +1,23 @@
 // One cell of a table: how each type looks and how it is changed. grid is the open table (tableview.js).
-import { imageAddress } from "./api.js";
 import { formDialog, line } from "./asks.js";
-import { button, icon, iconButton, make, placeNear, toast } from "./dom.js";
+import { button, icon, make, placeNear, toast } from "./dom.js";
+import { remindWords } from "./datewords.js";
 import { inlineTokens, resolveTarget } from "./markdown.js";
-import { dateWords, itemAddress, pageAddress, renderTokens } from "./render.js";
-import { findItems } from "./services.js";
+import { itemAddress, pageAddress, renderTokens } from "./render.js";
+import { showNumber as numberNodes } from "./tablenumbers.js";
+import { editFiles, showFiles } from "./tablefiles.js";
+import { dateNodes } from "./tabledates.js";
+import { editPlace, showPlace } from "./tableplace.js";
+import { editVerified, showVerified } from "./tableverify.js";
+import { findItems, readItem } from "./services.js";
 import { state } from "./state.js";
 import { CHOICE_TYPES, changeColumn, formatValue, readValue, STATUS_GROUPS, titleTarget } from "./table.js";
-import { plainValue, readRelation, rowTitle } from "./tabledata.js";
+import { plainValue, readRelation, rowTitle, viewRows } from "./tabledata.js";
 
-const CURRENCIES = { usd: "USD", eur: "EUR", rub: "RUB" };
-const REMINDERS = { "": "Без напоминания", "0m": "В это время", "15m": "За 15 минут", "1h": "За час", "1d": "За день" };
+export { fileLinks, pictureFrame } from "./tablefiles.js";
+export const COLOUR_WORDS = { gray: "Серый", brown: "Коричневый", orange: "Оранжевый", yellow: "Жёлтый", green: "Зелёный", blue: "Синий",
+  purple: "Фиолетовый", pink: "Розовый", red: "Красный" };
+const REMINDERS = { "": "Без напоминания", "0m": "В это время", "15m": "За 15 минут", "1h": "За час", "1d": "За день", "7d": "За неделю" };
 const OLD_COLOURS = 6;
 const CHOICES_SHOWN = 60;
 const LONG_TEXT = 60;
@@ -27,43 +34,7 @@ export function chipClass(option, column) {
 
 export const chip = (text, column) => make("span", { class: `chip ${chipClass(text, column)}`, text });
 
-// number = usd | eur | rub | percent | comma, "digits 2", "bar 100", "ring 100"
-export function numberText(value, detail = "") {
-  const words = String(detail).toLowerCase().split(/\s+/);
-  const digits = words.includes("digits") ? Number(words[words.indexOf("digits") + 1]) : NaN;
-  const isFixed = Number.isInteger(digits) && digits >= 0 && digits <= 8;
-  const fixed = isFixed ? { minimumFractionDigits: digits, maximumFractionDigits: digits } : { maximumFractionDigits: 6 };
-  const currency = words.find(word => Object.hasOwn(CURRENCIES, word));
-  if (currency) {
-    const cents = isFixed ? fixed : { minimumFractionDigits: 0, maximumFractionDigits: 2 };
-    return value.toLocaleString("ru-RU", { style: "currency", currency: CURRENCIES[currency], ...cents });
-  }
-  if (words.includes("percent")) {
-    return `${(value * 100).toLocaleString("ru-RU", fixed)} %`;
-  }
-  return words.includes("comma") || isFixed ? value.toLocaleString("ru-RU", fixed) : String(value);
-}
-
-function showNumber(value, detail) {
-  const bar = String(detail).match(/\b(bar|ring)\s+(\d+(?:\.\d+)?)/i);
-  const text = make("span", { text: numberText(value, detail) });
-  if (!bar) {
-    return [text];
-  }
-  const share = Math.max(0, Math.min(1, value / Number(bar[2])));
-  const kind = bar[1].toLowerCase();
-  const mark = make("i", { class: `number-${kind}` }, kind === "bar" ? make("b", {}) : null);
-  mark.style.setProperty("--share", `${share * 100}%`);
-  return [text, mark];
-}
-
-// "2026-12-28 14:00 → 2026-12-30 ⏰1h" in words
-export function periodWords(cell) {
-  const [period, remind] = String(cell).split(" ⏰");
-  return `${period.split(" → ").map(dateWords).join(" → ")}${remind ? " ⏰" : ""}`;
-}
-
-function showComputed(value) {
+function showComputed(value, about) {
   if (value?.problem) {
     return [make("span", { class: "problem", text: "ошибка", title: value.problem })];
   }
@@ -74,65 +45,69 @@ function showComputed(value) {
       return [...comma, make("span", { class: `mark ${entry ? "is-on" : ""}` }, entry ? icon("check") : null)];
     }
     if (typeof entry === "number") {
-      return [...comma, make("span", { text: String(entry) })];
+      return [...comma, ...numberNodes(entry, about.format || "")];
     }
     const isDate = /^\d{4}-\d{2}-\d{2}/.test(entry);
-    return [...comma, ...(isDate ? [make("span", { text: periodWords(entry) })] : renderTokens(inlineTokens(String(entry)), {}))];
-  });
-}
-
-export function fileLinks(cell) {
-  const links = [...String(cell).matchAll(/!?\[([^\]]*)\]\(<?([^)>]+)>?\)/g)].map(match => ({ name: match[1], target: match[2] }));
-  return links.length ? links : String(cell).split(",").map(part => part.trim()).filter(Boolean)
-    .map(target => ({ name: target.split("/").pop(), target }));
-}
-
-const knownFile = (grid, target) => {
-  const path = resolveTarget(target, grid.options.path)?.path;
-  return path && grid.options.context.images?.[path.toLowerCase()];
-};
-
-export function pictureFrame(grid, target) {
-  const id = knownFile(grid, target);
-  const frame = make("span", { class: "file-thumb" }, icon("image"));
-  if (id) {
-    imageAddress(id).then(address => frame.replaceChildren(make("img", { src: address, alt: "" }))).catch(() => {});
-  }
-  return frame;
-}
-
-function showFiles(grid, cell) {
-  return fileLinks(cell).map(({ name, target }) => {
-    const id = knownFile(grid, target);
-    return /\.(png|jpe?g|webp|gif)$/i.test(target) ? pictureFrame(grid, target)
-      : make("button", { type: "button", class: "file-chip", disabled: !id, onclick: event => {
-        event.stopPropagation();
-        grid.options.saveFile?.(id, name);
-      } }, icon("file"), make("span", { text: name }));
+    return [...comma, ...(isDate ? dateNodes(entry, about) : renderTokens(inlineTokens(String(entry)), {}))];
   });
 }
 
 function showRelation(grid, row, column, cell) {
   const goal = readRelation(column.detail);
+  const target = grid.read.targetOf(column);
   const found = grid.read.relatedRows(row, column);
   const base = goal.path ? resolveTarget(goal.path, grid.options.path)?.path || grid.options.path : grid.options.path;
+  const fields = String(column.about?.fields || "").split(",").map(name => target.table?.columns.find(entry => entry.name === name.trim()))
+    .filter(Boolean);
+  const inner = fields.length ? { ...grid, table: target.table, read: target.read, canEdit: false, options: { ...grid.options,
+    path: base } } : null;
   return readValue(cell, column).map(name => {
-    const target = found.find(entry => rowTitle(entry).toLowerCase() === name.toLowerCase());
-    const own = target && titleTarget(target.cells[0]);
-    const page = own ? resolveTarget(own, base)?.path : goal.path ? base : "";
-    return page ? make("a", { class: "relation-chip", href: pageAddress(page) }, icon("page"), name)
-      : make("span", { class: "relation-chip" }, icon("link"), name);
+    const related = found.find(entry => rowTitle(entry).toLowerCase() === name.toLowerCase());
+    const page = related && titleTarget(related.cells[0]) ? resolveTarget(titleTarget(related.cells[0]), base)?.path : "";
+    const values = related ? fields.map(entry => make("small", { class: "relation-value", title: entry.name }, showValue(inner, related,
+      entry))) : [];
+    if (page) {
+      return make("a", { class: "relation-chip", href: pageAddress(page) }, icon("page"), name, values);
+    }
+    return related ? make("button", { type: "button", class: "relation-chip", title: "Открыть строку", onclick: event => {
+      event.stopPropagation();
+      grid.openRelated(column, name);
+    } }, icon("link"), name, values) : make("span", { class: "relation-chip is-lost", title: target.problem || "Такой строки нет" },
+      icon("link"), name);
   });
 }
+
+// A record of the tracker: its code at once, its name and state when the tracker answers.
+function showItem(code) {
+  const box = make("span", { class: "item-live" }, make("a", { class: "item-code", href: itemAddress(code), text: code }));
+  readItem(code).then(item => item && box.append(make("span", { class: "item-title", text: item.title }),
+    make("span", { class: `chip back-${item.colour}`, text: item.status_label })));
+  return box;
+}
+
+const shortAddress = address => address.replace(/^https?:\/\/(www\.)?/i, "").split(/[/?#]/)[0];
+function showLink(cell, column) {
+  const isAddress = /^(https?:\/\/)?[^\s@/]+\.[^\s@/.]+(\/\S*)?$/i.test(cell);
+  return isAddress ? [make("a", { class: "cell-link", href: /^https?:/i.test(cell) ? cell : `https://${cell}`, target: "_blank",
+    rel: "noopener noreferrer",
+    title: cell, text: column.about?.short ? shortAddress(cell) : cell })] : null;
+}
+
+const groupOf = (column, option) => column.groups?.findIndex(options => options.includes(option)) ?? -1;
 
 export function showValue(grid, row, column) {
   const cell = row.cells[grid.table.columns.indexOf(column)] ?? "";
   if (column.type === "formula" || column.type === "rollup") {
-    return showComputed(grid.read(row, column));
+    return showComputed(grid.read(row, column), column.about || {});
   }
   if (column.type === "checkbox") {
     const isOn = readValue(cell, column);
     return [make("span", { class: `mark ${isOn ? "is-on" : ""}` }, isOn ? icon("check") : null)];
+  }
+  if (column.type === "status" && column.about?.look === "checkbox") {
+    const part = groupOf(column, cell);
+    return [make("span", { class: `mark ${part === 2 ? "is-on" : part === 1 ? "is-half" : ""}`, title: cell || "Пусто" },
+      part === 2 ? icon("check") : part === 1 ? icon("minus") : null)];
   }
   if (column.type === "button") {
     return [button(column.name, event => {
@@ -147,22 +122,30 @@ export function showValue(grid, row, column) {
     case "select":
     case "status": return [chip(cell, column)];
     case "multi": return readValue(cell, column).map(option => chip(option, column));
-    case "item": return [make("a", { class: "item-code", href: itemAddress(cell), text: cell })];
+    case "item": return [showItem(cell)];
+    case "verification": return showVerified(grid, cell);
     case "person":
     case "creator":
-    case "editor": return cell.split(",").map(name => make("span", { class: "person", text: name.trim() }));
+    case "editor": return cell.split(",").map(name => name.trim()).map(name => (isGroup(name) ? make("span", { class: "person is-group",
+      title: "Группа людей" }, icon("person"), name)
+      : make("span", { class: "person", text: name })));
     case "date":
     case "created":
-    case "edited": return [make("span", { text: periodWords(cell) })];
+    case "edited": return dateNodes(cell, column.about);
     case "number": {
       const value = readValue(cell, column);
-      return value === null ? [make("span", { text: cell })] : showNumber(value, column.detail);
+      return value === null ? [make("span", { text: cell })] : numberNodes(value, column.detail);
     }
     case "id": return [make("span", { text: cell })];
     case "email": return [make("a", { href: /^[^\s@]+@[^\s@]+$/.test(cell) ? `mailto:${cell}` : null, text: cell })];
     case "phone": return [make("a", { href: /^[+\d][\d\s()-]+$/.test(cell) ? `tel:${cell.replace(/[^\d+]/g, "")}` : null, text: cell })];
     case "files": return showFiles(grid, cell);
+    case "place": return showPlace(cell);
     case "relation": return showRelation(grid, row, column, cell);
+    case "link":
+    case "text": if (column.type === "link" && showLink(cell, column)) {
+      return showLink(cell, column);
+    }
     default: return cell.split("\n").flatMap((part, index) => [index ? make("br") : null,
       ...renderTokens(inlineTokens(part), grid.options.context)]).filter(Boolean);
   }
@@ -301,16 +284,26 @@ function editChoice(grid, place, row, column, cell, done) {
 
 async function editRelation(grid, place, row, column, cell, done) {
   await grid.whenLoaded();
-  const target = grid.read.targetOf(column).table;
+  const { table: target, read } = grid.read.targetOf(column);
   if (!target) {
     toast("Таблица связи не открылась. Проверьте её в настройках колонки");
     done();
     return;
   }
+  const chosen = readValue(cell, column);
+  const added = [];
+  // "pick" of the column: only the fitting rows are offered; what is chosen already stays in the list.
+  const fitting = new Set(viewRows(target, column.about.pick ? { where: column.about.pick } : null, read, grid.place).map(rowTitle));
   openChooser(place.isConnected ? place : grid.cellOf(row, column) || place,
-    { label: column.name, isMany: !readRelation(column.detail).isOne, chosen: readValue(cell, column),
-    entries: target.rows.map(rowTitle).filter(Boolean).map(name => ({ value: name })),
-    onDone(values) {
+    { label: column.name, isMany: !readRelation(column.detail).isOne, chosen,
+    entries: target.rows.map(rowTitle).filter(name => name && (fitting.has(name) || chosen.includes(name))).map(name => ({ value: name })),
+    create: grid.canEdit ? name => added.push(name) : null,
+    async onDone(values) {
+      const fresh = values.filter(name => added.includes(name));
+      if (fresh.length && !await grid.addRelated(column, fresh)) {
+        done();
+        return;
+      }
       grid.saveCell(row, column, values);
       done();
     } });
@@ -325,7 +318,10 @@ function editDate(grid, row, column, cell, done) {
   const lastTime = field("time", endTime, "До какого времени");
   const reminder = make("select", { "aria-label": "Напомнить" },
     Object.entries(REMINDERS).map(([value, text]) => make("option", { value, text })));
-  reminder.value = Object.hasOwn(REMINDERS, remind) ? remind : "";
+  if (remind && !Object.hasOwn(REMINDERS, remind)) {
+    reminder.append(make("option", { value: remind, text: remindWords(remind) }));      // «⏰2d» written by hand is not lost by a save
+  }
+  reminder.value = remind;
   const pair = (label, ...inputs) => make("div", { class: "form-line", role: "group", "aria-label": label },
     make("span", { text: label }), make("div", { class: "date-pair" }, inputs));
   const clear = button("Очистить", event => {
@@ -342,34 +338,8 @@ function editDate(grid, row, column, cell, done) {
     "Сохранить", save, { onclose: done });
 }
 
-function editFiles(grid, row, column, cell, done) {
-  let links = cell ? fileLinks(cell) : [];
-  const list = make("div", { class: "file-list" });
-  const fill = () => {
-    const rows = links.map(entry => make("div", { class: "file-row" }, icon("file"), make("b", { text: entry.name || entry.target }),
-      iconButton("close", "Убрать", () => {
-        links = links.filter(other => other !== entry);
-        fill();
-      })));
-    list.replaceChildren(...(rows.length ? rows : [make("p", { class: "soft", text: "Файлов пока нет" })]));
-  };
-  fill();
-  const address = make("input", { "aria-label": "Адрес файла", placeholder: "https://…" });
-  const chooser = make("input", { type: "file", multiple: true, "aria-label": "Выбрать файлы" });
-  formDialog(column.name, [list, grid.options.upload ? line("С устройства", chooser) : null, line("Или по адресу", address)]
-    .filter(Boolean),
-    "Сохранить", async () => {
-      for (const file of [...chooser.files]) {
-        const saved = await grid.options.upload(file);
-        links.push({ name: file.name, target: saved.target });
-      }
-      const typed = address.value.trim();
-      if (typed) {
-        links.push({ name: typed.split("/").pop() || typed, target: typed });
-      }
-      return grid.saveCell(row, column, links.map(({ name, target }) => `[${name.replace(/[[\]]/g, "")}](${target})`).join(", "));
-    }, { onclose: done });
-}
+// Ctrl+B and the others in a cell of text put the same signs as in a document.
+const MARK_KEYS = { KeyB: ["**", "**"], KeyI: ["*", "*"], KeyU: ["<u>", "</u>"], KeyE: ["`", "`"], KeyK: ["[", "](https://)"] };
 
 function editTyped(grid, place, row, column, cell, done) {
   const isLong = column.type === "text" && (cell.includes("\n") || cell.length > LONG_TEXT);
@@ -393,7 +363,17 @@ function editTyped(grid, place, row, column, cell, done) {
   input.addEventListener("blur", () => finish(true));
   input.addEventListener("keydown", event => {
     event.stopPropagation();
-    if (event.key === "Escape") {
+    const mark = column.type === "text" && (event.ctrlKey || event.metaKey) && !event.altKey ? MARK_KEYS[event.code] : null;
+    if (mark) {
+      event.preventDefault();
+      const [start, end] = [input.selectionStart, input.selectionEnd];
+      const isOn = input.value.slice(start - mark[0].length, start) === mark[0] && input.value.slice(end, end + mark[1].length) === mark[1];
+      const words = input.value.slice(start, end);
+      input.setRangeText(isOn ? words : mark[0] + words + mark[1], isOn ? start - mark[0].length : start, isOn ? end + mark[1].length : end,
+        "select");
+      const shift = isOn ? 0 : mark[0].length;
+      input.setSelectionRange(input.selectionStart + shift, input.selectionStart + shift + words.length);
+    } else if (event.key === "Escape") {
       event.preventDefault();
       finish(false);
     } else if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") {
@@ -406,9 +386,12 @@ function editTyped(grid, place, row, column, cell, done) {
   input.focus({ preventScroll: true });
 }
 
+const isGroup = name => state.groups.some(group => group.name === name) && !state.people.some(person => person.name === name);
+
 function editPerson(grid, place, row, column, cell, done) {
-  const names = [...new Set([...state.people.map(person => person.name), ...grid.usedValues(column)])];
-  openChooser(place, { label: column.name, isMany: true, entries: names.map(name => ({ value: name })), create: () => {},
+  const names = grid.knownNames(column);
+  openChooser(place, { label: column.name, isMany: !column.about?.one, entries: names.map(name => ({ value: name, note: isGroup(name)
+    ? "группа" : "" })), create: () => {},
     chosen: cell.split(",").map(name => name.trim()).filter(Boolean), onDone(values) {
       grid.saveCell(row, column, values.join(", "));
       done();
@@ -423,11 +406,26 @@ function editItem(grid, place, row, column, cell, done) {
     } });
 }
 
+// The column says which connection brings it (datasources.js).
+export const openSource = async column => (await import("./datasources.js")).sourceInfo(Number(String(column.about.synced).split(" ")[0]));
+
 // place is the element of the cell; done runs when the value is chosen or refused.
 export function editCell(grid, place, row, column, done = () => {}) {
+  if (grid.isClosedColumn?.(column)) {
+    return;
+  }
   const cell = row.cells[grid.table.columns.indexOf(column)] ?? "";
+  if (column.about?.synced) {
+    toast("Это приходит из другого места и меняется там", { label: "Откуда", run: () => openSource(column) });
+    return;
+  }
   if (READ_ONLY_TYPES.includes(column.type)) {
     toast("Эта колонка заполняется сама");
+  } else if (column.type === "verification") {
+    editVerified(grid, row, column, cell, done);
+  } else if (column.type === "status" && column.about?.look === "checkbox") {
+    grid.saveCell(row, column, column.groups[groupOf(column, cell) === 2 ? 0 : 2]?.[0] || "");
+    done();
   } else if (column.type === "checkbox") {
     grid.saveCell(row, column, !readValue(cell, column));
     done();
@@ -437,7 +435,9 @@ export function editCell(grid, place, row, column, done = () => {}) {
     editDate(grid, row, column, cell, done);
   } else if (column.type !== "button") {
     const editor = { relation: editRelation, person: editPerson, item: editItem }[column.type];
-    if (column.type === "files") {
+    if (column.type === "place") {
+      editPlace(grid, row, column, cell, done);
+    } else if (column.type === "files") {
       editFiles(grid, row, column, cell, done);
     } else {
       (editor || editTyped)(grid, place, row, column, cell, done);
@@ -445,7 +445,7 @@ export function editCell(grid, place, row, column, done = () => {}) {
   }
 }
 
-export const isTyped = column => ["text", "number", "link", "email", "phone", "place"].includes(column.type);
+export const isTyped = column => ["text", "number", "link", "email", "phone"].includes(column.type);
 
 export function fitsType(cell, column) {
   try {

@@ -13,17 +13,23 @@ const ITEM = /^([ \t]*)([-*+]|\d{1,9}[.)])(?:([ \t]+)(\[[ xX]\](?=[ \t]|$)[ \t]*
 const FENCE = /^([ \t]*)(`{3,}|~{3,})([^\n]*)$/;
 const CALLOUT = /^ {0,3}>[ \t]?\[!([A-Za-z]+)\][ \t]*([^\n]*)$/;
 // Containers: "::: toggle Заголовок" ... ":::". They stand alone on a line and hold other blocks (spec WK-02 «Запись блоков»).
-const CONTAINERS = ["toggle", "columns", "column", "synced", "callout"];
+const CONTAINERS = ["toggle", "columns", "column", "synced", "callout", "tabs", "tab"];
 const OPENING = new RegExp(`^:{3,}[ \\t]*(${CONTAINERS.join("|")})(?=[ \\t]|$)[ \\t]*(.*)$`);
 const CLOSING = /^:{3,}[ \t]*$/;
 // Fenced blocks that are shown as something else than code. Any other word after ``` stays code.
 export const WIDGETS = ["mermaid", "math", "toc", "breadcrumb", "subpages", "embed", "bookmark", "video", "audio", "file", "gallery",
-  "button", "item", "board", "synced"];
+  "button", "item", "board", "synced", "custom", "meeting", "ask", "record"];
 export const COLOURS = ["gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red"];
 const COLOUR_NAME = `(?:${COLOURS.join("|")})(?:_bg)?`;
 // Settings of one block in a comment at the end of its line: <!-- color=red_bg align=center width=50 caption -->
-const ATTRIBUTES = new RegExp(`[ \\t]*<!--[ \\t]*((?:(?:color=${COLOUR_NAME}|width=\\d{1,4}|align=(?:left|center|right)|caption|wrap)`
-  + "[ \\t]*)+)-->[ \\t]*$");
+// marks: numbers of a list as letters or Roman; crop: left,top,width,height in percent; link: where a picture leads;
+// head and widths: a plain table, they stand in a line of their own under it.
+const NUMBER_LIST = "\\d{1,4}(?:\\.\\d{1,2})?(?:,\\d{1,4}(?:\\.\\d{1,2})?)*";
+const SETTING = [`color=${COLOUR_NAME}`, "width=\\d{1,4}", "height=\\d{1,4}", "align=(?:left|center|right)", "caption", "wrap", "large", "locked", "full",
+  "marks=(?:letters|roman)", `crop=${NUMBER_LIST}`, "shape=(?:round|circle)", "link=[^\\s<>]{1,900}", "icon=(?:none|[^\\s<>]{1,300})",
+  "head=(?:none|column|both)", `widths=${NUMBER_LIST}`, "view=(?:code|both)"].join("|");
+const ATTRIBUTES = new RegExp(`[ \\t]*<!--[ \\t]*((?:(?:${SETTING})(?=[ \\t]|-->)[ \\t]*)+)-->[ \\t]*$`);
+const INFO_SETTINGS = new RegExp(`^(\\S+)((?:[ \\t]+(?:${SETTING}))+)$`);
 const ITEM_CODE = /(?:P-\d{3,7}(?:\.\d{1,3})?|[BTDI]-\d{1,6})(?![\p{L}\p{N}_-])/uy;
 const WEB_ADDRESS = /https?:\/\/[^\s<>"`|]+/y;
 const LETTER = /[\p{L}\p{N}_]/u;
@@ -41,9 +47,22 @@ export function readAttributes(line) {
   if (!match) {
     return { text: line, attributes: {} };
   }
-  const attributes = Object.fromEntries(match[1].trim().split(/[ \t]+/).map(part => (part.includes("=") ? part.split("=") : [part, true])));
-  return { text: line.slice(0, match.index), attributes };
+  return { text: line.slice(0, match.index), attributes: settingsOf(match[1]) };
 }
+
+function settingsOf(words) {
+  return Object.fromEntries(words.trim().split(/[ \t]+/).map(part => {
+    const at = part.indexOf("=");
+    return at > 0 ? [part.slice(0, at), part.slice(at + 1)] : [part, true];
+  }));
+}
+
+// The settings of a widget stand behind its word: "```embed width=60 height=400". { name, attributes }
+export function readInfo(info) {
+  const match = info.match(INFO_SETTINGS);
+  return match ? { name: match[1], attributes: settingsOf(match[2]) } : { name: info, attributes: {} };
+}
+export const isSettingsLine = line => line !== undefined && !line.includes("|") && ATTRIBUTES.test(line) && !readAttributes(line).text.trim();
 
 export function writeAttributes(attributes) {
   const parts = Object.entries(attributes).filter(([, value]) => value)
@@ -91,7 +110,8 @@ function readFence(lines, start, fence) {
   const info = fence[3].trim();
   const table = info.match(/^table(?:[ \t]+(.*))?$/i);
   const linked = info.match(/^linked[ \t]+(\[\[.*\]\])$/i);
-  const widget = WIDGETS.find(word => word === info.toLowerCase());
+  const { name: word } = readInfo(info);
+  const widget = WIDGETS.find(entry => entry === word.toLowerCase());
   const shared = { end: Math.min(end + 1, lines.length), indent: fence[1].length, closed: end < lines.length };
   if (linked || widget) {
     return linked ? { kind: "linked", target: linked[1], ...shared } : { kind: "widget", name: widget, language: widget, ...shared };
@@ -139,7 +159,7 @@ const isCalloutTitle = text => /^(?:\p{Extended_Pictographic}[\p{Extended_Pictog
   .test(readAttributes(text).text.trim());
 function readCalloutTitle(line) {
   const { text, attributes } = readAttributes(line);
-  return { icon: text.trim(), color: attributes.color || "" };
+  return { icon: text.trim(), color: attributes.color || "", attributes };
 }
 
 function readBlock(lines, start, inList) {
@@ -177,7 +197,8 @@ function readBlock(lines, start, inList) {
       ...(callout ? readCalloutTitle(callout[2]) : {}), end };
   }
   if (line.includes("|") && isTableRule(lines[start + 1] && bare(lines[start + 1]))) {
-    return { kind: "table", end: readWhile(lines, start, text => !isBlank(text) && text.includes("|")) };
+    const end = readWhile(lines, start, text => !isBlank(text) && text.includes("|"));
+    return { kind: "table", end: end < lines.length && isSettingsLine(bare(lines[end])) ? end + 1 : end };
   }
   const item = line.match(ITEM);
   if (item) {
@@ -316,7 +337,9 @@ function readTarget(text, from) {
     } else if (text[at] === ")" && --depth === 0) {
       const inner = text.slice(from + 1, at).trim();
       const angled = inner.match(/^<([^>]*)>/);
-      return { end: at + 1, target: angled ? angled[1] : inner.replace(/\s+["'(][^"']*["')]$/, "") };
+      const title = inner.match(/\s+(?:"([^"]*)"|'([^']*)'|\(([^()]*)\))$/);
+      return { end: at + 1, title: title ? title[1] ?? title[2] ?? title[3] : "",
+        target: angled ? angled[1] : inner.replace(/\s+["'(][^"']*["')]$/, "") };
     }
   }
   return null;
@@ -366,7 +389,9 @@ function readTag(text, at, depth, inLink) {
     children: inlineTokens(text.slice(start, start + end), depth + 1, inLink) } };
 }
 
-const DATE_WORD = /@(\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?)(?: ⏰(\d+[mhd]))?/y;
+// @2026-12-30 14:00 → 2027-01-02 18:00 (Europe/Berlin) ⏰1h ~full: the end, the zone, the reminder and the look may be missing.
+const DATE_WORD = new RegExp("@(\\d{4}-\\d{2}-\\d{2}(?: \\d{2}:\\d{2})?)(?: → (\\d{4}-\\d{2}-\\d{2}(?: \\d{2}:\\d{2})?|\\d{2}:\\d{2}))?"
+  + "(?: \\(([A-Z]\\w+(?:/[A-Z][\\w+-]+)*)\\))?(?: ⏰(\\d+[mhd]))?(?: ~(full|near))?", "y");
 const PERSON_WORD = /@(?:\[([^\]\n]{1,60})\]|(\p{L}[\p{L}\p{N}_]{1,40}))/uy;
 function readMention(text, at) {
   if (at > 0 && /[\p{L}\p{N}_.@/-]/u.test(text[at - 1])) {
@@ -375,12 +400,24 @@ function readMention(text, at) {
   DATE_WORD.lastIndex = at;
   const date = DATE_WORD.exec(text);
   if (date) {
-    return { end: at + date[0].length, token: { kind: "date", date: date[1], remind: date[2] || "" } };
+    return { end: at + date[0].length, token: { kind: "date", date: date[1], end: date[2] || "", zone: date[3] || "", remind: date[4] || "",
+      look: date[5] || "" } };
   }
   PERSON_WORD.lastIndex = at;
   const person = PERSON_WORD.exec(text);
   // Whether it is a person at all, says the list of people: an unknown name is shown as plain text.
   return person ? { end: at + person[0].length, token: { kind: "person", name: person[1] || person[2], text: person[0] } } : null;
+}
+
+// :гусь: is an emoji of the studio only when the page knows this name (looks.mjs); without the list it stays words.
+let ownEmoji = new Map();
+export function setOwnEmoji(known) {
+  ownEmoji = known;
+}
+function readOwnEmoji(text, at) {
+  const match = ownEmoji.size && !/[\p{L}\d:]/u.test(text[at - 1] || "") ? text.slice(at, at + 40).match(/^:([\p{L}][\p{L}\d_-]{1,31}):/u) : null;
+  return match && ownEmoji.has(match[1].toLowerCase())
+    ? { end: at + match[0].length, token: { kind: "emoji", name: match[1].toLowerCase(), text: match[0] } } : null;
 }
 
 function readMath(text, at) {
@@ -423,8 +460,8 @@ function readBracket(text, at, depth, inLink) {
     return null;
   }
   const label = text.slice(labelStart, labelEnd);
-  return { end: target.end, token: isImage ? { kind: "image", alt: label, target: target.target }
-    : { kind: "link", target: target.target, children: inlineTokens(label, depth + 1, true) } };
+  return { end: target.end, token: isImage ? { kind: "image", alt: label, target: target.target, title: target.title }
+    : { kind: "link", target: target.target, ...(target.title === "mention" ? { isMention: true } : {}), children: inlineTokens(label, depth + 1, true) } };
 }
 
 function addressToken(address) {
@@ -490,6 +527,9 @@ function readToken(text, at, depth, inLink, missingCode) {
   if (character === "<") {
     return readAngle(text, at) || readTag(text, at, depth, inLink);
   }
+  if (character === ":") {
+    return readOwnEmoji(text, at);
+  }
   if (character === "@") {
     return inLink ? null : readMention(text, at);
   }
@@ -518,7 +558,7 @@ export function inlineTokens(text, depth = 0, inLink = false) {
     }
   };
   for (let at = 0; at < text.length;) {
-    const found = /[\\`[!<hBTDIP*_~@$]/.test(text[at]) ? readToken(text, at, depth, inLink, missingCode) : null;
+    const found = /[\\`[!<hBTDIP*_~@$:]/.test(text[at]) ? readToken(text, at, depth, inLink, missingCode) : null;
     if (!plain) {
       plainStart = at;
     }
@@ -646,10 +686,16 @@ export function walkTokens(tokens, visit) {
   }
 }
 
+// The code of a studio block is not text: only the lines above it may hold links (customcode.mjs).
+export function splitCode(block) {
+  const at = block.kind === "widget" && block.name === "custom" ? block.raw.search(/\n[ \t]*</) : -1;
+  return at < 0 ? [block.raw, ""] : [block.raw.slice(0, at), block.raw.slice(at)];
+}
+
 function eachToken(blocks, visit) {
   for (const block of blocks.filter(entry => LINK_KINDS.has(entry.kind)
     && !LINKLESS_WIDGETS.includes(entry.name))) {
-    splitLines(block.raw).forEach((line, index) => walkTokens(inlineTokens(bare(line)), token => visit(token, block.line + index)));
+    splitLines(splitCode(block)[0]).forEach((line, index) => walkTokens(inlineTokens(bare(line)), token => visit(token, block.line + index)));
   }
 }
 
@@ -661,7 +707,7 @@ function wikiTarget(name, path) {
   return `name:${name.split("#")[0].trim().toLowerCase()}`;
 }
 
-// target: a lower-case path, "name:<page name>" for [[page]], "item:B-12" for a tracker record.
+// target: a lower-case path, "name:<page name>" for [[page]], "item:B-12" for a tracker record; pages.mjs adds "file:<lower-case path>".
 export function linksOf(text, path, blocks = parseBlocks(text)) {
   const links = new Map();
   const add = (target, line, label) => {
@@ -680,23 +726,37 @@ export function linksOf(text, path, blocks = parseBlocks(text)) {
       add(isPage ? resolved.path.toLowerCase() : "", line, token.kind === "link" ? plainText(token.children) : token.text);
     }
   });
+  // Where a picture leads stands in the settings of its line.
+  blocks.filter(block => block.kind === "paragraph" && block.raw.includes("link=")).forEach(block => {
+    const { link } = readAttributes(bare(splitLines(block.raw).filter(line => line.trim()).pop() || "")).attributes;
+    const resolved = link && resolveTarget(link, path);
+    add(resolved && resolved.path !== path && /\.md$/i.test(resolved.path) ? resolved.path.toLowerCase() : "", block.line, "картинка");
+  });
   return [...links.values()];
 }
 
+const PICTURE_NAME = /\.(png|jpe?g|webp|gif|bmp|svg|ico|avif|heic|heif|tiff?)$/i;
 export function imagesOf(text, path, blocks = parseBlocks(text)) {
   const images = new Set();
   eachToken(blocks, token => {
     const resolved = token.kind === "image" ? resolveTarget(token.target, path) : null;
-    if (resolved && /\.(png|jpe?g|webp|gif|bmp)$/i.test(resolved.path)) {
+    if (resolved && PICTURE_NAME.test(resolved.path)) {
       images.add(resolved.path);
     }
   });
-  const cover = blocks[0]?.kind === "frontmatter" && blocks[0].raw.match(/^cover:[ \t]*["']?([^"'\r\n]+\.(?:png|jpe?g|webp|gif))/im);
-  const place = cover && resolveTarget(cover[1].trim(), path);
-  return [...images, ...(place && !images.has(place.path) ? [place.path] : [])];
+  const front = blocks[0]?.kind === "frontmatter" ? blocks[0].raw : "";
+  for (const [, target] of front.matchAll(/^(?:cover|icon):[ \t]*["']?([^"':\r\n]+\.(?:png|jpe?g|webp|gif|svg))["']?[ \t]*\r?$/gim)) {
+    const place = resolveTarget(target.trim(), path);
+    if (place) {
+      images.add(place.path);
+    }
+  }
+  return [...images];
 }
 
-const FILE_NAME = /\.(mp4|webm|mp3|ogg|wav|m4a|pdf|zip|csv|txt|json|docx|xlsx|pptx)$/i;
+const FILE_ENDINGS = "mp4|m4v|webm|weba|mov|mp3|ogg|wav|m4a|flac|pdf|zip|csv|txt|json|docx|xlsx|pptx|psd|glb|fbx|blend|ttf";
+const FILE_NAME = new RegExp(`\\.(${FILE_ENDINGS})$`, "i");
+const HAS_FILE = new RegExp(`\\.(${FILE_ENDINGS})\\b`, "i");
 // Files the page links to or shows in a video, audio or file block.
 export function filesOf(text, path, blocks = parseBlocks(text)) {
   const files = new Set();
@@ -706,7 +766,7 @@ export function filesOf(text, path, blocks = parseBlocks(text)) {
       files.add(resolved.path);
     }
   };
-  if (/\.(mp4|webm|mp3|ogg|wav|m4a|pdf|zip|csv|txt|json|docx|xlsx|pptx)\b/i.test(text)) {
+  if (HAS_FILE.test(text)) {
     eachToken(blocks, token => token.kind === "link" && add(token.target));
     blocks.filter(block => block.kind === "widget" && ["video", "audio", "file"].includes(block.name))
       .forEach(block => widgetBody(block.raw).plain.forEach(add));

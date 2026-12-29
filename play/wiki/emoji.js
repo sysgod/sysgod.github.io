@@ -1,4 +1,6 @@
 // Pictures for ":" and for the icon of a page, with the words they are found by.
+import { ENGLISH_WORDS, MORE_EMOJI } from "./emojimore.js";
+
 const TEXT = `😀 улыбка радость smile|😂 смех смешно laugh|🙂 улыбка|😉 подмигнуть wink|😍 любовь love|🤔 думаю think|😎 круто cool|😢 грусть sad|😡 злость angry
 |😱 ужас shock|🥳 праздник party|😴 сон sleep|🤯 взрыв мозг|🙏 спасибо пожалуйста thanks|👍 да хорошо лайк ok yes|👎 нет плохо no|👏 браво clap|💪 сила strong
 |👀 смотрю глаза eyes|👋 привет hello|🤝 договор рукопожатие|✌️ победа|👉 сюда вправо|👇 вниз|☝️ внимание вверх|🖐 рука|🧠 мозг ум|👤 человек person|👥 люди команда team
@@ -19,12 +21,18 @@ const TEXT = `😀 улыбка радость smile|😂 смех смешно 
 |⚡ молния быстро fast|❄️ снег зима|🌈 радуга|💧 капля вода|🌊 волна|🎄 ёлка новый год|🎃 тыква|🎅 дед мороз|💬 сообщение чат chat|💭 мысль|📣 объявление громко|📢 объявление|🔔 колокол напоминание bell
 |🔕 тихо|✉️ письмо почта mail|📬 почта|📞 звонок|🔍 поиск лупа search|👁 глаз|🏁 финиш флаг|🚩 флаг|🏳️ флаг|🧭 компас|🧹 уборка|🩹 пластырь|🧲 магнит|🪄 волшебство|🎓 учёба|🧑‍💻 программист|🧑‍🎨 художник`;
 
-export const EMOJI = TEXT.replace(/\n/g, "").split("|").map(entry => {
+const BASE = TEXT.replace(/\n/g, "").split("|").map(entry => {
   const [sign, ...words] = entry.split(" ");
-  return { sign, words };
+  return { sign, words: [...words, ...(ENGLISH_WORDS.get(sign) || [])] };
 });
+export const EMOJI = [...BASE, ...MORE_EMOJI.filter(entry => !BASE.some(known => known.sign === entry.sign))]
+  .filter((entry, index, all) => all.findIndex(known => known.sign === entry.sign) === index);
 
+export const EMOJI_SIGNS = EMOJI.map(entry => entry.sign);
+
+const plain = text => text.toLowerCase().replace(/ё/g, "е");
+// Every typed word must stand at the beginning of some word of the emoji.
 export const findEmoji = typed => {
-  const wanted = typed.toLowerCase();
-  return EMOJI.filter(({ words }) => !wanted || words.some(word => word.startsWith(wanted)));
+  const wanted = plain(typed).split(/\s+/).filter(Boolean);
+  return EMOJI.filter(({ words }) => wanted.every(part => words.some(word => plain(word).startsWith(part))));
 };
