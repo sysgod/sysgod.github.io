@@ -288,7 +288,7 @@ footer{margin-top:40px;color:var(--mut);font-size:12px;text-align:center}
     if (want.indexOf('run=') === 0) { var rid = want.slice(4), rit = items.filter(function (x) { return x.p.id === rid; })[0]; history.replaceState(null, '', location.pathname + location.search);
       if (!rit) { toast('That game is no longer published here.'); return; }
       var rk = 'pf_relaunch_' + rid, rlast = +(lsGet(rk) || 0); if (Date.now() - rlast > 120000) { lsSet(rk, String(Date.now())); play(rit, true); return; }
-      rit.el.scrollIntoView({ block: 'center' }); rit.el.classList.add('flash'); toast((rit.p.title || rit.p.name) + ' stopped. Press Play to start it again.'); return; }
+      rit.el.scrollIntoView({ block: 'center' }); rit.el.classList.add('flash'); whyStopped(rit.p).then(function (why) { toast((rit.p.title || rit.p.name) + ' stopped: ' + why + ' Press Play to start it again.', 30000); }); return; }
     if (want) { var it = items.filter(function (x) { return x.p.name === want; })[0]; if (it) { if (it.el.hidden) { UI.q = $('q').value = ''; UI.genre = ''; apply(); } it.el.scrollIntoView({ block: 'center' }); it.el.classList.add('flash'); it.el.focus({ preventScroll: true }); } }
   }
   // ---- controls
@@ -326,12 +326,36 @@ footer{margin-top:40px;color:var(--mut);font-size:12px;text-align:center}
     } else return;
     e.preventDefault(); if (next >= 0) { els[next].focus(); els[next].scrollIntoView({ block: 'nearest' }); }
   });
-  var tt = 0; function toast(t) { var el = $('toast'); el.textContent = t; el.classList.add('on'); clearTimeout(tt); tt = setTimeout(function () { el.classList.remove('on'); }, 6000); }
+  var tt = 0; function toast(t, staysMs) { var el = $('toast'); el.textContent = t; el.classList.add('on'); clearTimeout(tt); tt = setTimeout(function () { el.classList.remove('on'); }, staysMs || 6000); }
   async function getP(u, cb) {   // download with progress (a 13 MB bundle takes a minute on a slow link: never leave a blank tab)
     var r = await fetch(u + '?t=' + Date.now(), { cache: 'no-store' }); if (!r.ok) throw new Error(u + ' ' + r.status);
     var total = +r.headers.get('content-length') || 0, rd = r.body && r.body.getReader(); if (!rd) return r.arrayBuffer();
     var chunks = [], got = 0; for (;;) { var x = await rd.read(); if (x.done) break; chunks.push(x.value); got += x.value.length; cb(got, total); }
     var out = new Uint8Array(got), o = 0; chunks.forEach(function (c) { out.set(c, o); o += c.length; }); return out.buffer;
+  }
+  // P-19032 (2026-12-30, Rail Empire on an iPhone: "stopped" on every Play, nobody could tell why). The unpacked files live only in this browser. The page now makes
+  // room (unpacked files of other games that no open tab uses), checks that every file was really kept, and names the reason when a game cannot start.
+  // Saves are in localStorage and are never touched here. Gate: teamsite/launch_selftest.js (the real page and worker with each fault planted).
+  var RUNS = BASE + 'run/', wait = function (ms) { return new Promise(function (done) { setTimeout(done, ms); }); };
+  function openGames() {   // ids of the games open in other tabs, asked from the worker; null = no answer (an old worker): then nothing of other games is removed
+    return new Promise(function (done) {
+      var worker = navigator.serviceWorker.controller, channel = new MessageChannel(); if (!worker) { done(null); return; }
+      channel.port1.onmessage = function (event) { done(event.data); }; setTimeout(function () { done(null); }, 1500); worker.postMessage({ ask: 'open-games' }, [channel.port2]);
+    });
+  }
+  async function makeRoom(cache, ownId) {
+    var open = await openGames(); if (!open) return;
+    await Promise.all((await cache.keys()).filter(function (request) { var id = request.url.slice(RUNS.length).split('/')[0]; return request.url.indexOf(RUNS) === 0 && id !== ownId && open.indexOf(id) < 0; }).map(function (request) { return cache.delete(request); }));
+  }
+  async function freeText() { try { var room = await navigator.storage.estimate(); return ' (this browser gives the site ' + Math.max(0, Math.round((room.quota - room.usage) / 1048576)) + ' MB more)'; } catch (e) { return ''; } }
+  async function notKept(cache, prefix, names) { var kept = {}; (await cache.keys()).forEach(function (request) { kept[request.url] = 1; }); return names.filter(function (name) { return !kept[new URL(prefix + name).href]; }); }
+  async function whyStopped(p) {
+    try {
+      var prefix = RUNS + p.id + '/' + Date.parse(p.updated).toString(36) + '/', cache = await caches.open('pf-run'), count = (await cache.keys()).filter(function (request) { return request.url.indexOf(prefix) === 0; }).length;
+      if (count < (p.files || 1)) return 'the browser removed its files, ' + count + ' of ' + (p.files || '?') + ' left' + await freeText() + '. Close other tabs and free some space on the device.';
+      if (!(await navigator.serviceWorker.getRegistration('./'))) return 'the browser switched off the part of this page that runs games. Close all tabs of this site and open it again.';
+      return 'its files are here, the browser closed the game. Close other tabs first.';
+    } catch (e) { return 'the browser does not give access to its files (' + e.message + ').'; }
   }
   async function play(it, sameTab) {
     if (it.busy) return; var p = it.p, el = it.el, prog = el.querySelector('.prog'), w = sameTab ? null : window.open('', '_blank'); it.busy = true; el.classList.add('busy'); el.setAttribute('aria-busy', 'true');
@@ -344,9 +368,18 @@ footer{margin-top:40px;color:var(--mut);font-size:12px;text-align:center}
       // browser's image cache keep serving the previous publish's art after "Publish to team" (WordDefense 2026-10-02: units, towers, levels stayed old). Old publishes are wiped, and the wipe is AWAITED.
       var cache = await caches.open('pf-run'), prefix = BASE + 'run/' + p.id + '/' + Date.parse(p.updated).toString(36) + '/', idPrefix = BASE + 'run/' + p.id + '/';
       await Promise.all((await cache.keys()).filter(function (rq) { return rq.url.indexOf(idPrefix) === 0; }).map(function (rq) { return cache.delete(rq); }));
-      for (var i = 0; i < files.length; i++) { var f = files[i], ext = f.p.split('.').pop().toLowerCase(); await cache.put(prefix + f.p.split('/').map(encodeURIComponent).join('/'), new Response(f.bytes, { headers: { 'Content-Type': f.t || MIME[ext] || 'application/octet-stream' } })); }
+      say('Making room...', 'Room'); await makeRoom(cache, p.id); say('Unpacking ' + files.length + ' files...', 'Unpack');
+      if (navigator.storage && navigator.storage.persist && !/firefox/i.test(navigator.userAgent)) navigator.storage.persist().catch(function () { });   // asks the browser not to clean this site by itself; Firefox would show a question
+      var addressOf = function (f) { return f.p.split('/').map(encodeURIComponent).join('/'); }, left = files;
+      for (var round = 0; round < 3 && left.length; round++) {   // a file the browser did not keep is written again, twice at most
+        if (round) await wait(500);
+        for (var i = 0; i < left.length; i++) { var f = left[i], ext = f.p.split('.').pop().toLowerCase(); await cache.put(prefix + addressOf(f), new Response(f.bytes, { headers: { 'Content-Type': f.t || MIME[ext] || 'application/octet-stream' } })); }
+        var lost = await notKept(cache, prefix, files.map(addressOf)); left = files.filter(function (f) { return lost.indexOf(addressOf(f)) >= 0; });
+      }
+      if (left.length) throw new Error('the browser did not keep ' + left.length + ' of ' + files.length + ' files' + await freeText() + '. Close other tabs, free some space on the device and press Play again.');
+      if (!(await navigator.serviceWorker.getRegistration('./'))) { await navigator.serviceWorker.register('sw.js', { scope: './' }); await navigator.serviceWorker.ready; }
       say('Starting...', 'Start'); var url = prefix + 'index.html'; if (w) w.location = url; else location.href = url;
-    } catch (e) { if (w) w.close(); toast((p.title || p.name) + ': ' + e.message); }
+    } catch (e) { if (w) w.close(); toast((p.title || p.name) + ': ' + e.message, 30000); }
     it.busy = false; el.classList.remove('busy'); el.removeAttribute('aria-busy'); prog.textContent = '';
   }
   $('f').onsubmit = async function (ev) {
